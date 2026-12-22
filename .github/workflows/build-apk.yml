@@ -1,12 +1,7 @@
-name: Release — HakiOS Installer (Android APK)
+name: CI — HakiOS Installer (Android APK)
 
 on:
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: GitHub Release tag to upload to (created if missing)
-        required: false
-        default: ipados-18.6.2
   push:
     branches: [27.2, 18.6.2]
     paths:
@@ -14,7 +9,7 @@ on:
       - .github/workflows/build-apk.yml
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: build-apk-${{ github.ref }}
@@ -45,12 +40,4 @@ jobs:
           name: hakios-installer
           path: tools/android/hakios-installer/out/hakios-installer.apk
           if-no-files-found: error
-      - name: Upload APK to GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.release_tag || 'latest' }}
-        run: |
-          if ! gh release view "$TAG" > /dev/null 2>&1; then
-            gh release create "$TAG" --title "Latest Builds" --notes "Automated builds from GitHub Actions" --latest
-          fi
-          gh release upload "$TAG" tools/android/hakios-installer/out/hakios-installer.apk --clobber
+          retention-days: 3

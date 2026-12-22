@@ -98,6 +98,29 @@ class Image(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.payload_entries(self.out.read_bytes()), entries)
 
+    def test_xnup_is_the_payload_of_the_boot_image_and_needs_no_uefi(self):
+        xnup = self.d / 'hakios.xnup'
+        result = self.run_builder('--xnup', str(xnup))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = xnup.read_bytes()
+        self.assertEqual(data[:4], b'XNUP')
+        self.assertEqual(struct.unpack_from('<I', data, 4)[0], len(data) - 8)
+        image = self.out.read_bytes()
+        size = struct.unpack_from('<I', image, 8)[0]
+        blob = zlib.decompressobj(31).decompress(image[2048:2048 + size])
+        start = len(self.shim) + 4096
+        self.assertEqual(blob[start:start + len(data)], data)
+
+        self.out.unlink()
+        (self.d / 'SILICIUM_UEFI.fd').unlink()
+        result = subprocess.run([sys.executable, str(TOOL), '--kernel', str(self.d / 'kernel'),
+                                 '--identity', '0123456789abcdef', '--root', str(self.d / 'root'),
+                                 '--loader', str(self.d / 'loader'), '--board-file', str(self.d / 'board.dts'),
+                                 '--xnup', str(xnup)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(xnup.read_bytes(), data)
+        self.assertFalse(self.out.exists())
+
     def test_defaults_are_replaced_once(self):
         args = hakios.boot_arguments(self.board, '0123456789ABCDEF', 3600, ['thermal=2']).split()
         self.assertIn('thermal=2', args)

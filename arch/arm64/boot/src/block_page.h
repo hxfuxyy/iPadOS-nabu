@@ -34,16 +34,17 @@
 #define BLOCK_OP_READ      0u
 #define BLOCK_VERSION_DATA 4u
 #define BLOCK_PART_DSUDATA 4u
+#define BLOCK_STORAGE_STANDALONE 1u
+#define BLOCK_STORAGE_HAKIOS 2u
 #define BLOCK_OP_FLUSH     2u
 #define BLOCK_OP_WRITE     1u
 
 /*
- * The one partition a write may reach, and from which of its blocks. darwin is the port's own
- * 20 GiB at the end of logical unit 0 (README, "The port's partition"); what the build puts there
- * from the computer (tools/darwin-write.py) is the Darwin volume at its start and the two cryptexes
- * behind it, and nothing of this port reads or writes the rest -- so the data of Darwin lives there
- * and a write is refused before that block. The identity is the whole of darwin-write.py's: the
- * same partition, named the same, of the same size, in the same place, on logical unit 0.
+ * The one partition a write may reach, and from which block. darwin is the port's own 20 GiB at the
+ * end of logical unit 0 (README, "The port's partition"). tools/darwin-write.py puts the Darwin
+ * volume at its start and the two cryptexes after it; Darwin's data lives past those, and writes
+ * before that block are refused. The identity matches darwin-write.py's: same name, size and place
+ * on logical unit 0.
  */
 /* (which partition that is on a phone, and from which block: the board file's storage { }, in struct platform) */
 #define BLOCK_WRITE_FIRST  (PLAT->own.write_first)
@@ -74,15 +75,12 @@ struct loader_block {
 	uint32_t parts, buffer_size;
 	uint64_t buffer_pa;
 	/*
-	 * Which partition takes writes this run, as its index among part[] plus one (0: none), and
-	 * from which of its blocks. They are here, in what was padding before ask, so that the page
-	 * stays the size and the version it was: one phone is shared between working copies, and a
-	 * kernel built before writes existed must go on reading through a loader built after them,
-	 * and the other way about -- a kernel that does not know these fields leaves ask.op zero,
-	 * which is a read, and a loader that does not know them leaves these zero, which is no write.
+	 * Which partition takes writes this run (index into part[] plus one; 0: none) and from which
+	 * block. They live in former padding before ask so the page keeps its size and version: an older
+	 * kernel leaves ask.op zero (a read), an older loader leaves these zero (no write).
 	 */
 	uint32_t write_part_plus_one;
-	uint32_t write_reserved;
+	uint32_t storage_backend;
 	uint64_t write_first;
 	uint32_t data_part_plus_one, data_writable;
 	/* written by the kernel: what it wants, then request is advanced */

@@ -9,15 +9,15 @@ usage() {
 	cat <<'EOF'
 Usage: scripts/build-all.sh [OPTIONS]
 
-Unified builder for iPadOS 27 on Xiaomi Pad 5 (nabu).
+Unified builder for iPadOS 18 on Xiaomi Pad 5 (nabu).
 If no target flag is given, runs --fetch-ipsw --kernel --apfs --boot-img.
 
 Targets:
   --all            Fetch IPSW, build kernel, APFS images, boot image (and APK if SDK exists)
-  --fetch-ipsw     Download iPad12,1 24B119 IPSW from Apple CDN if missing
+  --fetch-ipsw     Download iPad12,1 22G100 IPSW from Apple CDN if missing
   --kernel         Assemble XNU, embed TOUCH_FW if set, and build kernel
-  --apfs           Unpack IPSW, apply pacstrip/fips26, build userland/Metal, root26-dsu.apfs and system27-ipad.apfs
-  --boot-img       Build loader.efi and pack build/hakios.img
+  --apfs           Unpack IPSW, apply pacstrip/fips26, build userland/Metal, root26-dsu.apfs and system18-ipad.apfs
+  --boot-img       Build loader.efi, hakios.efi and pack build/hakios.img and build/hakios.xnup (for rEFInd)
   --apk            Build tools/android/hakios-installer/out/hakios-installer.apk
   --uefi           Build Mu-Silicium UEFI and BootShim (requires UEFI_INPUTS=/path/to/uefi-overlay)
 
@@ -27,7 +27,7 @@ Options:
   -h, --help       Show this help
 
 Environment variables:
-  IOS              Working directory for IPSW and extracted Darwin files (default: ../ios27)
+  IOS              Working directory for IPSW and extracted Darwin files (default: ../ios18)
   XNU_SRC          Assembled XNU source tree (default: ../xnu-12377-hakios)
   TOUCH_FW         Path to novatek_nt36523_k82_fw01.bin (optional; stubbed if omitted)
   TOOLCHAIN        cctools (default if theos exists) or llvm
@@ -65,12 +65,16 @@ done
 
 export BOARD=nabu
 export WALLPAPER=${WALLPAPER:-os}
-export IOS=${IOS:-$(cd "$REPO/.." && pwd)/ios27}
+export IOS=${IOS:-$(cd "$REPO/.." && pwd)/ios18}
 mkdir -p "$REPO/build" "$IOS"
 
 if [ "$DO_UEFI" -eq 1 ]; then
 	: "${UEFI_INPUTS:?Set UEFI_INPUTS to your local Mu-Silicium driver overlay directory}"
-	bash "$REPO/arch/arm64/boot/uefi/apply.sh" "$UEFI_INPUTS"
+	if [ ! -d "$REPO/arch/arm64/boot/Mu-Silicium" ]; then
+		bash "$REPO/arch/arm64/boot/uefi/apply.sh" "$UEFI_INPUTS"
+	else
+		cp -a "$UEFI_INPUTS/." "$REPO/arch/arm64/boot/Mu-Silicium/"
+	fi
 	(
 		cd "$REPO/arch/arm64/boot/Mu-Silicium"
 		[ -d .venv ] || python3 -m venv .venv
@@ -131,15 +135,15 @@ if [ "$DO_APFS" -eq 1 ]; then
 	mkdir -p "$IOS/dyld-strip"
 	"$REPO/arch/arm64/tools/pacstrip" cache "$IOS/dyld-strip" "$IOS"/dyld/dyld_shared_cache_arm64e{,.[0-9]*}
 	python3 "$REPO/darwin/tools/fips26.py" "$IOS/dyld-strip" \
-		E05C14D4745AA088DBEEEC3C37C0934872C3FC2B009D9856816B3F624CAB637C \
-		55F9D1DDDC388A35EEED07734F6BD0310D23E34119D9815DB0CC8F61A08ABABA
-	BUILD=24B119 PRODUCT=iPad12,1 bash "$REPO/darwin/userland/inj26.sh"
+		9061F63CF690C59C047E0C9D6CF9BE6482C0813C4C27DFF4D713A10C958925D9 \
+		DE80753B2554E8C0007F08E271CC31EF65A776052E6E2A09B63BF3AA99AF52C5
+	BUILD=22G100 PRODUCT=iPad12,1 bash "$REPO/darwin/userland/inj26.sh"
 	bash "$REPO/darwin/userland/metal.sh"
 	bash "$REPO/darwin/userland/root26-darwin.sh"
 	(
 		source "$REPO/darwin/userland/env.sh"
 		LAUNCHDAEMONS="$IOS/jobs26" WORK="$IOS/image-tree-ipad" \
-			python3 "$REPO/darwin/tools/mkimage26.py" --prune --metal "$REPO/build/system27-ipad.apfs"
+			python3 "$REPO/darwin/tools/mkimage26.py" --prune --metal "$REPO/build/system18-ipad.apfs"
 	)
 fi
 
@@ -159,6 +163,9 @@ PY_TOUCH
 	fi
 	[ -f "$IOS/root26-dsu.apfs" ] || { echo "build-all.sh: missing $IOS/root26-dsu.apfs (run --apfs first)" >&2; exit 1; }
 	IDENTITY="$IOS/DeviceTree.bin" "$REPO/arch/arm64/boot/build.sh"
+	if [ "${HAKIOS_LOCAL_BUILD:-0}" != 1 ]; then
+		bash "$REPO/arch/arm64/boot/refind/build.sh" "$REPO/build/hakios.efi"
+	fi
 	if [ -n "${IDENTITY_SEED:-}" ]; then
 		printf '%s\n' "$IDENTITY_SEED" > "$REPO/build/nabu-identity"
 	elif [ ! -s "$REPO/build/nabu-identity" ]; then
@@ -168,6 +175,8 @@ PY_TOUCH
 		--identity "$(cat "$REPO/build/nabu-identity")" \
 		--kernel "$KERNEL_BIN" \
 		--root "$IOS/root26-dsu.apfs" \
+		--boot-arg venus=2 \
+		--xnup "$REPO/build/hakios.xnup" \
 		-o "$REPO/build/hakios.img"
 fi
 

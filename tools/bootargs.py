@@ -26,7 +26,7 @@ def overlay_files():
     for base, prefix in places:
         for path in sorted(base.rglob('*')):
             if path.is_file() and not (prefix and path.name == 'README.md'):
-                yield path, prefix + str(path.relative_to(base))
+                yield path, prefix + path.relative_to(base).as_posix()
 PATCHES = ROOT / 'kernel/patches'
 OUT = ROOT / 'Documentation/boot-args.md'
 
@@ -212,7 +212,7 @@ def main():
         print(f'{OUT.relative_to(ROOT)}: up to date')
     elif '--write' in sys.argv:
         OUT.parent.mkdir(exist_ok=True)
-        OUT.write_text(text)
+        OUT.write_text(text, encoding='utf-8', newline='\n')
         print(f'wrote {OUT.relative_to(ROOT)}')
     else:
         print(text)

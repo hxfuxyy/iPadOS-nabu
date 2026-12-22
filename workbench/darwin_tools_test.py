@@ -8,6 +8,8 @@ import importlib.util
 import os
 import plistlib
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,6 +27,30 @@ def thin(cpu, path):
 def fat(cpus, path, big=False):
     entries = b''.join(struct.pack('>ii', *cpu) + bytes(24 if big else 12) for cpu in cpus)
     path.write_bytes(struct.pack('>II', 0xcafebabf if big else 0xcafebabe, len(cpus)) + entries + bytes(64))
+
+class LoggingJobs(unittest.TestCase):
+    def test_jobs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / 'System/Library/LaunchDaemons'
+            src.mkdir(parents=True)
+            dest = root / 'jobs'
+            (root / 'program').touch()
+            labels = ['com.apple.wifid', 'com.apple.SpringBoard', 'com.apple.symptomsd']
+            for label in labels + ['other']:
+                job = dict(Label=label, Program='/program', MachServices={label: True})
+                if label in labels[1:]:
+                    job['EnvironmentVariables'] = dict(OS_ACTIVITY_DT_MODE='YES', ACTIVITY_LOG_STDERR='1', CFLOG_FORCE_STDERR='1')
+                (src / (label + '.plist')).write_bytes(plistlib.dumps(job))
+            subprocess.run([sys.executable, ROOT / 'userland/userland/mkjobs.py', '--rest', root, dest, *labels[:2]],
+                           env=dict(os.environ, HAKIOS_OSLOG=labels[0], OSLOG='other'), check=True)
+            for label in labels + ['other']:
+                job = plistlib.loads((dest / (label + '.plist')).read_bytes())
+                self.assertEqual(job.get('EnvironmentVariables', {}).get('OS_ACTIVITY_DT_MODE'),
+                                 'YES' if label in (labels[0], 'other') else None)
+                self.assertEqual(job['StandardOutPath'], '/dev/console')
+                self.assertEqual(job['StandardErrorPath'], '/dev/hakios-oslog' if label == labels[0] else '/dev/console')
+
 
 class Stage0(unittest.TestCase):
     def setUp(self):

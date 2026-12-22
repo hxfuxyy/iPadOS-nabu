@@ -228,13 +228,16 @@ test_mount_path_logic(void)
 	assert(!usb_mount_format_dir("relative/path", 0u, buf, sizeof(buf)));
 
 	assert(usb_mount_format_dev(0u, false, buf, sizeof(buf)));
-	assert(strcmp(buf, "/dev/usb_disk0") == 0);
+	assert(strcmp(buf, "/dev/usb0") == 0);
 	assert(usb_mount_format_dev(0u, true, buf, sizeof(buf)));
-	assert(strcmp(buf, "/dev/rusb_disk0") == 0);
+	assert(strcmp(buf, "/dev/rusb0") == 0);
 	assert(usb_mount_format_dev(1u, false, buf, sizeof(buf)));
-	assert(strcmp(buf, "/dev/usb_disk0s1") == 0);
+	assert(strcmp(buf, "/dev/usb0s1") == 0);
 	assert(usb_mount_format_dev(USB_PART_MAX, true, buf, sizeof(buf)));
-	assert(strcmp(buf, "/dev/rusb_disk0s8") == 0);
+	assert(strcmp(buf, "/dev/rusb0s8") == 0);
+	assert(usb_mount_format_disk_dev(2u, 1u, false, buf, sizeof(buf)));
+	assert(strcmp(buf, "/dev/usb2s1") == 0);
+	assert(!usb_mount_format_disk_dev(USB_MOUNT_MAX_DISKS, 0u, false, buf, sizeof(buf)));
 	assert(!usb_mount_format_dev(USB_PART_MAX + 1u, false, buf, sizeof(buf)));
 
 	enum usb_fs_kind order[4];
@@ -245,49 +248,166 @@ test_mount_path_logic(void)
 	assert(order[1] == USB_FS_APFS);
 	assert(order[2] == USB_FS_MSDOS);
 	assert(order[3] == USB_FS_EXFAT);
+
+	const uint8_t plist[] = "bplist00...group.com.apple.FileProvider.LocalStorage...";
+	assert(usb_mount_buf_contains(plist, sizeof(plist) - 1u, USB_MOUNT_LOCAL_FP_ID));
+	assert(!usb_mount_buf_contains(plist, sizeof(plist) - 1u, "group.other.app"));
+
+	char lbl[48];
+	assert(usb_mount_sanitize_label("  MY/DRIVE:1  ", lbl, sizeof(lbl)) > 0u);
+	assert(strcmp(lbl, "MYDRIVE1") == 0);
+	assert(usb_mount_sanitize_label("NO NAME    ", lbl, sizeof(lbl)) == 0u);
+
+	uint8_t fat32_bs[512];
+	memset(fat32_bs, 0, sizeof(fat32_bs));
+	fat32_bs[66] = 0x29u;
+	memcpy(fat32_bs + 71u, "FLASH32    ", 11u);
+	memcpy(fat32_bs + 82u, "FAT32   ", 8u);
+	fat32_bs[510] = 0x55u;
+	fat32_bs[511] = 0xaau;
+	assert(usb_mount_extract_bpb_label(fat32_bs, sizeof(fat32_bs), lbl, sizeof(lbl)) == 7u);
+	assert(strcmp(lbl, "FLASH32") == 0);
+
+	assert(usb_mount_format_labeled_dir(USB_MOUNT_DOCS_ROOT, "FLASH32", 0u, buf, sizeof(buf)));
+	assert(strcmp(buf, "/private/var/mobile/Documents/FLASH32") == 0);
+	assert(usb_mount_format_labeled_dir(USB_MOUNT_DOCS_ROOT, "NO NAME", 0u, buf, sizeof(buf)));
+	assert(strcmp(buf, "/private/var/mobile/Documents/USB") == 0);
+	assert(usb_mount_format_labeled_dir(USB_MOUNT_DOCS_ROOT, "FLASH32", 1u, buf, sizeof(buf)));
+	assert(strcmp(buf, "/private/var/mobile/Documents/FLASH32 2") == 0);
 }
 
 static void
-test_hotplug_state_machine(void)
+test_root_dir_label(void)
 {
-	struct usb_mount_state st = {0};
+	uint8_t bs[512];
+	struct usb_mount_root_dir span;
+	char lbl[48];
 
-	assert(usb_mount_poll_action(&st, false, 0u, 0u, true, false) == USB_MOUNT_ACTION_NONE);
-	assert(usb_mount_poll_action(&st, true, 100u, 0x0e00u, true, false) == USB_MOUNT_ACTION_ATTACH);
+	memset(bs, 0, sizeof(bs));
+	bs[0] = 0xebu;
+	put_le16(bs + 11u, 512u);
+	bs[13] = 4u;
+	put_le16(bs + 14u, 4u);
+	bs[16] = 2u;
+	put_le16(bs + 17u, 512u);
+	put_le16(bs + 22u, 32u);
+	memcpy(bs + 54u, "FAT16   ", 8u);
+	bs[510] = 0x55u;
+	bs[511] = 0xaau;
+	assert(usb_mount_root_dir_span(bs, sizeof(bs), &span));
+	assert(!span.exfat);
+	assert(span.offset == (4u + 2u * 32u) * 512u);
+	assert(span.scan_len == 512u * 32u || span.scan_len == USB_MOUNT_LABEL_SCAN_MAX);
+	assert(span.read_len % 512u == 0u && span.read_len <= USB_MOUNT_LABEL_SCAN_MAX);
 
-	st.attached = true;
-	st.dev_ino = 100u;
-	st.dev_rdev = 0x0e00u;
-	st.active_mounts = 1u;
-	assert(usb_mount_poll_action(&st, true, 100u, 0x0e00u, true, false) == USB_MOUNT_ACTION_NONE);
+	memset(bs, 0, sizeof(bs));
+	bs[0] = 0xebu;
+	put_le16(bs + 11u, 512u);
+	bs[13] = 8u;
+	put_le16(bs + 14u, 32u);
+	bs[16] = 2u;
+	put_le32(bs + 36u, 1000u);
+	put_le32(bs + 44u, 2u);
+	memcpy(bs + 82u, "FAT32   ", 8u);
+	bs[510] = 0x55u;
+	bs[511] = 0xaau;
+	assert(usb_mount_root_dir_span(bs, sizeof(bs), &span));
+	assert(span.offset == (32u + 2u * 1000u) * 512u);
+	assert(span.read_len == 4096u && span.scan_len == 4096u);
+	put_le32(bs + 44u, 5u);
+	assert(usb_mount_root_dir_span(bs, sizeof(bs), &span));
+	assert(span.offset == (32u + 2u * 1000u) * 512u + 3u * 8u * 512u);
+	put_le32(bs + 44u, 1u);
+	assert(!usb_mount_root_dir_span(bs, sizeof(bs), &span));
 
-	assert(usb_mount_poll_action(&st, true, 101u, 0x0e00u, true, false) == USB_MOUNT_ACTION_REATTACH);
-	assert(usb_mount_poll_action(&st, true, 100u, 0x0e01u, true, false) == USB_MOUNT_ACTION_REATTACH);
-	assert(usb_mount_poll_action(&st, true, 100u, 0x0e00u, false, false) == USB_MOUNT_ACTION_REATTACH);
-	assert(usb_mount_poll_action(&st, false, 0u, 0u, false, false) == USB_MOUNT_ACTION_DETACH);
+	memset(bs, 0, sizeof(bs));
+	memcpy(bs + 3u, "EXFAT   ", 8u);
+	put_le32(bs + 88u, 2048u);
+	put_le32(bs + 96u, 4u);
+	bs[108] = 9u;
+	bs[109] = 6u;
+	bs[510] = 0x55u;
+	bs[511] = 0xaau;
+	assert(usb_mount_root_dir_span(bs, sizeof(bs), &span));
+	assert(span.exfat);
+	assert(span.offset == 2048u * 512u + 2u * 32768u);
+	assert(span.read_len == USB_MOUNT_LABEL_SCAN_MAX);
+	bs[108] = 13u;
+	assert(!usb_mount_root_dir_span(bs, sizeof(bs), &span));
+	bs[511] = 0u;
+	assert(!usb_mount_root_dir_span(bs, sizeof(bs), &span));
 
-	st.active_mounts = 0u;
-	st.retry_ticks = 0u;
-	assert(usb_mount_poll_action(&st, true, 100u, 0x0e00u, true, false) == USB_MOUNT_ACTION_NONE);
-	assert(usb_mount_poll_action(&st, true, 100u, 0x0e00u, true, false) == USB_MOUNT_ACTION_NONE);
-	assert(usb_mount_poll_action(&st, true, 100u, 0x0e00u, true, true) == USB_MOUNT_ACTION_ATTACH);
-	st.retry_ticks = 0u;
-	for (int i = 0; i < 4; i++) {
-		assert(usb_mount_poll_action(&st, true, 100u, 0x0e00u, true, false) == USB_MOUNT_ACTION_NONE);
+	uint8_t dir[32u * 6u];
+	memset(dir, 0, sizeof(dir));
+	dir[0] = 0xe5u;
+	memcpy(dir, "\xe5OLDLABEL  ", 11u);
+	dir[11] = 0x08u;
+	memcpy(dir + 32u, "AB         ", 11u);
+	dir[32u + 11u] = 0x0fu;
+	memcpy(dir + 64u, "FILE    TXT", 11u);
+	dir[64u + 11u] = 0x20u;
+	memcpy(dir + 96u, "KINGSTON   ", 11u);
+	dir[96u + 11u] = 0x08u;
+	assert(usb_mount_extract_dir_label(dir, sizeof(dir), false, lbl, sizeof(lbl)) == 8u);
+	assert(strcmp(lbl, "KINGSTON") == 0);
+	dir[96u + 11u] = 0x18u;
+	assert(usb_mount_extract_dir_label(dir, sizeof(dir), false, lbl, sizeof(lbl)) == 0u);
+	memcpy(dir + 96u, "NO NAME    ", 11u);
+	dir[96u + 11u] = 0x08u;
+	assert(usb_mount_extract_dir_label(dir, sizeof(dir), false, lbl, sizeof(lbl)) == 0u);
+	memset(dir + 96u, 0, 32u);
+	memcpy(dir + 128u, "LATE       ", 11u);
+	dir[128u + 11u] = 0x08u;
+	assert(usb_mount_extract_dir_label(dir, sizeof(dir), false, lbl, sizeof(lbl)) == 0u);
+
+	memset(dir, 0, sizeof(dir));
+	dir[0] = 0x81u;
+	dir[32] = 0x83u;
+	dir[33] = 5u;
+	const uint16_t name[5] = { 0x0424, 0x043b, 0x0435, 0x0448, 0x0031 };
+	for (unsigned i = 0u; i < 5u; i++) {
+		put_le16(dir + 34u + 2u * i, name[i]);
 	}
-	assert(usb_mount_poll_action(&st, true, 100u, 0x0e00u, true, false) == USB_MOUNT_ACTION_ATTACH);
+	assert(usb_mount_extract_dir_label(dir, sizeof(dir), true, lbl, sizeof(lbl)) > 0u);
+	assert(strcmp(lbl, "\xd0\xa4\xd0\xbb\xd0\xb5\xd1\x88" "1") == 0);
+	dir[33] = 0u;
+	assert(usb_mount_extract_dir_label(dir, sizeof(dir), true, lbl, sizeof(lbl)) == 0u);
+	dir[32] = 0x85u;
+	assert(usb_mount_extract_dir_label(dir, 32u, true, lbl, sizeof(lbl)) == 0u);
+
+	assert(usb_mount_dir_free(false, false, false, false));
+	assert(usb_mount_dir_free(true, true, true, true));
+	assert(!usb_mount_dir_free(true, true, false, true));
+	assert(!usb_mount_dir_free(true, true, true, false));
+	assert(!usb_mount_dir_free(true, false, true, true));
 }
 
 int
 main(void)
 {
+	assert(usb_mount_retry_deadline(false, 100) == 5000000100ull);
+	assert(usb_mount_retry_deadline(true, 100) == UINT64_MAX);
+	assert(usb_mount_same_slice(256, 1, 257));
+	assert(!usb_mount_same_slice(256, 1, 513));
+	assert(!usb_mount_same_slice(256, 1, 266));
+	assert(usb_mount_same_slice(265, 8, 273));
+	assert(!usb_mount_refresh_due(0, 100));
+	assert(!usb_mount_refresh_due(USB_MOUNT_REFRESH_NS, USB_MOUNT_REFRESH_NS - 1));
+	assert(usb_mount_refresh_due(USB_MOUNT_REFRESH_NS, USB_MOUNT_REFRESH_NS));
+	assert(usb_mount_refresh_due(USB_MOUNT_REFRESH_NS, USB_MOUNT_REFRESH_NS + 1));
+	assert(usb_mount_force_detach(true, true, true, false, 257, 0));
+	assert(usb_mount_force_detach(true, true, false, true, 257, 513));
+	assert(!usb_mount_force_detach(false, true, true, false, 257, 0));
+	assert(!usb_mount_force_detach(true, false, true, false, 257, 0));
+	assert(!usb_mount_force_detach(true, true, false, true, 257, 257));
+	assert(!usb_mount_force_detach(true, true, false, false, 257, 0));
 	test_mbr_parsing();
 	test_superfloppy_not_mbr();
 	test_gpt_scan_block_size(512u);
 	test_gpt_scan_block_size(4096u);
 	test_fs_detection();
 	test_mount_path_logic();
-	test_hotplug_state_machine();
+	test_root_dir_label();
 	puts("usb_automount_test: ok");
 	return 0;
 }

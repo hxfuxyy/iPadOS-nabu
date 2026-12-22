@@ -1,13 +1,12 @@
 /*
- * What a driver says, where it can be read while the phone runs.
+ * Driver logging that can be read while the phone runs.
  *
- * The kernel's own log reaches the loader when a run is over, and a run that ends in a reset without
- * a word leaves none. The loader also keeps a log the kernel writes to directly (osfmk/arm64/
- * loader_return.c), which it can show during a run: a driver's lines go there at once, and to the
- * kernel's log as well where that may be written.
+ * The kernel's log reaches the loader only when a run ends, and a silent reset leaves none. The
+ * loader also keeps a log the kernel writes to directly (osfmk/arm64/loader_return.c) and can show
+ * it during a run; driver lines go there at once, and to the kernel log where allowed.
  *
- * It may not be written with interrupts off: the console panics there ("Console I/O from
- * interrupt-disabled context"), which is where a driver is on the way back to the loader.
+ * Not with interrupts off: the console panics there ("Console I/O from interrupt-disabled
+ * context"), which is where drivers are on the way back to the loader.
  */
 #ifndef _HAKIOS_LOG_H
 #define _HAKIOS_LOG_H

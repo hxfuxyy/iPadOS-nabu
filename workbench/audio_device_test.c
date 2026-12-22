@@ -39,6 +39,14 @@ void hakios_audio_record_fed(const int16_t *frames, uint32_t count);
 #include "board/audio.c"
 #undef printf
 
+static unsigned sessions, activities;
+void hakios_audio_session(unsigned route, bool running)
+{
+	if (running) sessions |= 1u << route;
+	else sessions &= ~(1u << route);
+}
+void hakios_audio_activity(void) { activities++; }
+
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
 	fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)
@@ -318,14 +326,93 @@ playback_clock(void)
 	    clock.frames == 0 && clock.host_time == 0 && clock.generation != generation, "detach resets and late completions ignored");
 }
 
+static uint32_t usb_sink_frames;
+
+static uint32_t
+usb_sink(const int16_t *frames __unused, uint32_t count)
+{
+	usb_sink_frames += count;
+	return count;
+}
+
+static void
+sink_hot_swap(void)
+{
+	struct hakios_audio_clock clock;
+	uint32_t gen0, gen1, gen2;
+	int16_t pcm[4] = { 100, -100, 200, -200 };
+
+	hakios_audio_init();
+	hakios_audio_set_clocked_sink("speakers", sink);
+	CHECK(fake_dev_ioctl(NODE, HAKIOS_AUDIO_GET_CLOCK, &clock) == 0 && clock.attached, "base sink attached");
+	gen0 = clock.generation;
+
+	audio_play(pcm, 2);
+	CHECK(sunk == 2 && usb_sink_frames == 0, "base sink receives audio");
+	hakios_audio_period_complete(960);
+	CHECK(fake_dev_ioctl(NODE, HAKIOS_AUDIO_GET_CLOCK, &clock) == 0 && clock.frames == 960, "base clock advances");
+
+	hakios_audio_push_clocked_sink("usb-c audio", usb_sink);
+	CHECK(fake_dev_ioctl(NODE, HAKIOS_AUDIO_GET_CLOCK, &clock) == 0 && clock.attached &&
+	    clock.frames == 0 && clock.generation != gen0, "pushed sink bumps generation");
+	gen1 = clock.generation;
+
+	audio_play(pcm, 2);
+	CHECK(sunk == 2 && usb_sink_frames == 2, "pushed sink receives audio");
+	hakios_audio_period_complete(960);
+	CHECK(fake_dev_ioctl(NODE, HAKIOS_AUDIO_GET_CLOCK, &clock) == 0 && clock.frames == 0,
+	    "base completions ignored while pushed sink active");
+	hakios_audio_sink_period_complete(usb_sink, 960);
+	CHECK(fake_dev_ioctl(NODE, HAKIOS_AUDIO_GET_CLOCK, &clock) == 0 && clock.frames == 960 &&
+	    clock.generation == gen1, "pushed sink completions advance clock");
+
+	hakios_audio_pop_sink(usb_sink);
+	CHECK(fake_dev_ioctl(NODE, HAKIOS_AUDIO_GET_CLOCK, &clock) == 0 && clock.attached &&
+	    clock.frames == 0 && clock.generation != gen1, "pop restores base sink");
+	gen2 = clock.generation;
+
+	audio_play(pcm, 2);
+	CHECK(sunk == 4 && usb_sink_frames == 2, "base sink resumes receiving audio");
+	hakios_audio_sink_period_complete(usb_sink, 960);
+	CHECK(fake_dev_ioctl(NODE, HAKIOS_AUDIO_GET_CLOCK, &clock) == 0 && clock.frames == 0,
+	    "stale pushed sink completions ignored after pop");
+	hakios_audio_period_complete(960);
+	CHECK(fake_dev_ioctl(NODE, HAKIOS_AUDIO_GET_CLOCK, &clock) == 0 && clock.frames == 960 &&
+	    clock.generation == gen2, "base clock resumes after pop");
+}
+
+static void
+io_power_sessions(void)
+{
+	struct hakios_audio_io io = { 1, 0 };
+	struct hakios_usb_audio_info info;
+
+	hakios_audio_init();
+	CHECK(fake_dev_ioctl(NODE, HAKIOS_AUDIO_SET_IO, &io) == 0 && sessions == 1 && activities == 1,
+	    "speaker StartIO holds sleep");
+	hakios_usb_audio_attach("USB", 1, 48000, 2, usb_sink, 0, NULL);
+	CHECK(fake_dev_ioctl("hakios-usb-audio", HAKIOS_AUDIO_GET_USB_INFO, &info) == 0, "USB info");
+	io.generation = info.generation;
+	CHECK(fake_dev_ioctl("hakios-usb-audio", HAKIOS_AUDIO_SET_IO, &io) == 0 && sessions == 3,
+	    "USB StartIO overlaps speaker");
+	io.running = 0;
+	CHECK(fake_dev_ioctl(NODE, HAKIOS_AUDIO_SET_IO, &io) == 0 && sessions == 2, "speaker StopIO leaves USB");
+	hakios_usb_audio_detach(usb_sink);
+	CHECK(sessions == 0, "detach releases USB");
+	io.running = 1;
+	CHECK(fake_dev_ioctl("hakios-usb-audio", HAKIOS_AUDIO_SET_IO, &io) == ENXIO && sessions == 0,
+	    "stale USB StartIO rejected");
+	CHECK(play(16, 0) == 0 && activities == 3, "silent PCM refreshes activity");
+}
+
 int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
-		{ "played_and_said", played_and_said }, { "sink_full", sink_full }, { "whole_frames", whole_frames },
+		{ "io_power_sessions", io_power_sessions }, { "played_and_said", played_and_said }, { "sink_full", sink_full }, { "whole_frames", whole_frames },
 		{ "recording", recording }, { "many_small_writes", many_small_writes }, { "volume", volume }, { "rate_said", rate_said }, { "silence_ends_at_8", silence_ends_at_8 },
 		{ "rec_sound_zero", rec_sound_zero }, { "full_takes_no_more", full_takes_no_more },
-		{ "fed_recording", fed_recording }, { "mic_recording", mic_recording }, { "no_recording", no_recording }, { "playback_clock", playback_clock },
+		{ "fed_recording", fed_recording }, { "mic_recording", mic_recording }, { "no_recording", no_recording }, { "playback_clock", playback_clock }, { "sink_hot_swap", sink_hot_swap },
 	};
 
 	if (argc < 2) {

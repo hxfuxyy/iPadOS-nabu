@@ -1,22 +1,25 @@
 /*
- * Bluetooth: the firmware a Qualcomm controller is given before it is used -- its patch to the ROM ("rampatch") and
- * its configuration (NVM) -- as the files the phone's Android has (vendor/firmware: msbtfw*.mbn or .tlv, msnv*.bin)
- * and as the commands that carry them. Pure: no hardware, no locks; board/bt_uart.c sends what is made here and
- * hands back what the controller answers, and a test runs these on a host (workbench/bt_qca_test.c).
+ * Bluetooth: the firmware a Qualcomm controller gets before use, its ROM patch ("rampatch") and NVM
+ * configuration, from the phone's Android files (vendor/firmware: msbtfw*.mbn or .tlv, msnv*.bin),
+ * and the commands that carry them. Pure code: board/bt_uart.c sends the result and returns the
+ * answers, and workbench/bt_qca_test.c runs it on a host.
  *
- * What the files are and how they are sent is Qualcomm's protocol as Linux's drivers/bluetooth/btqca.c speaks it
- * (written here from what that driver does, not from its code):
- *   - a TLV file: one header word, its type in the low byte (1 the patch, 2 the NVM) and the length of what follows in
- *     the three above; a patch's own header then says, among the rest, its "download mode": which answers the
- *     controller leaves out while the segments come;
- *   - an ELF file (.mbn, the newer chips' patch): sent as it is, every segment answered;
- *   - either goes in segments of at most 243 bytes, each the vendor command 0xfc00 with the sub-command 0x1e (TLV
- *     request), the segment's length, and the segment; the controller answers each with a vendor event (0xff) whose
- *     response type is that sub-command and whose status is 0 -- or with a Command Complete of 0xfc00, status 0 --
- *     unless the download mode says it leaves that answer out; the last segment is answered whatever the mode says.
+ * Protocol as Linux's drivers/bluetooth/btqca.c speaks it (written from its behaviour, not its
+ * code):
  *
- * Hastings uses Command Complete with the EDL subcommand for both GETVER and segment acknowledgements.
- * Its NVM transport fields are set for the host's 115200 baud and polled UART before download.
+ * - TLV file: one header word, type in the low byte (1 patch, 2 NVM), length of the rest in the
+ * upper three; a patch header also gives the download mode, i.e. which answers the controller omits
+ * during the download;
+ *
+ * - ELF file (.mbn, newer chips' patch): sent as is, every segment answered;
+ *
+ * - both go in segments of at most 243 bytes, each vendor command 0xfc00 with sub-command 0x1e (TLV
+ * request), the length and the data. Each is answered by vendor event 0xff with that response type
+ * and status 0, or a Command Complete of 0xfc00 with status 0, unless the download mode omits it;
+ * the last segment is always answered.
+ *
+ * Hastings answers GETVER and segments with Command Complete and the EDL sub-command. Its NVM
+ * transport fields are set for 115200 baud polled UART before download.
  */
 #ifndef BOARD_BT_QCA_H
 #define BOARD_BT_QCA_H

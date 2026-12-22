@@ -1,6 +1,6 @@
 CXX       ?= c++
 CXXFLAGS  ?= -O2 -g
-override CXXFLAGS += -std=c++17 -Wall -Wextra -Werror -Iinclude
+override CXXFLAGS += -std=c++17 -Wall -Wextra -Werror -Iinclude -Iout/gen
 SAN       ?=
 ifneq ($(SAN),)
 override CXXFLAGS += -fsanitize=$(SAN) -fno-omit-frame-pointer
@@ -29,17 +29,18 @@ endif
 
 CORE      = src/pm4.cpp src/gpu.cpp src/command.cpp src/compute.cpp src/texture.cpp src/render.cpp src/link.cpp src/compiler.cpp src/metallib.cpp src/c_api.cpp src/boot_args.cpp
 BOOT_ARGS_HEADERS = include/hakios-metal/boot_args.h src/boot_args.hpp
+CACHE_HEADERS = src/cache_compile_lock.hpp
 HOST      = $(CORE) src/fake_gpu.cpp
 TESTS     = $(wildcard tests/*_test.cpp) tests/main.cpp
 
 .PHONY: test tsan asan check ios darwin clean sweep
 
-$(HOSTOUT)/tests: $(HOST) $(TESTS) $(BOOT_ARGS_HEADERS) $(wildcard include/hakios-metal/*.hpp) $(wildcard tests/fixtures/*.hpp) tests/test.hpp plugin/ca_paths.c plugin/ca_paths.h ../../../drivers/iokit/AdrenoPresent.h \
+$(HOSTOUT)/tests: $(HOST) $(TESTS) $(BOOT_ARGS_HEADERS) $(CACHE_HEADERS) $(wildcard include/hakios-metal/*.hpp) $(wildcard tests/fixtures/*.hpp) tests/test.hpp plugin/ca_paths.c plugin/ca_paths.h plugin/ycbcr_gpu.h out/gen/ycbcr_bc.h ../../../drivers/iokit/AdrenoPresent.h \
 		$(if $(strip $(MESA)),$(MESA_BUILD)/src/compiler/air/libair.a)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -pthread -o $@ $(HOST) $(TESTS) $(HOSTLIBS)
 
-$(HOSTOUT)/sweep: tools/sweep.cpp $(HOST) $(BOOT_ARGS_HEADERS) $(wildcard include/hakios-metal/*.hpp) \
+$(HOSTOUT)/sweep: tools/sweep.cpp $(HOST) $(BOOT_ARGS_HEADERS) $(CACHE_HEADERS) $(wildcard include/hakios-metal/*.hpp) \
 		$(if $(strip $(MESA)),$(MESA_BUILD)/src/compiler/air/libair.a)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -pthread -o $@ tools/sweep.cpp $(HOST) $(HOSTLIBS)
@@ -66,7 +67,7 @@ check: test
 	plugin/tests/metal-plugin-test.sh
 	GPU=1 plugin/tests/metal-plugin-test.sh
 
-ios: out/ios/libhakios-metal.a out/ios/hakios-metal-probe
+ios: out/ios/libhakios-metal.a out/ios/hakios-metal-probe out/gen/ycbcr_bc.h
 
 darwin: ios
 
@@ -82,7 +83,7 @@ IOS_CXXFLAGS += -DHAKIOS_METAL_CACHE_BUILD='"$(IOS_CACHE_BUILD)"'
 endif
 endif
 
-out/ios/libhakios-metal.a: $(CORE) $(BOOT_ARGS_HEADERS) src/fake_gpu.cpp src/iokit_transport.cpp $(wildcard include/hakios-metal/*.hpp)
+out/ios/libhakios-metal.a: $(CORE) $(BOOT_ARGS_HEADERS) $(CACHE_HEADERS) src/fake_gpu.cpp src/iokit_transport.cpp $(wildcard include/hakios-metal/*.hpp)
 	@mkdir -p out/ios/obj
 	cd out/ios/obj && for f in $(CORE) src/fake_gpu.cpp src/iokit_transport.cpp; do \
 		$(IOS_CXX) $(IOS_CXXFLAGS) -I../../../include -c ../../../$$f || exit 1; done
@@ -96,6 +97,10 @@ out/ios/hakios-metal-probe: tools/probe.cpp out/ios/libhakios-metal.a $(wildcard
 out/ios/hakios-metal-tests: tests/main.cpp tests/render_test.cpp tests/test.hpp out/ios/libhakios-metal.a $(wildcard tests/fixtures/*.hpp)
 	$(IOS_CXX) $(IOS_CXXFLAGS) -Iinclude -Itests -o $@ tests/main.cpp tests/render_test.cpp out/ios/libhakios-metal.a $(IOS_LIBS) \
 		-framework IOKit -framework CoreFoundation -framework IOSurface
+
+out/gen/ycbcr_bc.h: out/host/kernels/ycbcr_vs.bc out/host/kernels/ycbcr_fs.bc tools/bc-c-array.py
+	@mkdir -p $(dir $@)
+	python3 -I tools/bc-c-array.py hm_ycbcr_vs_bc=out/host/kernels/ycbcr_vs.bc hm_ycbcr_fs_bc=out/host/kernels/ycbcr_fs.bc > $@
 
 tests/fixtures/%_bc.hpp: out/host/kernels/%.bc tools/bc-header.py
 	python3 -I tools/bc-header.py $< $* > $@

@@ -1,13 +1,12 @@
 /*
- * SPI through a serial engine (Qualcomm's GENI) in its FIFO mode, as board/nt36523.c uses it:
- * the engine's registers, its setting up for SPI at a rate, a transfer
- * of so many bytes each way, and getting it going again after one went wrong.
+ * SPI through a Qualcomm GENI serial engine in FIFO mode, as board/nt36523.c uses it: the
+ * registers, setup for a given rate, a transfer of so many bytes each way, and recovery after a
+ * failed one.
  *
- * The file that includes this one has defined first: `se', where the engine is mapped; se_source_hz and
- * se_clock_select, the rate of the clock it has been given and which of its presets that is; XO_HZ, the
- * crystal's rate; rd(), wr(), sleep_us() and printf(); and GENI_SPI_NAME, the driver's name its lines
- * start with.
- * Register layout: Linux drivers/spi/spi-geni-qcom.c and drivers/soc/qcom/qcom-geni-se.c.
+ * The including file defines first: `se' (where the engine is mapped); se_source_hz and
+ * se_clock_select (its clock rate and which preset that is); XO_HZ; rd(), wr(), sleep_us() and
+ * printf(); and GENI_SPI_NAME, the log prefix. Register layout: Linux drivers/spi/spi-geni-qcom.c
+ * and drivers/soc/qcom/qcom-geni-se.c.
  */
 #ifndef HAKIOS_GENI_SPI_H
 #define HAKIOS_GENI_SPI_H

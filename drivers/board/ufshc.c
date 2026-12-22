@@ -1,51 +1,43 @@
 /*
- * The phone's UFS host controller, driven from this kernel -- read only, next to UEFI's driver.
+ * The phone's UFS host controller, driven read-only from this kernel next to UEFI's driver.
  *
- * Reading the storage through the loader (board/ufs.c) is one request at a time: Qualcomm's
- * UFSDxe reads synchronously on core 0, and its transfer request list has room for one request
- * only (UTRLBA points at a single descriptor, with UFSDxe's command descriptor right behind it,
- * where slots 8.. would be). The controller takes 32 at once. So for the length of a run this
- * kernel puts a list of its own into the controller: with nothing in flight, the list is stopped
- * (UTRLRSR 0), UTRLBA/UTRLBAU are pointed at the new one, the list is started again; at the end
- * (hakios_ufs_quiesce, from loader_return), what is in flight is waited for, the list stopped,
- * UEFI's address written back, the list started. The list and its command descriptors are in
- * memory the loader owns (it offers it in its page, with UEFI's address); the loader checks the
- * address on every way back from a run and puts UEFI's back itself if the kernel did not
- * (xnuloader/loader.c, hc_take_back), and neither reads nor writes for the kernel or for its log
- * while another list is in. While this kernel's list is in, it asks the loader for nothing.
+ * Reading through the loader (board/ufs.c) is one request at a time: Qualcomm's UFSDxe reads
+ * synchronously on core 0 and its transfer request list holds one request (UTRLBA points at a
+ * single descriptor, with UFSDxe's command descriptor right behind it where slots 8.. would be).
+ * The controller takes 32. So for the length of a run this kernel installs its own list: with
+ * nothing in flight the list is stopped (UTRLRSR 0), UTRLBA/UTRLBAU are pointed at ours, and it is
+ * restarted; at the end (hakios_ufs_quiesce, from loader_return) in-flight work is waited for, the
+ * list stopped, UEFI's address restored and the list restarted. The list and command descriptors
+ * live in loader-owned memory (offered in its page with UEFI's address). The loader checks the
+ * address on every return from a run and restores UEFI's itself if needed (xnuloader/loader.c,
+ * hc_take_back), and does no I/O for the kernel while another list is in. While ours is in, the
+ * kernel asks the loader for nothing.
  *
- * Nothing else of the controller is changed: no reset, no link startup, no UIC command, no
- * interrupt enable, aggregation, clock or power setting; the task management list is not
- * touched; IS and UTRLCNR are only read. UTRLCLR is written only to clear this kernel's own
- * slots when they do not finish at the end.
+ * Nothing else is changed: no reset, link startup, UIC command, interrupt enable, aggregation,
+ * clock or power setting; the task management list is untouched; IS and UTRLCNR are only read.
+ * UTRLCLR is written only to clear our own slots that do not finish at the end.
  *
- * Read only by construction: a command is made in a buffer of its own, and only one that passes
- * ufshc_permitted() is ever written into a slot; what the slot then holds is read back and must
- * be the same and pass again before the doorbell is rung. The whitelist checks three things of
- * every command: the SCSI operation (READ(10)/READ(16), TEST UNIT READY, REQUEST SENSE, INQUIRY,
- * READ CAPACITY(10/16), nothing else -- no query, no task management, no NOP), the data
- * direction in the request descriptor (from the device or none, never to it), and the command
- * UPIU's flags (never W); and the logical unit: never a well-known one (REPORT LUNS, BOOT, RPMB,
- * the device), and only those reads are allowed to go to now (ufshc_set_luns: LUN 0, where the
- * Darwin volume is, unless a comparison with the loader's reads asks for more). A read's length in
- * the CDB must be what the UPIU expects. It is tried at the probe on made-up commands that must
- * pass or be refused. This file builds READ(10) and TEST UNIT READY only.
+ * Read only by construction: a command is built in its own buffer and only one that passes
+ * ufshc_permitted() is written into a slot, then read back and checked again before the doorbell.
+ * The whitelist checks the SCSI operation (READ(10)/READ(16), TEST UNIT READY, REQUEST SENSE,
+ * INQUIRY, READ CAPACITY(10/16); no query, task management or NOP), the data direction (from the
+ * device or none), the UPIU flags (never W), and the LUN: never a well-known one (REPORT LUNS,
+ * BOOT, RPMB, device), and only those enabled by ufshc_set_luns (LUN 0, the Darwin volume, unless a
+ * comparison with the loader's reads needs more). A read's CDB length must match the UPIU. It is
+ * tested at probe on made-up commands. This file builds only READ(10) and TEST UNIT READY.
  *
- * Every slot of this list holds a whitelisted command at all times: TEST UNIT READY until it is
- * used for a read. Slot 0 is kept for the proof that the controller does read this list: after
- * every switch, before any read, slot 0's TEST UNIT READY is rung and must come back in this
- * list (its status written here). Were the controller still reading UEFI's list, the doorbell
- * would run UEFI's slot 0 instead -- so first UEFI's slot 0 must hold a read too (it does: the
- * loader's last use of the storage before a run is reading back the log it wrote), and the
- * proof costs nothing either way. Reads go in slots 1..31.
+ * Every slot always holds a whitelisted command: TEST UNIT READY until used for a read. Slot 0
+ * proves the controller reads our list: after every switch, before any read, its TEST UNIT READY is
+ * rung and must complete in our list. If the controller were still on UEFI's list the doorbell
+ * would run UEFI's slot 0, which also holds a read (the loader's last storage use before a run
+ * reads back its log), so the proof is safe either way. Reads use slots 1..31.
  *
- * The doorbell is rung only with interrupts off, after looking that this kernel's list is the
- * one in the controller and running, that the slot is free, and that the loader is not taking
- * the controller back (it says so in its page, then waits before it does).
+ * The doorbell is rung only with interrupts off, after checking that our list is installed and
+ * running, the slot is free, and the loader is not taking the controller back (it announces that in
+ * its page and waits).
  *
- * The list and the command descriptors are mapped here without caching (nothing of them is ever
- * in a cache line of this kernel's to be written back over what the controller writes); the data
- * buffers are this kernel's memory, cleaned and invalidated around every read.
+ * The list and descriptors are mapped uncached; data buffers are kernel memory, cleaned and
+ * invalidated around every read.
  */
 #include <kern/clock.h>
 #include <kern/locks.h>
@@ -574,11 +566,10 @@ hc_off(void)
 }
 
 /*
- * Waiting for the controller. Its interrupt stays off (UEFI's setting), so completions are seen
- * by reading UTRLDBR. A waiter looks at its own bit for a short while (hc_spin_us: a small read
- * is done by then), then sleeps; one poller thread looks for all who sleep and wakes each whose
- * slot is done. So the processors are not all taken by threads spinning on the doorbell, which
- * kept others -- one woken because the volume's lock came free, say -- from running.
+ * Waiting for the controller. Its interrupt stays off (UEFI's setting), so completions are seen in
+ * UTRLDBR. A waiter spins on its own bit briefly (hc_spin_us: enough for a small read), then
+ * sleeps; one poller thread wakes sleepers whose slots are done. This keeps spinning threads from
+ * taking every CPU.
  */
 static volatile uint32_t hc_waiting;
 static uint32_t hc_done;

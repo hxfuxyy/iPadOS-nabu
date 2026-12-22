@@ -9,7 +9,7 @@ Usage:
   darwin/tools/unpack.sh --fetch [DIR]
 
 Extracts rootfs, cryptexes, dyld cache, var.skel and DeviceTree.bin into DIR.
-With --fetch, downloads the official iPad12,1 24B119 IPSW from Apple CDN first.
+With --fetch, downloads the official iPad12,1 22G100 IPSW from Apple CDN first.
 Use --consume with a disposable IPSW to remove it after staging all required members.
 EOF
 }
@@ -25,7 +25,7 @@ fi
 [ $# -ge 1 ] && [ $# -le 2 ] || { usage >&2; exit 1; }
 if [ "$1" = "--fetch" ]; then
 	[ "$consume" = 0 ] || { usage >&2; exit 1; }
-	OUT=${2:-${IOS:-$REPO/../ios27}}
+	OUT=${2:-${IOS:-$REPO/../ios18}}
 	mkdir -p "$OUT"
 	IPSW=$("$HERE/fetch-ipsw.sh" "$OUT" | tail -n 1)
 else

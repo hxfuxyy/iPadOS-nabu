@@ -1,12 +1,11 @@
 /*
- * The instructions of arm64e user code that a Cortex-A78/A55 (ARMv8.2) does not have, done
- * here when one of them traps (undefined instruction from EL0).
+ * arm64e user instructions that a Cortex-A78/A55 (ARMv8.2) lacks, emulated here when they trap
+ * (undefined instruction from EL0).
  *
- * Darwin 26 user space is arm64e only. arch/arm64/tools/pacstrip rewrites the code sections of the dyld
- * shared cache and of the programs we ship so that pointer authentication is the identity: a
- * signature is never made and never checked (RETAB -> RET, BLRAA -> BLR, PACIA/AUTIA -> NOP,
- * PACGA -> EOR, ...). What it could not rewrite, or does not know about (code outside the sections
- * it walks, code generated at run time), arrives here, and gets the same meaning:
+ * Darwin 26 user space is arm64e only. arch/arm64/tools/pacstrip rewrites the shared cache and our
+ * programs so pointer authentication is the identity (RETAB -> RET, BLRAA -> BLR, PACIA/AUTIA ->
+ * NOP, PACGA -> EOR, ...). What it missed (code outside its sections, JIT code) arrives here with
+ * the same meaning:
  *
  *   RETAA/RETAB                        return through x30
  *   BRAA/BRAB/BRAAZ/BRABZ              branch to Xn
@@ -18,8 +17,8 @@
  *   FJCVTZS (JSCVT)                    JavaScript's double -> int32, Z when exact
  *   SB                                 nothing (the exception return is a context synchronization)
  *
- * Anything else stays an undefined instruction (EXC_BAD_INSTRUCTION), as before. The first few
- * emulations of each kind are logged with the process and the address.
+ * Anything else stays EXC_BAD_INSTRUCTION. The first few emulations of each kind are logged with
+ * process and address.
  */
 #include <mach/mach_types.h>
 #include <mach/arm/thread_status.h>

@@ -1,20 +1,12 @@
 /*
- * minicrypto provider: registers a crypto backend with the kernel in place
- * of Apple's corecrypto kext (com.apple.kec.corecrypto), which is not part
- * of the open-source release and cannot be loaded into this static kernel.
+ * minicrypto provider: registers a crypto backend in place of Apple's closed corecrypto kext
+ * (com.apple.kec.corecrypto).
  *
- * Provided:
- *   - digests: MD5, SHA-1, SHA-256 (the kernel's built-in), SHA-384, SHA-512
- *   - HMAC over those digests
- *   - the kernel PRNG, an HMAC-DRBG (SHA-256) seeded from the boot seed and
- *     reseeded from the kernel entropy collector
- *   - the small non-cryptographic generator the VM layer asks for
+ * Provided: MD5, SHA-1, SHA-256, SHA-384, SHA-512; HMAC over them; the kernel PRNG (HMAC-DRBG over
+ * SHA-256, seeded from the boot seed and reseeded from the entropy collector); the VM layer's
+ * non-cryptographic generator; AES ECB/CBC/CTR (mc_aes.c).
  *
- *   - AES in ECB, CBC and CTR modes (mc_aes.c; the TCP stack needs it at boot)
- *
- * NOT provided (function pointers left NULL; using them will fault): AES-XTS,
- * AES-GCM, DES/3DES, ChaCha20-Poly1305, RSA. Encrypted volumes, IPsec and
- * signature checks need those; the boot path to a ramdisk shell does not.
+ * Not provided (NULL, faults if used): AES-XTS, AES-GCM, DES/3DES, ChaCha20-Poly1305, RSA.
  */
 #include <mach/mach_types.h>
 #include <kern/debug.h>
@@ -443,8 +435,8 @@ static struct crypto_functions mc_funcs = {
 };
 
 /*
- * Runs where the corecrypto kext would normally have been started: before
- * the first consumer in the EARLY_BOOT stage (kmem's random generator).
+ * Runs where the corecrypto kext would start: before the first EARLY_BOOT consumer (kmem's random
+ * generator).
  */
 __startup_func
 static void

@@ -1,66 +1,135 @@
-# 🛠️ Building from Source
+# 🛠️ Building iPadOS for the Xiaomi Pad 5
 
-[⬅️ Back to README](../../README.md) · [📚 Technical Documentation](../../Documentation/README.md)
+[⬅️ Installation](install.md)
 
-HakiOS distributes no Apple software or proprietary device firmware. Everything can be built locally on Linux from this repository.
+> [!TIP]
+> **Prefer not to type?** This script builds everything and can also install it:
+>
+> ```sh
+> curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/18.6.2-wip/get-hakios.sh | bash
+> ```
 
----
+On Windows, start with [**`🪟 Windows 10 and 11`**](windows.md).
 
-## Prerequisites
+You need Linux on an x86_64 PC, about 50 GB of free space and 8 GB of memory or more. It takes from 25 minutes to an hour or more.
 
-- **OS:** Linux (`x86_64` or `arm64`)
-- **Toolchain:** Python 3.11+, standard C build tools, `clang` 19+, GNU `awk`, Theos with Linux `cctools` and the iPhoneOS 16.5 SDK, `ldid`, OpenSSL dev headers, Meson, Ninja, 7-Zip 23+, and `ipsw`.
-- **Device Firmware (extracted from your own `nabu`):**
-  - Touch firmware: `novatek_nt36523_k82_fw01.bin` (passed via `TOUCH_FW`)
-  - UEFI inputs under `firmware/nabu/uefi/` (see [UEFI Inputs](../../arch/arm64/boot/uefi/README.md))
-  - GPU & DSP firmware under `firmware/nabu/fw/` (see [Darwin README](../../darwin/README.md))
-- **IPSW:** Automatically downloaded from Apple's CDN (`iPad12,1`, build `22G100` on branch `18.6.2`).
-
----
-
-## 1. Full Local Build (`scripts/build-all.sh`)
-
-Run from the repository root:
+The commands are for `bash`, one block after another in the same terminal. Start it first:
 
 ```sh
-export TOUCH_FW=/path/to/novatek_nt36523_k82_fw01.bin
-bash scripts/build-all.sh --all
+bash
 ```
 
-Use `bash scripts/build-all.sh --help` to list individual build stages (`--fetch-ipsw`, `--kernel`, `--apfs`, `--boot-img`, `--apk`, `--uefi`), `--with-jb` (Procursus + Sileo + TrollStore), and supported environment variables.
+## 1. Install the programs
 
----
+Run the line for your system:
 
-## 2. Building the 2-in-1 TWRP / OrangeFox ZIP (`tools/mk-twrp-zip.sh`)
-
-Pack any locally built HakiOS boot image into a brick-safe 2-in-1 TWRP / OrangeFox flashable ZIP (or build the 1-tap Android restore ZIP) on Linux or macOS:
+**Arch, CachyOS**
 
 ```sh
-# Pack a 2-in-1 flashable HakiOS TWRP ZIP
-bash tools/mk-twrp-zip.sh build/boot.img build/hakios-nabu-twrp.zip
-
-# Generate the 1-tap Android boot restore ZIP (for Dual-Boot)
-bash tools/mk-twrp-zip.sh --restore build/hakios-restore-android-twrp.zip
+sudo pacman -S --needed base-devel clang llvm lld python python-pip meson ninja 7zip android-tools openssl git curl unzip zip zstd nasm acpica dtc cmake cpio libplist
 ```
 
-See [Flashing via TWRP / OrangeFox](../../Documentation/twrp-flashing.md) for how the generated `update-binary` works.
-
----
-
-## 3. Running Host Tests (No Tablet Required)
-
-Verify the repository, kernel/loader unit tests, and Adreno 640 Metal driver tests on your host machine:
+**Debian, Ubuntu**
 
 ```sh
-make check
-make -C components/metal/plugin test
+sudo apt update
+sudo apt install build-essential clang-19 llvm-19 lld-19 python3 python3-venv python3-pip meson ninja-build p7zip-full adb fastboot libssl-dev git curl unzip zip zstd nasm acpica-tools device-tree-compiler cmake flex bison gawk autoconf automake texinfo libuuid1 uuid-dev zlib1g-dev cpio
 ```
 
----
+**Fedora**
 
-## Further Reading
+```sh
+sudo dnf install gcc gcc-c++ make clang llvm lld python3 python3-pip meson ninja-build 7zip android-tools openssl-devel git curl unzip zip zstd nasm acpica-tools dtc cmake flex bison gawk autoconf automake texinfo libuuid-devel zlib-devel cpio
+```
 
-- [Detailed Build Guide](../../Documentation/building.md) — step-by-step manual kernel, userland, APFS, and boot image build commands
-- [Build Workflows](../../Documentation/build-workflows.md) — GitHub Actions CI/CD and release asset pipeline
-- [Host Tests](../../workbench/README.md) — workbench test suite overview
-- [Writing a Driver](../../Documentation/writing-a-driver.md) & [Drivers Reference](../../Documentation/drivers.md)
+## 2. Download HakiOS
+
+```sh
+git clone -b 18.6.2-wip https://github.com/hxfuxyy/iPadOS-nabu.git ~/hakios
+cd ~/hakios
+mkdir -p .hakios/bin .hakios/ios out
+```
+
+## 3. Download the tools
+
+First `ipsw`, which unpacks iPadOS:
+
+```sh
+curl -fL https://github.com/blacktop/ipsw/releases/download/v3.1.752/ipsw_3.1.752_linux_x86_64.tar.gz -o .hakios/ipsw.tar.gz
+tar -xzf .hakios/ipsw.tar.gz -C .hakios/bin ipsw
+```
+
+Then Theos with the iPhone SDK:
+
+```sh
+git clone --recursive https://github.com/theos/theos.git .hakios/theos
+curl -fL https://github.com/L1ghtmann/llvm-project/releases/download/test-210562a/iOSToolchain-x86_64.tar.xz -o .hakios/cctools.tar.xz
+mkdir -p .hakios/theos/toolchain .hakios/theos/sdks
+tar -xJf .hakios/cctools.tar.xz -C .hakios/theos/toolchain
+curl -fL https://github.com/theos/sdks/archive/refs/heads/master.tar.gz -o .hakios/sdks.tar.gz
+tar -xzf .hakios/sdks.tar.gz -C .hakios/theos/sdks --strip-components=1 sdks-master/iPhoneOS16.5.sdk
+```
+
+## 4. Set up the terminal
+
+Do this again in every new terminal:
+
+```sh
+cd ~/hakios
+export THEOS=$PWD/.hakios/theos
+export IOS=$PWD/.hakios/ios
+export XNU_SRC=$PWD/.hakios/xnu
+export TOUCH_FW=$PWD/firmware/nabu/novatek_nt36523_k82_fw01.bin
+export XNU_CLANG_DIR=$(ls -d /usr/lib/llvm-19/bin 2>/dev/null || dirname "$(command -v clang)")
+export PATH=$PWD/.hakios/bin:$XNU_CLANG_DIR:$PATH
+export TOOLCHAIN=cctools HAKIOS_LOCAL_BUILD=1 JB=1
+```
+
+## 5. Download iPadOS
+
+About 8 GB, straight from Apple. The file is checked after the download:
+
+```sh
+bash scripts/build-all.sh --fetch-ipsw
+```
+
+## 6. Add Sileo and TrollStore
+
+```sh
+bash components/tweaks/tools/mk-jb.sh
+mkdir -p components/tweaks/jb/trollstore
+curl -fL https://github.com/opa334/TrollStore/releases/latest/download/TrollStore.tar -o components/tweaks/jb/trollstore/TrollStore.tar
+```
+
+If you do not want them, skip this step and use `JB=0` instead of `JB=1` in step 4.
+
+## 7. Build the kernel
+
+```sh
+bash scripts/build-all.sh --kernel
+```
+
+## 8. Build the system
+
+The longest step. While iPadOS is being unpacked, nothing may appear on the screen for 10 minutes or more. That is normal.
+
+```sh
+bash scripts/build-all.sh --apfs
+```
+
+## 9. Build the boot image
+
+```sh
+bash scripts/build-all.sh --boot-img
+```
+
+Put the finished files together:
+
+```sh
+cp build/hakios.img build/system18-ipad.apfs out/
+ls -lh out
+```
+
+Now go back to [**`📥 Installation`**](install.md).
+
+Tests and the inner workings of the build are described in the [technical documentation](../../Documentation/building.md).

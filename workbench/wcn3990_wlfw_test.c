@@ -520,7 +520,9 @@ main(void)
 		configured = mission = off = wcn3990_mode_attempted = false;
 		wcn3990_connected = wcn3990_gone = wcn3990_ready = wcn3990_msa_ready_seen = false;
 		wcn3990_msa_attempted = wcn3990_wlan_pd_lost = wcn3990_pin_seen = false;
+		wcn3990_msa_assigned = wcn3990_powered = false;
 		memset(&wcn3990_msa_layout, 0, sizeof(wcn3990_msa_layout));
+		memset(&wcn3990_msa_assigned_layout, 0, sizeof(wcn3990_msa_assigned_layout));
 		assert(wcn3990_discover(true) == discovered);
 		assert(test_us == (scenario == WRONG_INSTANCE ? 60000000u : scenario == LATE_DISCOVERY ? 55000000u : 0u));
 		assert(power_calls == (scenario == WRONG_INSTANCE ? 0u : 1u));
@@ -563,6 +565,18 @@ main(void)
 		assert(kernel_port.context == NULL && daemon_port.context == NULL);
 		assert(wcn3990_msa_attempted == (shares != 0));
 	}
+	scenario = NORMAL;
+	wcn3990_wlfw_reset();
+	wcn3990_msa_attempted = wcn3990_wlan_pd_lost = false;
+	wcn3990_msa_assigned = wcn3990_powered = false;
+	memset(&wcn3990_msa_assigned_layout, 0, sizeof(wcn3990_msa_assigned_layout));
+	shares = power_calls = 0;
+	assert(wcn3990_discover(true) && wcn3990_msa() && wcn3990_start_firmware() && shares == 2u && power_calls == 1u);
+	wcn3990_wlfw_reset();
+	shares = power_calls = 0;
+	assert(wcn3990_discover(true) && wcn3990_msa() && wcn3990_start_firmware() && shares == 0u && power_calls == 0u);
+	qmi_handle_release(&wcn3990_daemon_qmi);
+	qmi_handle_release(&wcn3990_qmi);
 	printf("WCN3990 WLFW: %u scenarios passed\n", SCENARIO_COUNT);
 	verify_htc();
 	verify_wmi();

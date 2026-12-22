@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <mach/mach.h>
+#include <math.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <pthread.h>
@@ -18,6 +19,9 @@
 #include <unistd.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+
+#include "capture_timing.h"
+#include "recording_rate.h"
 
 static int torch = -1;                  /* /dev/hakios-torch */
 static Class device_class, stream_class;
@@ -34,7 +38,7 @@ static void preview_path(void);
 static void
 say(const char *format, ...)
 {
-	char line[256];
+	char line[384];
 	va_list ap;
 	int n;
 
@@ -183,10 +187,9 @@ create_device_and_stream(id self, SEL selector)
 	device = class_createInstance(device_class, 0);
 	stream = class_createInstance(stream_class, 0);
 	/*
-	 * Retained there as Apple's own would be: object_setIvar() stores without retaining where the runtime
-	 * does not know the ivar to be strong -- it did not here -- and the release below then freed our stream
-	 * under FigFlashlightLocal: cameracaptured died in objc_msgSend at its first message to it (far 0x10, the
-	 * freed object's class zeroed).
+	 * Retained as Apple's would be: object_setIvar() does not retain when the runtime does not know
+	 * the ivar is strong, and the release below then freed our stream under FigFlashlightLocal
+	 * (cameracaptured crashed in objc_msgSend).
 	 */
 	object_setIvarWithStrongDefault(self, device_ivar, device);
 	object_setIvarWithStrongDefault(self, stream_ivar, stream);
@@ -375,13 +378,11 @@ quality_prioritization(id self, SEL selector)
 }
 
 /*
- * A photograph's noise reduction and fusion scheme, 2 at the most: N104's plist says 4 (unified bracketing), and
- * the graph had FigCaptureStillImageUnifiedBracketingSinkPipeline make its BWUBNode, whose processor coordinator
- * is NRF's: NRF's DenoiseFusePipeline needs kernels with imageblock inputs (adjustEvmPyramidColor), which a GPU
- * without tile shaders has no way to run, so the coordinator failed when the graph went live, and every
- * photograph with it (-16808, "Processor coordinator setup previously failed"; logs/235342-run.log in
- * hakios-sm7325). Scheme 2 is what iOS 16.5 had for this phone (D22's plist): FigCaptureStillImageSinkPipeline,
- * whose noise reduction is BWGNRNode -- passed by below, as it was there.
+ * Still noise reduction and fusion scheme 2 at most. N104's plist says 4 (unified bracketing),
+ * whose NRF DenoiseFusePipeline needs imageblock kernels (adjustEvmPyramidColor) that a GPU without
+ * tile shaders cannot run, so every photo failed (-16808, "Processor coordinator setup previously
+ * failed"). Scheme 2 is what iOS 16.5 had for this phone (D22): FigCaptureStillImageSinkPipeline
+ * with BWGNRNode, passed by below.
  */
 static int_getter original_scheme;
 static int_getter original_pipeline_scheme;
@@ -420,9 +421,9 @@ set_pipeline_fusion_scheme(id self, SEL selector, int scheme)
 }
 
 /*
- * N104's formats give their photographs as packed 10-bit buffers ('pf20', "UsesPacked10BitFirmwareStillImage
- * OutputPixelFormat"), which the camera's ISP here does not write (camera_device.c: 420f, 420v, BGRA): the
- * photograph's buffer stayed empty ("StillImage: 4224x2376 pf20 buffers are not for this ISP"). 8-bit stills.
+ * N104's formats deliver stills as packed 10-bit 'pf20'
+ * ("UsesPacked10BitFirmwareStillImageOutputPixelFormat"), which this ISP does not write
+ * (camera_device.c: 420f, 420v, BGRA); the still buffer stayed empty. Use 8-bit stills.
  */
 static BOOL
 no_packed_stills(__unused id self, __unused SEL selector)
@@ -437,12 +438,11 @@ no_packed_stills(__unused id self, __unused SEL selector)
 }
 
 /*
- * No HDR photographs: with scheme 2 the still image pipeline put a BWHDRNode before the noise reduction wherever
- * the format says HDR (N104's do), and the node's sample buffer processor is the iPhone's, which is not here:
- * -[BWHDRNode _setupSampleBufferProcessor] read through NULL when the graph went live, and cameracaptured died of
- * it at every start of the camera (SIGSEGV, far 8; logs/092322-run.log in hakios-sm7325). A bracket of exposures
- * has nothing to fuse it here anyway. (The pipeline's configuration takes it with a direct setter, -setHdrSupported:,
- * which the runtime does not see: the format's answer is where it comes from.)
+ * No HDR stills: with scheme 2 the pipeline puts a BWHDRNode before noise reduction wherever the
+ * format says HDR (N104's do), and its sample buffer processor is the iPhone's, missing here:
+ * -[BWHDRNode _setupSampleBufferProcessor] read through NULL and cameracaptured crashed at every
+ * camera start. The pipeline takes it through a direct setter (-setHdrSupported:) the runtime does
+ * not see, so the format's answer is changed instead.
  */
 static BOOL
 no_hdr(__unused id self, __unused SEL selector)
@@ -487,34 +487,253 @@ typedef void (*emit_fn)(id, SEL, void *);
 static emit_fn original_emit;
 
 static void
+sample_audio_level(CMSampleBufferRef sample, CMFormatDescriptionRef format, int *peak_out, int *rms_out,
+    double *rate_out, uint32_t *ch_out)
+{
+	const AudioStreamBasicDescription *asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format);
+	if (asbd == NULL) {
+		return;
+	}
+	if (rate_out != NULL) {
+		*rate_out = asbd->mSampleRate;
+	}
+	if (ch_out != NULL) {
+		*ch_out = asbd->mChannelsPerFrame;
+	}
+	if (asbd->mFormatID != kAudioFormatLinearPCM) {
+		return;
+	}
+	CMBlockBufferRef block = CMSampleBufferGetDataBuffer(sample);
+	char *data = NULL;
+	size_t len = 0;
+	if (block == NULL || CMBlockBufferGetDataPointer(block, 0, &len, NULL, &data) != kCMBlockBufferNoErr ||
+	    data == NULL || len == 0) {
+		return;
+	}
+	int peak = 0;
+	double sum_sq = 0.0;
+	size_t count = 0;
+	if ((asbd->mFormatFlags & kAudioFormatFlagIsFloat) != 0 && asbd->mBitsPerChannel == 32) {
+		const float *p = (const float *)data;
+		count = len / sizeof(float);
+		for (size_t i = 0; i < count; i++) {
+			float v = p[i];
+			int scaled = (int)(fabsf(v) * 32767.0f);
+			if (scaled > 32768) {
+				scaled = 32768;
+			}
+			if (scaled > peak) {
+				peak = scaled;
+			}
+			sum_sq += (double)scaled * (double)scaled;
+		}
+	} else if ((asbd->mFormatFlags & kAudioFormatFlagIsSignedInteger) != 0 && asbd->mBitsPerChannel == 16) {
+		const int16_t *p = (const int16_t *)data;
+		count = len / sizeof(int16_t);
+		for (size_t i = 0; i < count; i++) {
+			int scaled = p[i] < 0 ? -(int)p[i] : (int)p[i];
+			if (scaled > peak) {
+				peak = scaled;
+			}
+			sum_sq += (double)scaled * (double)scaled;
+		}
+	}
+	if (count > 0) {
+		if (peak_out != NULL) {
+			*peak_out = peak;
+		}
+		if (rms_out != NULL) {
+			*rms_out = (int)sqrt(sum_sq / (double)count);
+		}
+	}
+}
+
+static bool
+sample_is_sync(CMSampleBufferRef sample)
+{
+	CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, false);
+	if (attachments == NULL || CFArrayGetCount(attachments) == 0) {
+		return true;
+	}
+	CFDictionaryRef dict = CFArrayGetValueAtIndex(attachments, 0);
+	if (dict == NULL || CFGetTypeID(dict) != CFDictionaryGetTypeID()) {
+		return true;
+	}
+	return CFDictionaryGetValue(dict, kCMSampleAttachmentKey_NotSync) != kCFBooleanTrue;
+}
+
+static pthread_mutex_t timing_lock = PTHREAD_MUTEX_INITIALIZER;
+static char audio_timing_key;
+
+static Class audio_source_class, video_compressor_class;
+
+static int64_t
+cmtime_ns(CMTime t)
+{
+	return CMTimeConvertScale(t, 1000000000, kCMTimeRoundingMethod_RoundHalfAwayFromZero).value;
+}
+
+static int64_t
+host_clock_ns(void)
+{
+	return cmtime_ns(CMClockGetTime(CMClockGetHostTimeClock()));
+}
+
+static id
+output_node(id output, Class cls)
+{
+	if (cls == Nil || output == nil) {
+		return nil;
+	}
+	id node = ((id (*)(id, SEL))objc_msgSend)(output, sel_registerName("node"));
+
+	return ((BOOL (*)(id, SEL, Class))objc_msgSend)(node, sel_registerName("isKindOfClass:"), cls) ? node : nil;
+}
+
+static CMSampleBufferRef
+audio_on_source_clock(id output, id node, CMSampleBufferRef sample, CMFormatDescriptionRef format, int64_t *placed_ns)
+{
+	const AudioStreamBasicDescription *asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format);
+	CMItemCount frames = CMSampleBufferGetNumSamples(sample), entries = 0;
+	CMSampleTimingInfo timing;
+	CMSampleBufferRef copy = NULL;
+	SEL get_clock = sel_registerName("clock");
+
+	if (asbd == NULL || asbd->mFormatID != kAudioFormatLinearPCM || !(asbd->mSampleRate >= 1 &&
+	    asbd->mSampleRate <= INT32_MAX) || frames <= 0 || frames > UINT32_MAX ||
+	    !class_respondsToSelector(object_getClass(node), get_clock) ||
+	    CMSampleBufferGetSampleTimingInfoArray(sample, 1, &timing, &entries) != noErr || entries != 1 ||
+	    CMTIME_IS_VALID(timing.decodeTimeStamp) || !CMTIME_IS_NUMERIC(timing.duration) ||
+	    !CMTIME_IS_NUMERIC(timing.presentationTimeStamp)) {
+		return NULL;
+	}
+	CMClockRef clock = ((CMClockRef (*)(id, SEL))objc_msgSend)(node, get_clock);
+	if (clock == NULL) {
+		return NULL;
+	}
+	CMTime now = CMClockGetTime(clock);
+	if (!CMTIME_IS_NUMERIC(now)) {
+		return NULL;
+	}
+	int32_t rate = (int32_t)llround(asbd->mSampleRate);
+	pthread_mutex_lock(&timing_lock);
+	CFMutableDataRef data = (CFMutableDataRef)objc_getAssociatedObject(output, &audio_timing_key);
+	if (data == NULL) {
+		data = CFDataCreateMutable(NULL, sizeof(struct hakios_audio_timeline));
+		if (data == NULL) {
+			pthread_mutex_unlock(&timing_lock);
+			return NULL;
+		}
+		CFDataSetLength(data, sizeof(struct hakios_audio_timeline));
+		objc_setAssociatedObject(output, &audio_timing_key, (id)data, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+		CFRelease(data);
+	}
+	struct hakios_audio_timeline *state = (void *)CFDataGetMutableBytePtr(data);
+	struct hakios_audio_timeline next = *state;
+	hakios_audio_timeline_clock(&next, (uintptr_t)clock, now.epoch);
+	int64_t pts = hakios_audio_timeline_place(&next, (uint32_t)frames, rate, cmtime_ns(now), NULL);
+	CMTime start = CMTimeConvertScale(CMTimeMakeWithEpoch(pts, 1000000000, now.epoch), rate,
+	    kCMTimeRoundingMethod_RoundHalfAwayFromZero);
+	timing.presentationTimeStamp = start;
+	if (CMSampleBufferCreateCopyWithNewTiming(NULL, sample, 1, &timing, &copy) == noErr) {
+		*state = next;
+		*placed_ns = cmtime_ns(start);
+	}
+	pthread_mutex_unlock(&timing_lock);
+	return copy;
+}
+
+static void
 emit_sample_buffer(id self, SEL selector, void *sample_buffer)
 {
 	static bool audio_seen, movie_seen;
+	static uint64_t audio_samples, video_frames, video_syncs, video_bytes;
+	static uint64_t next_audio_log = 240000;
+	static int audio_win_peak, audio_win_rms;
+	static int64_t last_video_pts_ns;
 
 	if (sample_buffer != NULL) {
-		if (!__atomic_load_n(&audio_seen, __ATOMIC_RELAXED) || !__atomic_load_n(&movie_seen, __ATOMIC_RELAXED)) {
-			CMSampleBufferRef sample = sample_buffer;
-			CMFormatDescriptionRef format = CMSampleBufferGetFormatDescription(sample);
+		CMSampleBufferRef sample = sample_buffer, retimed = NULL;
+		CMFormatDescriptionRef format = CMSampleBufferGetFormatDescription(sample);
 
-			if (format != NULL && CMSampleBufferGetNumSamples(sample) > 0) {
-				FourCharCode codec = CMFormatDescriptionGetMediaSubType(format);
-				CMTime pts = CMSampleBufferGetPresentationTimeStamp(sample);
+		if (format != NULL && CMSampleBufferGetNumSamples(sample) > 0) {
+			FourCharCode media = CMFormatDescriptionGetMediaType(format);
+			FourCharCode codec = CMFormatDescriptionGetMediaSubType(format);
+			CMTime raw = CMSampleBufferGetPresentationTimeStamp(sample);
 
-				if (CMFormatDescriptionGetMediaType(format) == kCMMediaType_Audio &&
-				    !__atomic_exchange_n(&audio_seen, true, __ATOMIC_RELAXED)) {
-					say("hakios: cameracaptured: first capture audio buffer, %ld samples at %.3f s\n",
-					    (long)CMSampleBufferGetNumSamples(sample), CMTimeGetSeconds(pts));
-				} else if ((codec == kCMVideoCodecType_H264 || codec == kCMVideoCodecType_HEVC) &&
-				    !__atomic_exchange_n(&movie_seen, true, __ATOMIC_RELAXED)) {
+			id source = media == kCMMediaType_Audio ? output_node(self, audio_source_class) : nil;
+			if (source != nil) {
+				long n = (long)CMSampleBufferGetNumSamples(sample);
+				int peak = -1, rms = -1;
+				double rate = 0.0;
+				uint32_t ch = 0;
+				int64_t pts_ns = cmtime_ns(raw);
+
+				retimed = audio_on_source_clock(self, source, sample, format, &pts_ns);
+				if (retimed != NULL) {
+					sample = retimed;
+				}
+				sample_audio_level(sample, format, &peak, &rms, &rate, &ch);
+				if (peak >= 0) {
+					int prev = __atomic_load_n(&audio_win_peak, __ATOMIC_RELAXED);
+					while (peak > prev &&
+					    !__atomic_compare_exchange_n(&audio_win_peak, &prev, peak, false,
+					        __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+					}
+					__atomic_store_n(&audio_win_rms, rms, __ATOMIC_RELAXED);
+				}
+				uint64_t total = __atomic_add_fetch(&audio_samples, (uint64_t)n, __ATOMIC_RELAXED);
+				if (!__atomic_exchange_n(&audio_seen, true, __ATOMIC_RELAXED)) {
+					say("hakios: cameracaptured: first capture audio buffer, %ld samples at %.3f s (source %.3f s, host %.3f s, %c%c%c%c %.0f Hz %u ch, peak %d)\n",
+					    n, (double)pts_ns / 1e9, CMTimeGetSeconds(raw), (double)host_clock_ns() / 1e9,
+					    (int)((codec >> 24) & 255), (int)((codec >> 16) & 255), (int)((codec >> 8) & 255),
+					    (int)(codec & 255), rate, ch, peak);
+				} else if (total >= __atomic_load_n(&next_audio_log, __ATOMIC_RELAXED)) {
+					uint64_t expected = __atomic_load_n(&next_audio_log, __ATOMIC_RELAXED);
+					if (total >= expected &&
+					    __atomic_compare_exchange_n(&next_audio_log, &expected, expected + 240000,
+					        false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+						int win_peak = __atomic_exchange_n(&audio_win_peak, 0, __ATOMIC_RELAXED);
+						int win_rms = __atomic_load_n(&audio_win_rms, __ATOMIC_RELAXED);
+						uint64_t vf = __atomic_load_n(&video_frames, __ATOMIC_RELAXED);
+						uint64_t vs = __atomic_load_n(&video_syncs, __ATOMIC_RELAXED);
+						uint64_t vb = __atomic_exchange_n(&video_bytes, 0, __ATOMIC_RELAXED);
+						int64_t vpts = __atomic_load_n(&last_video_pts_ns, __ATOMIC_RELAXED);
+						int64_t aend = pts_ns + hakios_frames_to_ns((uint64_t)n, (uint32_t)llround(rate));
+
+						say("hakios: cameracaptured: capture stream progress: %llu audio samples (peak %d rms %d, pts %.3f s, source %.3f s), %llu video frames (%llu sync, %llu B, pts %.3f s), audio-video %+lld ms\n",
+						    (unsigned long long)total, win_peak, win_rms, (double)pts_ns / 1e9, CMTimeGetSeconds(raw),
+						    (unsigned long long)vf, (unsigned long long)vs, (unsigned long long)vb,
+						    (double)vpts / 1e9,
+						    vf > 0 ? (long long)((aend - vpts) / 1000000) : 0LL);
+					}
+				}
+			} else if ((codec == kCMVideoCodecType_H264 || codec == kCMVideoCodecType_HEVC) &&
+			    output_node(self, video_compressor_class) != nil) {
+				size_t bytes = CMSampleBufferGetTotalSampleSize(sample);
+				bool sync = sample_is_sync(sample);
+				int64_t pts_ns = cmtime_ns(raw);
+
+				__atomic_add_fetch(&video_frames, 1, __ATOMIC_RELAXED);
+				if (sync) {
+					__atomic_add_fetch(&video_syncs, 1, __ATOMIC_RELAXED);
+				}
+				__atomic_add_fetch(&video_bytes, (uint64_t)bytes, __ATOMIC_RELAXED);
+				__atomic_store_n(&last_video_pts_ns, pts_ns, __ATOMIC_RELAXED);
+				if (!__atomic_exchange_n(&movie_seen, true, __ATOMIC_RELAXED)) {
 					CMVideoDimensions size = CMVideoFormatDescriptionGetDimensions(format);
 
-					say("hakios: cameracaptured: first encoded video buffer (%dx%d %.4s) at %.3f s\n",
+					say("hakios: cameracaptured: first encoded video buffer (%dx%d %.4s %zu B %s) at %.3f s (host %.3f s)\n",
 					    size.width, size.height, codec == kCMVideoCodecType_H264 ? "avc1" : "hvc1",
-					    CMTimeGetSeconds(pts));
+					    bytes, sync ? "sync" : "delta", (double)pts_ns / 1e9,
+					    (double)host_clock_ns() / 1e9);
 				}
 			}
 		}
-		original_emit(self, selector, sample_buffer);
+		original_emit(self, selector, sample);
+		if (retimed != NULL) {
+			CFRelease(retimed);
+		}
 	}
 }
 
@@ -779,6 +998,18 @@ static id_getter original_movie_video_settings;
 typedef void (*bool_setter)(id, SEL, BOOL);
 static bool_setter original_set_speed;
 
+static double
+video_setting_number(CFDictionaryRef settings, CFStringRef key)
+{
+	CFTypeRef entry = settings != NULL ? CFDictionaryGetValue(settings, key) : NULL;
+	double value = 0;
+
+	if (entry != NULL && CFGetTypeID(entry) == CFNumberGetTypeID()) {
+		CFNumberGetValue((CFNumberRef)entry, kCFNumberDoubleType, &value);
+	}
+	return value;
+}
+
 static id
 movie_video_settings(id self, SEL selector)
 {
@@ -792,6 +1023,12 @@ movie_video_settings(id self, SEL selector)
 	CFTypeRef props_val = CFDictionaryGetValue(dict, CFSTR("AVVideoCompressionPropertiesKey"));
 	CFDictionaryRef props = (props_val != NULL && CFGetTypeID(props_val) == CFDictionaryGetTypeID()) ?
 	    (CFDictionaryRef)props_val : NULL;
+	double area = video_setting_number(dict, CFSTR("AVVideoWidthKey")) * video_setting_number(dict, CFSTR("AVVideoHeightKey"));
+	double min_bitrate = area >= 1920 * 1080 ? 12000000 : area >= 1280 * 720 ? 8000000 : 4000000;
+	double cur_bitrate = video_setting_number(props, CFSTR("AverageBitRate"));
+	double keyint = video_setting_number(props, CFSTR("MaxKeyFrameInterval"));
+	double keydur = video_setting_number(props, CFSTR("MaxKeyFrameIntervalDuration"));
+	double fps = video_setting_number(props, CFSTR("ExpectedFrameRate"));
 	bool codec_ok = codec != NULL && CFGetTypeID(codec) == CFStringGetTypeID() &&
 	    CFEqual(codec, CFSTR("avc1"));
 	bool reorder_ok = props != NULL &&
@@ -799,39 +1036,80 @@ movie_video_settings(id self, SEL selector)
 	CFTypeRef profile = props != NULL ? CFDictionaryGetValue(props, CFSTR("ProfileLevel")) : NULL;
 	bool profile_ok = profile != NULL && CFGetTypeID(profile) == CFStringGetTypeID() &&
 	    CFEqual(profile, CFSTR("H264_Baseline_AutoLevel"));
+	bool bitrate_ok = cur_bitrate >= min_bitrate && cur_bitrate < 0x1p63;
+	bool caps_ok = props != NULL && CFDictionaryGetValue(props, CFSTR("DataRateLimits")) == NULL &&
+	    CFDictionaryGetValue(props, CFSTR("H264EntropyMode")) == NULL &&
+	    CFDictionaryGetValue(props, CFSTR("BaseLayerFrameRate")) == NULL &&
+	    CFDictionaryGetValue(props, CFSTR("BaseLayerBitRateFraction")) == NULL;
+	bool cadence_ok = fps == CAMERA_RECORDING_FPS && keyint >= 1 && keyint <= CAMERA_RECORDING_FPS && keydur > 0 && keydur <= 1;
 
-	if (codec_ok && reorder_ok && profile_ok) {
+	if (codec_ok && reorder_ok && profile_ok && bitrate_ok && caps_ok && cadence_ok) {
 		return raw;
 	}
 	CFMutableDictionaryRef fixed = CFDictionaryCreateMutableCopy(NULL, 0, dict);
 	if (fixed == NULL) {
 		return raw;
 	}
-	CFDictionarySetValue(fixed, CFSTR("AVVideoCodecKey"), CFSTR("avc1"));
 	CFMutableDictionaryRef new_props = props != NULL ? CFDictionaryCreateMutableCopy(NULL, 0, props) :
 	    CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-	if (new_props != NULL) {
+	if (new_props == NULL) {
+		CFRelease(fixed);
+		return raw;
+	}
+	int64_t final_bitrate = (int64_t)(bitrate_ok ? cur_bitrate : min_bitrate);
+	int32_t rate = CAMERA_RECORDING_FPS;
+	double duration = 1.0;
+	CFNumberRef br_num = CFNumberCreate(NULL, kCFNumberSInt64Type, &final_bitrate);
+	CFNumberRef rate_num = CFNumberCreate(NULL, kCFNumberSInt32Type, &rate);
+	CFNumberRef kd_num = CFNumberCreate(NULL, kCFNumberFloat64Type, &duration);
+	bool ready = br_num != NULL && rate_num != NULL && kd_num != NULL;
+
+	if (ready) {
 		CFDictionarySetValue(new_props, CFSTR("ProfileLevel"), CFSTR("H264_Baseline_AutoLevel"));
 		CFDictionarySetValue(new_props, CFSTR("AllowFrameReordering"), kCFBooleanFalse);
+		CFDictionarySetValue(new_props, CFSTR("AverageBitRate"), br_num);
+		CFDictionarySetValue(new_props, CFSTR("ExpectedFrameRate"), rate_num);
+		CFDictionarySetValue(new_props, CFSTR("MaxKeyFrameInterval"), rate_num);
+		CFDictionarySetValue(new_props, CFSTR("MaxKeyFrameIntervalDuration"), kd_num);
+		CFDictionaryRemoveValue(new_props, CFSTR("DataRateLimits"));
 		CFDictionaryRemoveValue(new_props, CFSTR("H264EntropyMode"));
 		CFDictionaryRemoveValue(new_props, CFSTR("BaseLayerFrameRate"));
 		CFDictionaryRemoveValue(new_props, CFSTR("BaseLayerBitRateFraction"));
+		CFDictionarySetValue(fixed, CFSTR("AVVideoCodecKey"), CFSTR("avc1"));
 		CFDictionarySetValue(fixed, CFSTR("AVVideoCompressionPropertiesKey"), new_props);
-		CFRelease(new_props);
+		((void (*)(id, SEL, id))objc_msgSend)(self, sel_registerName("setVideoSettings:"), (id)fixed);
 	}
-	((void (*)(id, SEL, id))objc_msgSend)(self, sel_registerName("setVideoSettings:"), (id)fixed);
+	if (br_num != NULL) {
+		CFRelease(br_num);
+	}
+	if (rate_num != NULL) {
+		CFRelease(rate_num);
+	}
+	if (kd_num != NULL) {
+		CFRelease(kd_num);
+	}
+	CFRelease(new_props);
 	CFRelease(fixed);
+	if (!ready) {
+		return raw;
+	}
 	static bool said;
 	if (!__atomic_exchange_n(&said, true, __ATOMIC_RELAXED)) {
-		say("hakios: cameracaptured: movie videoSettings rewritten to avc1 (baseline, no B-frames)\n");
+		say("hakios: cameracaptured: movie videoSettings rewritten to avc1 (baseline, no B-frames, %lld bps, %d fps, keyint %d/1 s)\n",
+		    (long long)final_bitrate, CAMERA_RECORDING_FPS, CAMERA_RECORDING_FPS);
 	}
 	return original_movie_video_settings(self, selector);
 }
 
 static void
-force_speed_over_quality(id self, SEL selector, __unused BOOL value)
+prefer_encoding_quality(id self, SEL selector, __unused BOOL value)
 {
-	original_set_speed(self, selector, YES);
+	static bool said;
+
+	original_set_speed(self, selector, NO);
+	if (!__atomic_exchange_n(&said, true, __ATOMIC_RELAXED)) {
+		say("hakios: cameracaptured: video compressor prefers quality\n");
+	}
 }
 
 /*
@@ -951,13 +1229,14 @@ camera_init(void)
 	}
 	passed_by("BWVideoDefringingNode");
 	/*
-	 * The preview stitcher joins the wide camera's preview with the ultra wide's (the frame's outside); there is
-	 * one camera here, and its Core Image kernels (BWPreviewStitcherNodeCoreImageArchive's, compiled anew by
-	 * our Metal compiler) gave pictures of zeros: the preview's frames were displayed (BWImageQueueSinkNode, about
-	 * 8 a second) and every one of them was black, green where the zoom button's glass took its colour. The wide
-	 * camera's buffer is passed on as it is; the Preview Scaler after it makes it the preview's size.
+	 * The preview stitcher joins the wide preview with the ultra wide one. There is one camera here,
+	 * and its Core Image kernels (compiled by our Metal compiler) output zeros: every preview frame
+	 * was black. The wide camera's buffer is passed on as it is; the Preview Scaler after it scales it
+	 * to the preview size.
 	 */
 	replace("BWPreviewStitcherNode", "renderSampleBuffer:forInput:", "v@:^{}@", (IMP)gnr_render, NULL);
+	audio_source_class = objc_getClass("BWAudioSourceNode");
+	video_compressor_class = objc_getClass("BWVideoCompressorNode");
 	if (replace("BWNodeOutput", "emitSampleBuffer:", "v@:^{}", (IMP)emit_sample_buffer, &was)) {
 		original_emit = (emit_fn)was;
 	}
@@ -970,9 +1249,9 @@ camera_init(void)
 	if (replace("FigCaptureMovieFileRecordingSettings", "videoSettings", "@@:", (IMP)movie_video_settings, &was)) {
 		original_movie_video_settings = (id_getter)was;
 	}
-	replace("BWVideoCompressorNode", "prioritizeEncodingSpeedOverQuality", "B@:", (IMP)is_available, NULL);
+	replace("BWVideoCompressorNode", "prioritizeEncodingSpeedOverQuality", "B@:", (IMP)no_feature, NULL);
 	if (replace("BWVideoCompressorNode", "setPrioritizeEncodingSpeedOverQuality:", "v@:B",
-	    (IMP)force_speed_over_quality, &was)) {
+	    (IMP)prefer_encoding_quality, &was)) {
 		original_set_speed = (bool_setter)was;
 	}
 	preview_path();
@@ -982,10 +1261,9 @@ camera_init(void)
 }
 
 /*
- * The Preview Scaler (a BWPixelTransferNode of the preview sink, crop mode 1) crops each buffer to the rect in its
- * metadata ("FinalCropRect"), which the preview stitcher wrote NaN (its camera information has no base zoom factor
- * here): the transfer from a NaN rect is -21774 and the preview stays dark. In crop mode 0 the node takes the whole
- * buffer: the preview is the camera's picture as it is, its overscan included, but a picture.
+ * The Preview Scaler (BWPixelTransferNode, crop mode 1) crops to the "FinalCropRect" metadata,
+ * which the stitcher wrote as NaN (no base zoom factor here); the transfer then fails with -21774
+ * and the preview stays dark. Crop mode 0 takes the whole buffer, overscan included.
  */
 typedef void (*crop_mode_fn)(id, SEL, int);
 static crop_mode_fn original_set_crop_mode;
@@ -1096,11 +1374,9 @@ pixel_transfer_render(id self, SEL sel, CMSampleBufferRef sample, id input)
 }
 
 /*
- * The stitcher, passed by (below), also turned the camera's landscape buffer (4032x3024) into the preview's
- * portrait (828x1792), by the rotation the graph gives it (setRotationDegrees:). Passed by, the Preview Scaler
- * scaled the landscape buffer into the portrait one and wrote only bands of it: the rest of each frame stayed the
- * YCbCr black of an unwritten buffer (logs/054046-run.log, fb_yuv's profile). The rotation is handed to the
- * Preview Scaler instead.
+ * The stitcher also rotated the landscape camera buffer (4032x3024) into the portrait preview
+ * (828x1792) by setRotationDegrees:. Without it the Preview Scaler wrote only bands of the portrait
+ * buffer and the rest stayed black. The rotation is handed to the Preview Scaler instead.
  */
 typedef void (*rotation_fn)(id, SEL, int);
 static rotation_fn original_stitcher_rotation;
@@ -1188,55 +1464,6 @@ image_added(__unused const struct mach_header *header, __unused intptr_t slide)
 	}
 }
 
-static void
-log_footprint(void *context __unused)
-{
-	task_vm_info_data_t vm;
-	mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
-	kern_return_t kr = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count);
-
-	if (kr == KERN_SUCCESS && count >= TASK_VM_INFO_REV1_COUNT) {
-		say("hakios: cameracaptured[%d]: phys_footprint=%llu bytes\n", getpid(), (unsigned long long)vm.phys_footprint);
-	}
-}
-
-static void
-log_storage(void)
-{
-	static const char *const dirs[] = { "/var/mobile/Media", "/var/mobile/Media/DCIM", "/var/mobile/Media/PhotoData",
-	    "/var/mobile/tmp", "/private/var/tmp", NULL };
-	char tmp[1024];
-	struct statfs fs;
-
-	for (int i = 0; i <= 5; i++) {
-		const char *path = dirs[i];
-		struct stat st;
-
-		if (path == NULL) {
-			size_t n = confstr(_CS_DARWIN_USER_TEMP_DIR, tmp, sizeof(tmp));
-
-			if (n == 0 || n > sizeof(tmp)) {
-				say("hakios: cameracaptured: storage: no temporary directory\n");
-				continue;
-			}
-			path = tmp;
-		}
-		if (stat(path, &st) != 0) {
-			say("hakios: cameracaptured: storage: %s missing (errno %d)\n", path, errno);
-		} else {
-			say("hakios: cameracaptured: storage: %s uid %u gid %u mode %o%s\n", path, st.st_uid, st.st_gid,
-			    st.st_mode & 07777, access(path, W_OK) == 0 ? " writable" : " not writable");
-		}
-	}
-	if (statfs("/private/var", &fs) == 0) {
-		say("hakios: cameracaptured: storage: /private/var %s on %s, %llu of %llu MB free, flags 0x%x\n", fs.f_fstypename,
-		    fs.f_mntfromname, (unsigned long long)fs.f_bavail * fs.f_bsize >> 20,
-		    (unsigned long long)fs.f_blocks * fs.f_bsize >> 20, fs.f_flags);
-	} else {
-		say("hakios: cameracaptured: storage: statfs /private/var failed (errno %d)\n", errno);
-	}
-}
-
 __attribute__((constructor)) static void
 capture_init(void)
 {
@@ -1244,18 +1471,6 @@ capture_init(void)
 	camera = access("/dev/hakios-camera", F_OK) == 0;
 	if (torch < 0 && !camera) {
 		return;                 /* neither a flashlight (torch=3) nor a camera (cam=5) in the kernel: Apple's code */
-	}
-	const char *process = getprogname();
-	if (camera && process != NULL && strcmp(process, "cameracaptured") == 0) {
-		dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
-		    dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
-
-		log_storage();
-		if (timer != NULL) {
-			dispatch_source_set_event_handler_f(timer, log_footprint);
-			dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC, NSEC_PER_SEC / 2);
-			dispatch_resume(timer);
-		}
 	}
 	_dyld_register_func_for_add_image(image_added);
 }

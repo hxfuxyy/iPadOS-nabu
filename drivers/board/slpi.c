@@ -75,6 +75,61 @@ static uint32_t partition, partition_size, cacheline, smp_out, smp_in;
 static bool aop_loaded, pas_started, als_auto, rotate;
 static uint32_t restart_flag;
 
+static uint8_t
+slpi_image_byte(const uint8_t *data, uint32_t file_size, uint32_t at)
+{
+	return at < file_size ? data[at] : 0;
+}
+
+static uint64_t
+slpi_image_word(const uint8_t *data, uint32_t file_size, uint32_t at)
+{
+	uint64_t word = 0;
+	if (at + sizeof(word) <= file_size) {
+		memcpy(&word, data + at, sizeof(word));
+	} else if (at < file_size) {
+		memcpy(&word, data + at, file_size - at);
+	}
+	return word;
+}
+
+static void
+slpi_write_segment(volatile uint8_t *dest, const uint8_t *data, uint32_t file_size, uint32_t memory_size)
+{
+	uint32_t j = 0;
+	for (; j < memory_size && ((uintptr_t)(dest + j) & (sizeof(uint64_t) - 1)); j++) {
+		dest[j] = slpi_image_byte(data, file_size, j);
+	}
+	for (; j + sizeof(uint64_t) <= memory_size; j += sizeof(uint64_t)) {
+		*(volatile uint64_t *)(dest + j) = slpi_image_word(data, file_size, j);
+	}
+	for (; j < memory_size; j++) {
+		dest[j] = slpi_image_byte(data, file_size, j);
+	}
+}
+
+static uint32_t
+slpi_readback_differs(const volatile uint8_t *dest, const uint8_t *data, uint32_t file_size, uint32_t memory_size)
+{
+	uint32_t j = 0;
+	for (; j < memory_size && ((uintptr_t)(dest + j) & (sizeof(uint64_t) - 1)); j++) {
+		if (dest[j] != slpi_image_byte(data, file_size, j)) {
+			return j;
+		}
+	}
+	for (; j + sizeof(uint64_t) <= memory_size; j += sizeof(uint64_t)) {
+		if (*(const volatile uint64_t *)(dest + j) != slpi_image_word(data, file_size, j)) {
+			break;
+		}
+	}
+	for (; j < memory_size; j++) {
+		if (dest[j] != slpi_image_byte(data, file_size, j)) {
+			return j;
+		}
+	}
+	return UINT32_MAX;
+}
+
 /* Only mappings from this helper may be unmapped. */
 static vm_offset_t
 slpi_map(const char *name, vm_offset_t phys, vm_size_t size, unsigned wimg)
@@ -597,10 +652,8 @@ firmware_load(const struct slpi_image *image, bool *pas_initialized)
 	for (unsigned i = 0; i < count; i++) {
 		struct elf_segment *elf = &segments[i].elf;
 		if (mdt_loaded(elf)) {
-			volatile uint8_t *dest = (volatile uint8_t *)region + (elf->paddr - lowest);
-			for (uint32_t j = 0; j < elf->memory_size; j++) {
-				dest[j] = j < elf->file_size ? segments[i].data[j] : 0;
-			}
+			slpi_write_segment((volatile uint8_t *)region + (elf->paddr - lowest), segments[i].data,
+			    elf->file_size, elf->memory_size);
 		}
 	}
 	hakios_barrier();
@@ -608,12 +661,11 @@ firmware_load(const struct slpi_image *image, bool *pas_initialized)
 	for (unsigned i = 0; i < count; i++) {
 		struct elf_segment *elf = &segments[i].elf;
 		if (mdt_loaded(elf)) {
-			const volatile uint8_t *dest = (const volatile uint8_t *)region + (elf->paddr - lowest);
-			for (uint32_t j = 0; j < elf->memory_size; j++) {
-				if (dest[j] != (j < elf->file_size ? segments[i].data[j] : 0)) {
-					hakios_say("SLPI: 1 firmware readback differs in segment %u at %#x\n", i, j);
-					goto out;
-				}
+			uint32_t at = slpi_readback_differs((const volatile uint8_t *)region + (elf->paddr - lowest),
+			    segments[i].data, elf->file_size, elf->memory_size);
+			if (at != UINT32_MAX) {
+				hakios_say("SLPI: 1 firmware readback differs in segment %u at %#x\n", i, at);
+				goto out;
 			}
 		}
 	}
@@ -850,16 +902,20 @@ slpi_thread(__unused void *arg, __unused wait_result_t wait_result)
 	see_start_consumers();
 
 	for (;;) {
+		bool dark = hakios_display_dark();
+		if (!see_set_streams_paused(dark)) break;
+		if (dark != hakios_display_dark()) continue;
+
 		uint32_t rx_tail = smem_read(link.descriptor + GLINK_THEIR_TAIL);
 		uint32_t tx_head = smem_read(link.descriptor + GLINK_OUR_HEAD);
 
 		if (!slpi_poll()) {
 			break;
 		}
-		if (hakios_display_dark() &&
+		if (dark &&
 		    smem_read(link.descriptor + GLINK_THEIR_TAIL) == rx_tail &&
 		    smem_read(link.descriptor + GLINK_OUR_HEAD) == tx_head) {
-			hakios_display_sleep_ms(50);
+			hakios_display_sleep_ms(2000);
 		} else {
 			sleep_ms(5);
 		}

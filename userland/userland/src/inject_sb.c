@@ -103,11 +103,9 @@ extern const void *_dyld_get_shared_cache_range(size_t *length);
 static uintptr_t slide;
 
 /*
- * Replace -[CLASS SELECTOR] (or +[CLASS SELECTOR]: `kind` is that first character), whose code must now
- * be at the unslid address `expected` (Darwin 16.5, 20F66: what a replacement does depends on what the
- * original did). Returns the original.
- * (dyld interposing of the C functions underneath does not reach calls made from inside the
- * shared cache: there one library branches straight into the other.)
+ * Replace -[CLASS SELECTOR] (or +[CLASS SELECTOR]: `kind` is that first character), whose code must
+ * be at the unslid address `expected` (Darwin 16.5, 20F66). Returns the original. (dyld interposing
+ * of the C functions underneath does not reach calls between shared cache images.)
  */
 static IMP
 replace_method_of_kind(char kind, const char *class_name, const char *selector, uintptr_t expected, IMP replacement)
@@ -158,15 +156,12 @@ set_setup_required_reason(id self, SEL selector, long reason)
 }
 
 /*
- * +[XBApplicationSnapshotManifestImpl _outputFormatForSnapshot:] chooses the file format of the picture
- * SpringBoard takes of an application that leaves the screen: 0 = PNG, 1 and 2 = ATX (an ASTC texture),
- * 3 = JPEG. A device with a wide colour display that can decode ASTC gets ATX, and Darwin compresses it on
- * the processor: fast with the vector code of Apple's cores, but here it takes one core more than ten
- * seconds per picture (under QEMU; seconds on the phone) -- and all that time the application waits for
- * the answer, until the watchdog for scene updates (10 s, there is no setting to scale it) kills it:
- * no application survived going to the background. JPEG takes a fraction of a second; it has no
- * transparency, so a picture that needs it becomes a PNG (which is what Darwin itself does on a device
- * without ASTC).
+ * +[XBApplicationSnapshotManifestImpl _outputFormatForSnapshot:] picks the format of SpringBoard's
+ * snapshot of an app leaving the screen: 0 = PNG, 1 and 2 = ATX (ASTC), 3 = JPEG. With a wide
+ * colour display and ASTC decode Darwin picks ATX and compresses it on the CPU, which takes over
+ * ten seconds per picture under QEMU (seconds on the phone). The app waits for that until the 10 s
+ * scene update watchdog kills it, so no app survived going to the background. Use JPEG, or PNG when
+ * transparency is needed (what Darwin does without ASTC).
  */
 #define SNAPSHOT_FORMAT_PNG             0
 #define SNAPSHOT_FORMAT_JPEG            3
@@ -261,9 +256,10 @@ battery_state(id self, SEL sel)
 }
 
 /*
- * UIKitCore's status-bar view has its own presentation policy, separate from UIDevice. With the power
- * source it is Darwin's own again: the switch Battery Percentage in Settings > Battery, which the image
- * turns on (SBShowBatteryPercentage in userland/var/mobile/Library/Preferences/com.apple.springboard.plist).
+ * UIKitCore's status bar view has its own presentation policy, separate from UIDevice. With the
+ * power source it follows Darwin's own Settings > Battery > Battery Percentage switch, which the
+ * image turns on (SBShowBatteryPercentage in
+ * userland/var/mobile/Library/Preferences/com.apple.springboard.plist).
  */
 static BOOL
 battery_view_shows_percentage(id self, SEL sel)
@@ -294,11 +290,10 @@ battery_view_should_show_bolt(id self, SEL sel)
 }
 
 /*
- * The actual number the status bar draws. _UIBatteryView keeps the fill fraction (0.0..1.0) in
- * chargePercent; it is set through setChargePercent: and read back for layout. Darwin feeds it from
- * BatteryCenter / IOPowerSources, which is empty on this phone, so without us it sits near zero
- * (the "1%" the user saw). We override both sides: setChargePercent: so the stored value is ours
- * no matter who writes it, and the getter so any layout path that reads it agrees.
+ * The number the status bar draws. _UIBatteryView keeps the fill fraction (0.0..1.0) in
+ * chargePercent, set by setChargePercent: and read back for layout. Darwin feeds it from
+ * BatteryCenter / IOPowerSources, which is empty here, so it sat near 1%. Both the setter and the
+ * getter are overridden.
  */
 static double
 battery_view_charge_percent(id self, SEL sel)
@@ -403,16 +398,12 @@ gpu_draws(void)
 }
 
 /*
- * The clock of the lock screen is a "vibrant" view (BSUIVibrancyEffectView in BaseBoardUI): its
- * digits are not drawn, they are a mask -- a copy of them through a colour matrix that keeps red
- * as alpha -- through which the filter vibrantColorMatrix lets the wallpaper behind come out
- * lighter; and a gradient over the whole screen, red at the top, tones the wallpaper down the
- * same way. On the GPU that is what is seen (eagl.c draws the two filters). CoreAnimation's
- * software renderer shows neither: the digits come out red, and the top of the wallpaper as it
- * was. Why was not found out; that renderer is in QuartzCore, not here.
- * Such views have a switch, the user default BSUIVibrancyEffectViewDisabled: with it they show
- * their content as it is drawn, the clock in plain white. It is set for this run of SpringBoard
- * alone (nothing is written), and only where the software renderer draws.
+ * The lock screen clock is a vibrant view (BSUIVibrancyEffectView in BaseBoardUI): its digits are a
+ * mask (red kept as alpha) through which vibrantColorMatrix lets the wallpaper show lighter, and a
+ * full-screen gradient tones the wallpaper down. The GPU path draws both (eagl.c). CoreAnimation's
+ * software renderer draws neither: red digits and an untoned wallpaper. The user default
+ * BSUIVibrancyEffectViewDisabled makes these views show plain content (a white clock). It is set
+ * for this SpringBoard run only (nothing is written), and only with the software renderer.
  */
 static void
 plain_vibrancy(void)
@@ -429,17 +420,13 @@ plain_vibrancy(void)
 /* ---- the side button's long press ---------------------------------------------------------------- */
 
 /*
- * -[SBLockHardwareButton longPress:] is what the side button's long press recognizer calls: Siri
- * (here, its "turn on Siri" sheet, nobody having turned it on). The recognizer is a timer of
- * SpringBoard's own: started when the main thread sees the press, stopped when it sees the release
- * -- and a release it has not got round to is no release. A press of the side button with the
- * display off wakes the display from inside the handling of that very press, which on an iPhone
- * takes no time. Here it takes as long as the software renderer needs for the first picture of the
- * lock screen: a tenth of a second on the phone, a second under QEMU. That is longer than a long
- * press, so there every wake by the button (and by a tap, which is a press of that button made in
- * inject.c) ended with Siri's sheet over the lock screen, however short the press had been.
- * Where the button's events come from -- inject.c, in backboardd -- it is known whether the button
- * is still held; a long press of a button that is not is dropped here.
+ * -[SBLockHardwareButton longPress:] is called by the side button's long press recognizer (Siri).
+ * The recognizer is SpringBoard's own timer, stopped when the main thread sees the release. A press
+ * with the display off wakes the display while handling that same press, which here takes as long
+ * as the first lock screen frame (0.1 s on the phone, 1 s under QEMU), longer than a long press, so
+ * every wake by the button (or by a tap, which inject.c sends as that button) ended with Siri's
+ * sheet. inject.c in backboardd knows whether the button is still held; a long press of a released
+ * button is dropped here.
  */
 #define GESTURE_BEGAN                   1
 #define GESTURE_ENDED                   3
@@ -567,11 +554,9 @@ poster_switcher_allowed(id self, SEL selector, id *explanation)
 }
 
 /*
- * What SpringBoard has put on the screen, as CoreAnimation has it: every layer of every window, a
- * line each -- class and name, place, opacity, what it shows (an image, a colour, another
- * process's layers), and what is done to it: its filters by type with their inputs, in order,
- * the compositing filter, the mask. That is where a picture that comes out wrong on one renderer
- * and right on another is described: the same description goes to both.
+ * What SpringBoard has on screen, as CoreAnimation has it: one line per layer of every window
+ * (class and name, frame, opacity, contents, filters with inputs in order, compositing filter,
+ * mask), to compare one renderer against another.
  */
 #define SEND(type, object, name)        ((type (*)(id, SEL))objc_msgSend)((id)(object), sel_registerName(name))
 #define SEND1(type, object, name, argument_type, argument) \
@@ -691,10 +676,9 @@ prewarm_orb_view_shaders(id self, SEL selector)
 }
 
 /*
- * SiriUIActivation arrives only when SpringBoard first wants Siri, which is after everything else
- * this library replaces at startup. So this waits for the class rather than for a named image: the
- * notifier runs once per image already loaded and once per image afterwards, and the first time the
- * class is there the replacement goes in.
+ * SiriUIActivation loads only when SpringBoard first wants Siri, after this library's startup
+ * replacements. So wait for the class, not an image: the notifier runs once per loaded image and
+ * once per later image, and the replacement goes in the first time the class exists.
  */
 static BOOL
 flashlight_supported(__unused id self, __unused SEL selector)
@@ -1009,21 +993,13 @@ layers(void)
 }
 
 /*
- * The switcher of running applications, on the notification com.hakios.switcher (rwtouch notify).
- * A drag up from the bottom edge is the way to it on a phone, but the touches a script puts in do
- * not reach Darwin's system gestures -- nothing comes of such a drag, not even going home -- and two
- * presses of the home button only go home (there is no home button on a phone of this shape, and
- * what is sent as one goes home and no more). SpringBoard opens it itself for anything that is
- * not a gesture (a hardware keyboard, accessibility): SBMainSwitcherControllerCoordinator, which
- * is one for the whole program, takes "activate the main switcher not interactively, from this
- * source". The source is an analytics label; zero is "none", which is what the ones that have no
- * gesture behind them pass.
- * As it stands this is not enough: with three applications running it answers that it took the
- * request (source 0, animated and not animated alike) and the screen does not change -- the
- * application in front stays, and SpringBoard says nothing more. So the switcher still cannot be
- * reached from a script; what is left to try is the transition with a window scene
- * (_activateSwitcherValidatorWithEventLabel:animated:windowScene:), which is what its own
- * gestures use.
+ * The app switcher, on the notification com.hakios.switcher (rwtouch notify). Scripted touches do
+ * not reach Darwin's system gestures, and home button presses only go home.
+ * SBMainSwitcherControllerCoordinator takes "activate the main switcher, not interactively, from
+ * this source" (source is an analytics label; 0 is none). It accepts the request but the screen
+ * does not change with three apps running, so the switcher still cannot be reached from a script.
+ * Not yet tried: _activateSwitcherValidatorWithEventLabel:animated:windowScene:, which the gestures
+ * use.
  */
 static void
 switcher(void)
@@ -1051,16 +1027,12 @@ switcher(void)
 }
 
 /*
- * Control Center's glyphs whole from its first frames. Its modules and their parts fade in as it
- * comes down: opacity animations, mostly springs that take up to a second to settle at 1. While a
- * layer's opacity is below 1, the window server's OpenGL ES renderer draws the vibrant glyphs in it
- * from a flattened copy that lacks the strokes composited against what is behind them, and draws them
- * whole only at full opacity: the strokes of the media controls, orientation lock, screen mirroring
- * and Focus came in only when the springs had settled, at the end of the presentation. (On an iPhone
- * they are whole all along.) So in Control Center's window an opacity animation is replaced with an
- * eased-out fade of cc_fade=MS between the same values: the modules still fade in and out, and are at
- * full opacity, glyphs whole, after a few frames. Off by default (Darwin's own animations stay as they
- * are; the real fix belongs in the drawing, not in the animations): a workaround, for checks only.
+ * Control Center's glyphs whole from the first frames. Its modules fade in with opacity springs
+ * that take up to a second; while a layer is below opacity 1 the OpenGL ES renderer draws vibrant
+ * glyphs from a flattened copy without the composited strokes, so media, orientation lock,
+ * mirroring and Focus glyphs appeared only at the end. With cc_fade=MS an opacity animation in
+ * Control Center's window becomes an eased-out fade of MS between the same values. Off by default:
+ * a workaround for checks, the real fix belongs in drawing.
  */
 #define CC_FADE_MS      0
 static void (*original_add_animation_cc)(id self, SEL selector, id animation, id key);
@@ -1564,15 +1536,10 @@ hakios_springboard_init(void)
 		switcher();
 	});
 	/*
-	 * Belt-and-suspenders unlock. The user can always swipe up to open the home screen -- that
-	 * works fine when the touch driver is doing its job. But if touch is still probing, has
-	 * failed, or the panel is a FocalTech and the firmware upload is still chewing through
-	 * ~114 KB of SPI (that takes a hot second during bring-up), the user ends up staring at a
-	 * dark lock screen with nothing to swipe. So we just forcibly dismiss it after 10 seconds
-	 * so Darwin always lands on the home screen even in the worst case. Harmless if touch is
-	 * already working: the user just doesn't need to swipe themselves.
-	 * With autounlock=0 among the kernel's arguments the lock screen stays until it is swiped away
-	 * (to show the phone starting the way an iPhone does).
+	 * Fallback unlock: if touch is still probing or failed (a FocalTech panel's firmware upload is
+	 * about 114 KB over SPI), the user is left on a dark lock screen with nothing to swipe. So the
+	 * lock screen is dismissed after 10 seconds. Harmless when touch works. With autounlock=0 in the
+	 * kernel arguments the lock screen stays until swiped.
 	 */
 	{
 		char args[1024] = "";

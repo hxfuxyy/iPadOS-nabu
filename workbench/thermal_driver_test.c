@@ -277,19 +277,19 @@ osm_heat_and_cool(void)
 	boot_args = "thermal=2 th_period_ms=100";
 	hakios_thermal_init();
 	CHECK(get("most") == 5, "five usable steps to the small cores' floor: %u", get("most"));
-	CHECK((int32_t)get("trip") == 900 && (int32_t)get("clear") == 820 && (int32_t)get("critical") == 1000, "nabu's own trip: %d %d %d",
+	CHECK((int32_t)get("trip") == 830 && (int32_t)get("clear") == 760 && (int32_t)get("critical") == 920, "nabu's own trip: %d %d %d",
 	      (int32_t)get("trip"), (int32_t)get("clear"), (int32_t)get("critical"));
-	temperature(0, 14, 880);
+	temperature(0, 14, 810);
 	usleep(250000);
-	CHECK(get("step") == 0 && writes == 0, "88 C: below nabu's trip, nothing held back");
+	CHECK(get("step") == 0 && writes == 0, "81 C: below nabu's trip, nothing held back");
 	WAIT_FOR(strstr(tl_lines, "asked 2956,2956,2956") != NULL, 1000);
 	CHECK(strstr(tl_lines, "limit 1920,1920,1920 asked 2956,2956,2956") != NULL, "OSM reports the hardware vote and requests: %.200s", tl_lines);
-	temperature(0, 14, 920);
+	temperature(0, 14, 850);
 	WAIT_FOR(get("step") == 5 && perf[0] == 3 && perf[1] == 4 && perf[2] == 4, 2000);
 	CHECK(perf[0] == 3 && perf[1] == 4 && perf[2] == 4 && cap == 600, "OSM floors and panel cap");
 	CHECK(writes == 13 && same_again == 0, "usable rows only: %u writes", writes);
-	CHECK(strstr(tl_lines, "hottest 920 sensor 14") != NULL, "the prime sensor is read");
-	temperature(0, 14, 860);
+	CHECK(strstr(tl_lines, "hottest 850 sensor 14") != NULL, "the prime sensor is read");
+	temperature(0, 14, 790);
 	usleep(250000);
 	CHECK(get("step") == 5, "hysteresis");
 	temperature(0, 14, 550);
@@ -334,9 +334,10 @@ osm_dark_sleep(void)
 	hakios_thermal_init();
 	WAIT_FOR(get("hottest") == 500, 1000);
 
+	CHECK(thermal_poll_interval_ms(400) == DARK_COLD_PERIOD_MS, "cold dark: %u", thermal_poll_interval_ms(400));
 	CHECK(thermal_poll_interval_ms(500) == DARK_PERIOD_MS, "cool dark: %u", thermal_poll_interval_ms(500));
 	CHECK(thermal_poll_interval_ms(660) == PERIOD_MS * 2, "warm dark: %u", thermal_poll_interval_ms(660));
-	CHECK(thermal_poll_interval_ms(700) == PERIOD_MS, "hot dark: %u", thermal_poll_interval_ms(700));
+	CHECK(thermal_poll_interval_ms(770) == PERIOD_MS, "hot dark: %u", thermal_poll_interval_ms(770));
 
 	temperature(0, 14, 920);
 	usleep(150 * 1000);

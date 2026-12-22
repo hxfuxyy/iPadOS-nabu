@@ -1,22 +1,17 @@
 /*
- * QMI, the message protocol the firmware of Qualcomm's processors speaks (the Wi-Fi DSP's
- * "WLFW" service among them): the helpers a client needs, under the names and with the meaning
- * of Linux's <linux/soc/qcom/qmi.h>. The implementation (drivers/board/qmi.c) is ours,
- * written from what the interface and the wire format are publicly described to be; nothing of
- * Linux's implementation is in it.
+ * QMI, the message protocol of Qualcomm's processor firmware (the Wi-Fi DSP's "WLFW" service among
+ * them): the client helpers, with the names and meaning of Linux's <linux/soc/qcom/qmi.h>.
+ * drivers/board/qmi.c is our own implementation from the public interface and wire format.
  *
- * What is here: messages described by tables of struct qmi_elem_info and coded to and from C
- * structures by them; a handle that owns a port of the IPC router (sys/board/qrtr.h), looks a
- * service up and tells its user when the service appears and goes; requests as transactions
- * (init, send, wait or cancel) whose reply is decoded into the caller's structure; indications
- * handed to handlers. What is not: serving (no qmi_add_server, no replies of our own).
+ * Provided: messages described by struct qmi_elem_info tables and coded to and from C structures; a
+ * handle owning an IPC router port (sys/board/qrtr.h) that looks up a service and reports it
+ * appearing and going; requests as transactions (init, send, wait, cancel); indications to
+ * handlers. Not provided: serving (no qmi_add_server, no replies).
  *
- * Only <stdint.h> types are used, so that the header does not care what the driver's own
- * compatibility headers call a byte or a mutex.
+ * Only <stdint.h> types are used.
  *
- * Who calls what from where: new_server, del_server and the indication handlers are called
- * from the router's delivery thread, with no lock of the helpers held; they may send. A reply
- * wakes the thread waiting in qmi_txn_wait().
+ * new_server, del_server and the indication handlers run on the router's delivery thread with no
+ * helper lock held, and may send. A reply wakes the thread in qmi_txn_wait().
  */
 #ifndef _SYS_HAKIOS_QMI_H_
 #define _SYS_HAKIOS_QMI_H_

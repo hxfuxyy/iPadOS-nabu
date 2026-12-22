@@ -66,7 +66,7 @@ SOC_SCHEMA = {
     '': {'name': (str, True), 'description': (str, True)},
     'platform': {'io_base': (U64, False), 'io_size': (U64, False), 'gic_dist': (U64, True), 'gic_redist': (U64, True),
                  'gic_redist_size': (U64, False), 'gic_redist_stride': (U64, False), 'uart': (U64, False),
-                 'ufs': (U64, False), 'timer_ppi': (int, False),
+                 'ufs': (U64, False), 'usb': (U64, False), 'timer_ppi': (int, False),
                  'cores': (int, True), 'core_shift': (int, True), 'small_cores': (int, False),
                  'psci': (('smc', 'hvc'), True), 'timeout_scale': (int, False)},
     'pcie0': {'dma': ([int], False), 'windows': ([int], True), 'gdsc': (int, True), 'phy_status': (int, True),
@@ -112,6 +112,9 @@ BOARD_SCHEMA = {
                   'min': (int, False), 'max': (int, False), 'restore': (int, False), 'bytes': (int, False),
                   'byte_order': (('msb-first', 'lsb-first'), False),
                   'i2c': (int, False), 'address': (int, False), 'sda': (int, False), 'scl': (int, False)},
+    'charge_pump': {'type': (('bq25970', 'ln8000'), True), 'i2c': (int, True), 'address': (int, True),
+                    'slave_address': (int, False), 'alt_address': (int, False),
+                    'sda': (int, True), 'scl': (int, True), 'interrupt': (int, False)},
     'thermal': {'floor_mhz': ([int], False), 'trip_tenths': ([int], False)},
     'torch': {'flash': (int, True), 'alarm': (int, True)},
     'haptic': {'sda': (int, True), 'scl': (int, True), 'reset': (int, True), 'interrupt': (int, True),
@@ -593,6 +596,23 @@ def load(problems=None):
                 problems.add(f'{rel} [backlight]', 'sda and scl must be different TLMM pins, 0 to 255')
             if not 1 <= light.get('min', 0) < light.get('max', 0) <= 2047:
                 problems.add(f'{rel} [backlight]', 'ktz8866 needs 1 <= min < max <= 2047 (never black)')
+        cp = data.get('charge_pump')
+        if cp is not None:
+            if not soc.get('pins', {}).get('tlmm'):
+                problems.add(rel, 'charge-pump needs pins { tlmm } in soc.dtsi')
+            if not 0 < cp['i2c'] <= 0xffffffff or cp['i2c'] % 0x1000:
+                problems.add(f'{rel} [charge-pump]', 'i2c must be a page-aligned serial engine address')
+            if not 0x08 <= cp['address'] <= 0x77:
+                problems.add(f'{rel} [charge-pump]', 'address must be a non-reserved 7-bit I2C address')
+            if 'slave_address' in cp and (not 0x08 <= cp['slave_address'] <= 0x77 or cp['slave_address'] == cp['address']):
+                problems.add(f'{rel} [charge-pump]', 'slave-address must be a distinct non-reserved 7-bit I2C address')
+            if 'alt_address' in cp and (not 0x08 <= cp['alt_address'] <= 0x77 or cp['alt_address'] == cp['address'] or
+                                        cp['alt_address'] == cp.get('slave_address')):
+                problems.add(f'{rel} [charge-pump]', 'alt-address must be a distinct non-reserved 7-bit I2C address')
+            if not (0 <= cp['sda'] <= 255 and 0 <= cp['scl'] <= 255 and cp['sda'] != cp['scl']):
+                problems.add(f'{rel} [charge-pump]', 'sda and scl must be different TLMM pins, 0 to 255')
+            if 'interrupt' in cp and (not 0 <= cp['interrupt'] <= 255 or cp['interrupt'] in (cp['sda'], cp['scl'])):
+                problems.add(f'{rel} [charge-pump]', 'interrupt must be a distinct TLMM pin, 0 to 255')
         motor = data.get('haptic')
         if motor is not None:
             wires = [motor[key] for key in ('sda', 'scl', 'reset', 'interrupt')]
@@ -901,6 +921,17 @@ def table_text(socs, boards):
             ]
         else:
             out.append(f'\t\t.backlight = {{ .type = {kind} }},')
+        cp = board.get('charge_pump')
+        if cp:
+            cp_kind = {'bq25970': 'HAKIOS_CHARGE_PUMP_BQ25970',
+                       'ln8000': 'HAKIOS_CHARGE_PUMP_LN8000'}[cp['type']]
+            out += [
+                '\t\t.charge_pump = {',
+                f'\t\t\t.type = {cp_kind}, .i2c = {cp["i2c"]:#010x}, .address = {cp["address"]:#x},',
+                f'\t\t\t.slave_address = {cp.get("slave_address", 0):#x}, .alt_address = {cp.get("alt_address", 0):#x},',
+                f'\t\t\t.sda = {cp["sda"]}, .scl = {cp["scl"]}, .interrupt = {cp.get("interrupt", 0)},',
+                '\t\t},',
+            ]
         virtio = soc.get('virtio')
         if virtio:
             out.append(f'\t\t.virtio = {{ .mmio = {virtio["mmio"]:#010x}, .transports = {virtio["transports"]} }},')
@@ -1157,9 +1188,14 @@ def platforms_text(socs, boards):
         fields = [f'.name = {c_string(name)}',
                   f'.io_base = {platform["io_base"]:#010x}', f'.io_size = {platform["io_size"]:#010x}',
                   f'.gic_dist = {platform["gic_dist"]:#010x}', f'.gic_redist = {platform["gic_redist"]:#010x}']
-        for key in ('gic_redist_size', 'gic_redist_stride', 'uart', 'ufs', 'timer_ppi'):
+        for key in ('gic_redist_size', 'gic_redist_stride', 'uart', 'ufs', 'usb', 'timer_ppi'):
             if key in platform:
                 fields.append(f'.{key} = {platform[key]:#010x}')
+        spmi = socs[name].get('spmi')
+        if spmi and 'channel_map' not in spmi and 'channels' in spmi:
+            fields.append(f'.spmi = {{ .core = {spmi["core"]:#010x}, .cnfg = {spmi["cnfg"]:#010x}, '
+                          f'.observer = {spmi["observer"]:#010x}, .channels = {spmi["channels"]:#010x}, '
+                          f'.ee = {spmi.get("ee", 0)} }}')
         fields += [f'.psci_hvc = {int(platform["psci"] == "hvc")}',
                    f'.log_other_cpu = {int(loader.get("log_other_cpu", False))}',
                    f'.uefi_charger = {int(loader.get("uefi_charger", False))}',

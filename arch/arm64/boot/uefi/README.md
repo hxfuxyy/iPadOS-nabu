@@ -29,3 +29,5 @@ make -B -C BootShim REQUIRES_KERNEL_HEADER=1 FD_BASE=0x9FC00000 FD_SIZE=0x300000
 Copy the generated `BootShim/BootShim.bin`, `Build/nabuPkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd` and your Nabu DTB to the packer's input directory. The packer checks the shim against the [board configuration](../../../../devices/nabu/board.dts).
 
 The vendor drivers, resulting UEFI binary and compiled DTB stay on your machine.
+
+The local builder reads the live device tree from rooted Android when available and saves stock XBL inputs under the private work directory. Prepare the driver overlay using the upstream platform instructions and place it at `firmware/nabu/uefi-overlay/` (or provide the complete firmware layout with `--firmware-dir`). The builder invokes the UEFI stage for this overlay.

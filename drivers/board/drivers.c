@@ -11,6 +11,7 @@
 #include "board.h"
 #include "log.h"
 
+extern void hakios_oslog_init(void);
 extern void hakios_usbnet_init(void);
 extern void hakios_bt_uart_init(void);
 extern void hakios_slpi_init(void);
@@ -36,6 +37,7 @@ void
 hakios_drivers_init(void)
 {
 	hakios_input_init();
+	hakios_oslog_init();
 	hakios_board_init();
 
 	hakios_cpufreq_init();
@@ -49,6 +51,7 @@ hakios_drivers_init(void)
 	hakios_net_init();
 	hakios_usbnet_init();
 	hakios_usbhost_init();
+	hakios_xiaomi_kb_init();
 	hakios_adreno_init();
 	hakios_backlight_init();
 	hakios_hall_init();

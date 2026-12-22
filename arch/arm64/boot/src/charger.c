@@ -16,6 +16,7 @@ soc_from_voltage(uint32_t mv)
 }
 
 /* Read-only status query.  No TakeAction call and no charger-limit writes are made here. */
+static int charger_live_poll = 1;
 static void
 charger_poll(void)
 {

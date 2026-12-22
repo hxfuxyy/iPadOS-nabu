@@ -66,10 +66,8 @@ int apfs_store_open(struct apfs_vol *vol, struct apfs_store *st, const char **wh
 int apfs_store_writable(struct apfs_store *st, const char **why);
 
 /*
- * The newest slot whose header and payload both check out, or -1 with *head left alone.  `scratch`
- * is where the payload is read in pieces to sum it; a bigger one costs fewer reads and nothing
- * else.  This is the whole of "finding the newest good one", and it needs no transaction: a slot
- * says what generation it is, and whether it is torn.
+ * The newest slot whose header and payload both check out, or -1 with *head untouched. `scratch` is
+ * where the payload is read in pieces to sum it; a bigger one means fewer reads.
  */
 int apfs_store_newest(struct apfs_store *st, void *scratch, size_t scratch_len,
     struct apfs_store_head *head);

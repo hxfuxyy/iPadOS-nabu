@@ -225,10 +225,13 @@ nabu_format_serial(const uint8_t *bytes, size_t length)
 }
 
 static void
-nabu_read_serial(void)
+nabu_read_serial(int preloaded)
 {
 	char android[ANDROID_SERIAL_SIZE];
-	android_serial_from_fdt((const void *)(uintptr_t)(PAYLOAD_BASE + ABL_FDT_OFFSET), ABL_FDT_CAPACITY, android);
+	android[0] = '\0';
+	if (!preloaded) {
+		android_serial_from_fdt((const void *)(uintptr_t)(PAYLOAD_BASE + ABL_FDT_OFFSET), ABL_FDT_CAPACITY, android);
+	}
 
 	uint32_t chip = smem_chip_serial((const void *)(uintptr_t)0x86000000, 0x00200000);
 	uint8_t bytes[] = { chip, chip >> 8, chip >> 16, chip >> 24 };

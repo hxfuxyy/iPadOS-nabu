@@ -2,7 +2,7 @@
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 TOP=$(cd "$HERE/../../.." && pwd)
-DT=${IDENTITY:-${IOS:-$TOP/../ios27}/DeviceTree.bin}
+DT=${IDENTITY:-${IOS:-$TOP/../ios18}/DeviceTree.bin}
 cd "$HERE"
 if [ -s "$DT" ]; then
 	python3 mkidentity.py "$DT" > identity.h.new

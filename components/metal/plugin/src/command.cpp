@@ -8,6 +8,10 @@
 #include <map>
 #include <mutex>
 #include <cstring>
+#ifdef __APPLE__
+#include <pthread.h>
+#include <sys/qos.h>
+#endif
 
 namespace hakios::metal {
 
@@ -201,7 +205,7 @@ struct SurfaceEntry {
     SurfaceInfo info;
 };
 std::map<std::pair<const Gpu*, uint32_t>, SurfaceEntry> gSurfaceIds;
-constexpr size_t kRecentSurfaces = 4;
+constexpr size_t kRecentSurfaces = 8;
 std::vector<std::pair<const Gpu*, std::shared_ptr<Buffer>>> gRecentSurfaces;
 
 void keepRecent(const Gpu* gpu, const std::shared_ptr<Buffer>& b, std::vector<std::shared_ptr<Buffer>>* dropped) {
@@ -332,18 +336,22 @@ void CommandQueue::checkVsc() {
     if (word != 0) vscOverflowed_ = true;
 }
 
+bool CommandQueue::Tune::nextFetchGmem() const {
+    const uint32_t next = passes + 1;
+    if (!runs[0] && !runs[1]) return (next & 1) != 0;
+    if (!runs[1]) return true;
+    if (!runs[0]) return false;
+    const bool gmem = us[0] >= 0.95 * us[1];
+    const bool expensive = runs[0] >= 2 && us[0] > 1e6 / 120 && us[0] > 1.25 * us[1];
+    return next % (expensive ? 4 * kRetrialPasses : kRetrialPasses) == 0 ? !gmem : gmem;
+}
+
 bool CommandQueue::preferGmem(uint64_t key, bool fetchTrial) {
     std::lock_guard<std::mutex> g(lock_);
     Tune& t = tune_[key];
+    const bool fetchGmem = fetchTrial && t.nextFetchGmem();
     t.passes++;
-    if (fetchTrial) {
-        constexpr uint32_t samples = 1;
-        if (t.runs[0] < samples && t.runs[1] < samples) return (t.passes & 1) != 0;
-        if (t.runs[1] < samples) return true;
-        if (t.runs[0] < samples) return false;
-        const bool gmem = t.us[0] >= 0.95 * t.us[1];
-        return t.passes % kRetrialPasses == 0 ? !gmem : gmem;
-    }
+    if (fetchTrial) return fetchGmem;
     if (t.runs[0] == 0) return false;
     if (t.runs[1] == 0) return true;
     const bool better = t.us[1] < t.us[0];
@@ -368,23 +376,28 @@ void CommandQueue::noteDraws(uint64_t kind, uint32_t ordinal, uint32_t draws) {
     if (draws >= p.draws || ++p.below >= 16) p.draws = draws, p.below = 0;
 }
 
-int CommandQueue::recordingMode(uint64_t kind, uint32_t ordinal, uint32_t bar) {
+int CommandQueue::recordingMode(uint64_t kind, uint32_t ordinal, uint32_t bar, bool fetchTrial) {
     std::lock_guard<std::mutex> g(lock_);
     auto it = recordings_.find(kindKey(kind, ordinal));
     if (it == recordings_.end() || it->second.bar != bar || it->second.streak < kStablePasses) return -1;
+    if (fetchTrial) {
+        const auto t = tune_.find(it->second.fetchKey);
+        if (t == tune_.end() || !t->second.runs[0] || !t->second.runs[1] || !t->second.nextFetchGmem()) return -1;
+        return 1;
+    }
     return it->second.mode;
 }
 
 void CommandQueue::noteRecording(uint64_t kind, uint32_t ordinal, uint32_t bar, uint32_t draws, uint32_t weight, bool discards,
-                                 bool fetching) {
+                                 bool fetching, uint64_t fetchKey) {
     std::lock_guard<std::mutex> g(lock_);
     Recording& r = recordings_[kindKey(kind, ordinal)];
     const uint32_t cls = draws <= 2 ? draws : weight < 16 ? 3 : weight < 64 ? 4 : weight < 128 ? 5 : 6;
     const int mode = draws > 2 && weight >= bar ? 1 : discards ? (fetching ? -1 : 1) : 0;
-    if (r.streak && r.bar == bar && r.cls == cls && r.mode == mode) {
+    if (r.streak && r.bar == bar && r.cls == cls && r.mode == mode && r.fetchKey == fetchKey) {
         r.streak = std::min(r.streak + 1, kStablePasses);
     } else {
-        r = Recording{bar, cls, 1, mode};
+        r = Recording{bar, cls, 1, mode, fetchKey};
     }
 }
 
@@ -515,6 +528,7 @@ void CommandBuffer::commit() {
     if (status_ > kEnqueued) {
         return;
     }
+    checkQuads();
     queue_.submit(shared_from_this());
 }
 
@@ -557,7 +571,7 @@ void CommandBuffer::notifyDone() {
 void CommandBuffer::finish(Status s, bool notify) {
     status_ = s;
     if (s == kCompleted && counts_.binnedPasses != 0) queue_.checkVsc();
-    if (s == kCompleted && (tuning_ || fetchTuning_)) {
+    if (s == kCompleted && timedDraws_ == 0 && (tuning_ || fetchTuning_)) {
         for (size_t i = 0; i < profiled_.size(); i++) {
             const auto& timing = profiled_[i];
             if (timing.tuneKey != 0) queue_.tuned(timing.tuneKey, timing.tiles != 0, passMicroseconds(i));
@@ -767,24 +781,38 @@ void CommandQueue::submit(std::shared_ptr<CommandBuffer> cb) {
     }
     memcpy(cb->commands_->cpu(), w.data(), 4 * w.size());
     const uint32_t words = uint32_t(w.size());
-    std::unique_lock<std::mutex> g(lock_);
-    if (spareStreams_.size() < kSpareStreams) spareStreams_.push_back(cb->stream_.release());
+    std::vector<uint32_t> released = cb->stream_.release();
+    {
+        std::lock_guard<std::mutex> g(lock_);
+        if (spareStreams_.size() < kSpareStreams) spareStreams_.push_back(std::move(released));
+    }
+    std::unique_lock<std::mutex> sg(submitLock_);
     cb->status_ = CommandBuffer::kCommitted;
     cb->faultsAtCommit_ = gpu_.faults();
     int e = gpu_.submit(id_, *cb->commands_, 0, words, cb->uses_, &cb->fence_);
     if (e != 0) {
         cb->error_ = std::string("the driver refused the submission: ") + strerror(e);
-        idle_.push_back(std::move(cb->commands_));
-        g.unlock();
+        {
+            std::lock_guard<std::mutex> g(lock_);
+            idle_.push_back(std::move(cb->commands_));
+        }
+        sg.unlock();
         cb->finish(CommandBuffer::kError);
         return;
     }
     cb->status_ = CommandBuffer::kScheduled;
-    inFlight_.push_back(std::move(cb));
+    {
+        std::lock_guard<std::mutex> g(lock_);
+        inFlight_.push_back(std::move(cb));
+    }
     changed_.notify_all();
 }
 
 void CommandQueue::waiter() {
+#ifdef __APPLE__
+    pthread_setname_np("hakios metal waiter");
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
     std::unique_lock<std::mutex> g(lock_);
     for (;;) {
         changed_.wait(g, [this] { return quit_ || !inFlight_.empty(); });

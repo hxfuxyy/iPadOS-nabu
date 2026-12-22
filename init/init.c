@@ -596,8 +596,8 @@ copy_file(const char *from, const char *to, int mode, int uid, int gid)
 }
 
 /*
- * Everything under a directory to one owner: the user's corner of the prefix belongs to mobile, and
- * what an application of the prefix makes there later (caches, databases) must belong to it too.
+ * Give everything under a directory to one owner: the user's part of the prefix, and what apps
+ * create there later, belongs to mobile.
  */
 static int
 own_tree(const char *path, int uid)
@@ -639,18 +639,11 @@ own_tree(const char *path, int uid)
 }
 
 /*
- * The rootless prefix of a package manager, /var/jb: the Procursus bootstrap with Sileo in it
- * (components/tweaks/tools/mk-jb.sh) rides in the system image as /jb (or in the boot volume, /private/preboot/jb,
- * with the root on the flash), an APFS image that cannot be written to, while dpkg and apt must be
- * able to write anywhere in their own prefix.
- *
- * Copying all 124 MB of it into the memory filesystem is more than this machine has to spare (the
- * system image is already 2.8 GB of its 4.3 GB), so the prefix is grafted instead: every directory
- * is made for real, and every file and link in it becomes a symbolic link to its twin in /jb. The
- * directories are then writable -- a package that puts a file in /var/jb/usr/bin puts it in memory,
- * next to the links -- while the 114 MB of programs and libraries stay where they are, read only
- * and shared. What dpkg and apt write over rather than beside (their databases and settings) is
- * copied for real: GRAFT_COPY below.
+ * The package manager prefix /var/jb (Procursus bootstrap with Sileo,
+ * components/tweaks/tools/mk-jb.sh) ships read-only as /jb (or /private/preboot/jb), but dpkg and
+ * apt must write anywhere in it. Copying its 124 MB into the memory filesystem costs too much RAM,
+ * so the prefix is grafted: directories are real, files and links become symlinks into /jb. Files
+ * dpkg and apt overwrite in place are copied for real (GRAFT_COPY).
  */
 static int
 copy_tree(const char *from, const char *to, int *files)
@@ -779,22 +772,10 @@ graft_tree(const char *from, const char *to, int top, int *made, int *linked)
 }
 
 /*
- * A configuration file read whole into a fixed buffer, and loudly when it does not fit.
+ * Read a configuration file whole into a fixed buffer, looping on short reads, and complain if it
+ * does not fit.
  *
- * Three places here read a file of ours this way, and all three used to do it with one
- * read() and no check at all, so a file longer than its buffer simply lost its tail. What
- * that looks like is different every time and never looks like a short read: half a program
- * name handed to kern.exec_inject, which then matches nothing and the insertion quietly does
- * not happen; directories of /private/var that are merely absent, which is what cost the
- * package manager's work a long hunt for a missing /var/mobile/tmp; job lines that do not
- * run, which reads as a test that found nothing.
- *
- * The loop matters as much as the size: read() is allowed to return less than it was asked
- * for without being at the end of the file, so a single read() is not enough even when the
- * file does fit. The buffers are still fixed -- this is an init with no allocator worth the
- * name -- but a file that does not fit now says so instead of going quiet.
- *
- * The length, or -1 if there is no such file.
+ * Returns the length, or -1 if there is no such file.
  */
 static ssize_t
 read_whole(const char *path, char *buf, size_t size)
@@ -1043,10 +1024,26 @@ configure_file_indexer(void)
 		}
 	}
 	if (copy_file(source, pending, 0644, 0, 0) && rename(pending, path) == 0) {
-		printf("init: FileIndexer/IndexerDaemon disabled on %s\n", var_on_hfs ? "HFS+" : "ramfs");
+		printf("init: FileIndexer/IndexerDaemon disabled\n");
 	} else {
 		printf("init: FileIndexer override failed: %s\n", strerror(errno));
 		unlink(pending);
+	}
+}
+
+static void
+prepare_hakios_log_dir(void)
+{
+	static const char *const dirs[] = {
+		VAR_MOUNT "/log",
+		VAR_MOUNT "/log/hakios",
+	};
+
+	if (var_hfs_diagnostics) {
+		return;
+	}
+	for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+		(void)mkdir(dirs[i], 0755);
 	}
 }
 
@@ -1112,40 +1109,72 @@ mount_var(int (*seed)(int))
 		} else {
 			printf("init: HFS+ /private/var mount failed: %s\n", strerror(errno));
 		}
-		printf("init: falling back to ramfs on /private/var\n");
+	} else {
+		printf("init: /private/var is HFS+ only and the boot arguments do not ask for it (hfs=1 dsudata=1 ufs_write=1)\n");
 	}
-	int ok = mount("ramfs", VAR_MOUNT, 0, NULL) == 0;
-	if (!ok)
-		printf("  mount: %s\n", strerror(errno));
-	check(ok, "mount a memory filesystem on /private/var");
-	return ok && seed(0);
+	printf("init: no data volume: halting\n");
+	return -1;
+}
+
+static int
+remove_tree(const char *path, int keep)
+{
+	char buf[4096], child[1024];
+	struct stat st;
+	int ok = 1, fd, removed;
+
+	if (lstat(path, &st) != 0) {
+		return errno == 2;
+	}
+	if ((st.st_mode & S_IFMT) != S_IFDIR) {
+		return unlink(path) == 0;
+	}
+	if ((fd = open(path, O_RDONLY | O_DIRECTORY, 0)) < 0) {
+		return 0;
+	}
+	do {
+		off_t position = 0;
+		ssize_t n;
+
+		removed = 0;
+		while ((n = getdirentries(fd, buf, sizeof(buf), &position)) > 0) {
+			for (ssize_t at = 0; at < n; at += ((struct dirent *)(buf + at))->d_reclen) {
+				const char *name = ((struct dirent *)(buf + at))->d_name;
+
+				if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0 || strlen(path) + strlen(name) + 2 > sizeof(child)) {
+					continue;
+				}
+				strcpy(child, path);
+				strcpy(child + strlen(child), "/");
+				strcpy(child + strlen(child), name);
+				if (remove_tree(child, 0)) {
+					removed++;
+				} else {
+					ok = 0;
+				}
+			}
+		}
+		lseek(fd, 0, SEEK_SET);
+	} while (removed > 0 && ok);
+	close(fd);
+	return ok && (keep || rmdir(path) == 0);
 }
 
 static void
-mount_hfs_tmp(void)
+clear_hfs_tmp(void)
 {
 	static const char path[] = VAR_MOUNT "/tmp";
 	struct stat st;
 
-	if (lstat(path, &st) != 0) {
-		printf("init: HFS+ %s: %s\n", path, strerror(errno));
-		return;
-	}
-	if ((st.st_mode & S_IFMT) != S_IFDIR) {
+	if (lstat(path, &st) != 0 || (st.st_mode & S_IFMT) != S_IFDIR) {
 		printf("init: HFS+ %s is not a directory\n", path);
 		return;
 	}
-	if (mount("ramfs", path, 0, NULL) != 0) {
-		printf("init: ramfs on %s: %s\n", path, strerror(errno));
-		return;
+	if (!remove_tree(path, 1)) {
+		printf("init: HFS+ %s: not everything removed: %s\n", path, strerror(errno));
 	}
-	if (chown(path, 0, 0) == 0 && chmod(path, 01777) == 0) {
-		printf("init: fresh ramfs on %s over HFS+\n", path);
-		return;
-	}
-	printf("init: permissions for ramfs on %s: %s\n", path, strerror(errno));
-	if (mini_syscall(SYS_unmount, (long)path, 0, 0, 0, 0, 0) != 0) {
-		printf("init: unmount ramfs on %s: %s\n", path, strerror(errno));
+	if (chown(path, 0, 0) != 0 || chmod(path, 01777) != 0) {
+		printf("init: permissions for %s: %s\n", path, strerror(errno));
 	}
 }
 
@@ -1157,15 +1186,16 @@ mount_writable(void)
 	printf("\n-- writable filesystem --\n");
 	int ok = mount_var(seed_var);
 	if (ok < 0) {
-		reboot(RB_HALT);
-		_exit(1);
+		printf("init: staying up without a data volume so the loader can still read this log\n");
+		for (;;) {
+			usleep(1000000);
+		}
 	}
 	check(ok, "prepare the data volume");
 	reset_var_paths();
 	if (var_hfs_diagnostics)
 		return;
-	if (var_on_hfs)
-		mount_hfs_tmp();
+	clear_hfs_tmp();
 
 	/*
 	 * dark=1: the system in dark appearance (UIKit's UserInterfaceStyleMode 2), written before
@@ -1254,14 +1284,6 @@ mount_writable(void)
 		const char *to = "/private/var/jb";
 		int dirs = 0, entries = 0, grafted;
 
-		if (!var_on_hfs && stat("/private/preboot/jb-rw", &st) == 0) {
-			if (mount("ramfs", "/private/preboot/jb-rw", 0, NULL) == 0 &&
-			    symlink("/private/preboot/jb-rw/procursus", "/private/var/jb") == 0) {
-				to = "/private/preboot/jb-rw/procursus";
-			} else {
-				printf("  the prefix on /private/preboot/jb-rw: %s\n", strerror(errno));
-			}
-		}
 		grafted = graft_tree(jb, to, 1, &dirs, &entries);
 
 		static const char *const mobiles[] = { "/private/var/jb/var/mobile", "/private/var/jb/var/mobile/Library",
@@ -1309,50 +1331,6 @@ prepare_jb(void)
 	}
 	int ready = pid > 0 && wait4(pid, &status, 0, NULL) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 	check(ready, "prepare Procursus accounts and APT directories");
-}
-
-/*
- * What the last boot left in /private/var, back out of the phone's flash (var_store=1): the
- * memory filesystem is empty at every boot, so everything Darwin writes -- the home screen's layout,
- * the applications' own data, the snapshots and the baked wallpaper -- would otherwise be new
- * again every time. init/var_store.c keeps a copy in the partition darwin, past the Darwin
- * volume and the cryptexes, and puts it back here, over the skeleton: a name the skeleton has and
- * the store has too comes out as the store has it. A store that is not there or does not check
- * out leaves what the skeleton made, and the boot goes on either way -- so a bad store cannot
- * keep the phone from starting.
- */
-static void
-restore_var(void)
-{
-	if (hfs_var_requested())
-		return;
-	const char *wanted = boot_arg("var_store");
-	char *argv[3];
-	int status = 0;
-	pid_t pid;
-
-	if (wanted != NULL && strcmp(wanted, "new") == 0) {
-		/* var_store=new: begun anew, the store not read -- what another system left in it (iOS 16.5's data
-		 * volume under iOS 27 has its data migrator run instead of SpringBoard) -- and saved at the end as with 1 */
-		printf("\n-- the data volume: a new one (var_store=new), the store not read --\n");
-		return;
-	}
-	if (wanted == NULL || strcmp(wanted, "1") != 0) {
-		return;
-	}
-	printf("\n-- the data volume of the last boot --\n");
-	argv[0] = (char *)in_image("/bin/var_store");
-	argv[1] = (char *)"load";
-	argv[2] = NULL;
-	pid = fork();
-	if (pid == 0) {
-		execve(argv[0], argv, environ);
-		printf("  %s: %s\n", argv[0], strerror(errno));
-		_exit(127);
-	}
-	if (pid < 0 || wait4(pid, &status, 0, NULL) != pid || !WIFEXITED(status)) {
-		printf("  var_store did not run\n");
-	}
 }
 
 static int
@@ -1713,11 +1691,9 @@ configure_inject(void)
 }
 
 /*
- * The kernel is configured for a very small machine (the size class "xsmall" of
- * config/MASTER.arm64.bcm2837) and so stops at 1024 vnodes, whatever the memory. A Darwin system
- * with an application open needs more: the table fills ("vnode: table is full"), opens wait and
- * idle daemons are killed to free vnodes. Give it what the kernel's own rule gives a bigger
- * configuration -- one for every 64 KB of memory, and 1024 -- up to MAX_VNODES.
+ * The kernel's "xsmall" size class (config/MASTER.arm64.bcm2837) caps vnodes at 1024, which a
+ * Darwin system with an app open exhausts ("vnode: table is full"). Use the kernel's rule for
+ * bigger configurations, one per 64 KB of memory plus 1024, up to MAX_VNODES.
  */
 #define MAX_VNODES      32768
 
@@ -1774,10 +1750,10 @@ main(int argc, char **argv, char **envp)
 
 	show_system();
 	mount_writable();
-	restore_var();
 	prepare_jb();
 	prepare_local_documents();
 	configure_file_indexer();
+	prepare_hakios_log_dir();
 	configure_glass();
 	test_files();
 	test_writable();

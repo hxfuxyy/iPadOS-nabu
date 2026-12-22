@@ -3793,12 +3793,12 @@ TEST(a_texture_over_an_iosurface_draws_into_the_surfaces_memory) {
     CHECK(t3 != nullptr && t3->buffer().get() == kept && t3->bytesPerRow() == 256u);
     CHECK_EQ(r.fake->liveBuffers(), withSurface);
     t3.reset();
-    for (uint32_t k = 0; k < 4; k++) {
+    for (uint32_t k = 0; k < 8; k++) {
         r.fake->addSurface(20 + k, 64, 64, 256, kBGRA);
         auto o = Texture::wrapSurface(*r.gpu, 20 + k, d, &why);
         CHECK(o != nullptr);
     }
-    CHECK_EQ(r.fake->liveBuffers(), withSurface - 1 + 4);
+    CHECK_EQ(r.fake->liveBuffers(), withSurface - 1 + 8);
     px = r.fake->surfaceBytes(7);
     CHECK(px.size() >= 4 && memcmp(px.data(), want, 4) == 0);
     r.fake->addSurface(8, 48, 20, 320, kRGBA, 128);
@@ -5759,6 +5759,31 @@ TEST(a_fetch_in_a_corner_reads_bins_of_the_width_its_descriptor_has) {
     CHECK_EQ((gw[2] & a6xx::A6XX_TEX_CONST_2_PITCH__MASK) >> a6xx::A6XX_TEX_CONST_2_PITCH__SHIFT, whole.binW * 4);
 }
 
+TEST(stable_fetch_recording_keeps_the_second_stream_for_retrials_and_changes) {
+    Rig r;
+    auto mode = [&] { return r.queue->recordingMode(8, 0, 20, true); };
+    for (uint32_t i = 0; i < CommandQueue::kStablePasses; ++i) {
+        CHECK_EQ(mode(), -1);
+        r.queue->noteRecording(8, 0, 20, 121, 140, false, true, 7);
+    }
+    r.queue->tuned(7, true, 8000);
+    CHECK_EQ(mode(), -1);
+    r.queue->tuned(7, false, 17000);
+    for (uint32_t i = 1; i <= 128; ++i) {
+        const bool probe = i == 32 || i == 128;
+        CHECK_EQ(mode(), probe ? -1 : 1);
+        CHECK_EQ(r.queue->preferGmem(7, true), !probe);
+        if (probe) r.queue->tuned(7, false, 17000);
+    }
+    CHECK_EQ(mode(), 1);
+    r.queue->tuned(7, true, 60000);
+    CHECK_EQ(mode(), -1);
+    r.queue->noteRecording(8, 0, 20, 121, 140, false, true, 9);
+    r.queue->tuned(9, true, 5000);
+    r.queue->tuned(9, false, 8000);
+    CHECK_EQ(mode(), -1);
+}
+
 TEST(a_fullscreen_fetch_choice_is_tried_again_and_a_slow_outlier_wears_off) {
     Rig r;
     r.queue->tuned(7, true, 44000);
@@ -6635,7 +6660,7 @@ TEST(runtime_profile_a640_heavy_fullscreen_fetch_can_use_sysmem) {
     a640FetchSysmem.store(false);
 }
 
-TEST(runtime_profile_a640_measures_both_fullscreen_fetch_routes) {
+static void fullscreenFetchRoutes(bool retile) {
     using namespace a6xx;
     if (deviceProfile().chipId != kA640Profile.chipId) return;
     Rig r;
@@ -6655,8 +6680,9 @@ TEST(runtime_profile_a640_measures_both_fullscreen_fetch_routes) {
     for (uint32_t run = 0; run < 8; run++) {
         if (run == 7 && key != 0) r.queue->tuned(key, true, 1000.0);
         auto cb = r.queue->commandBuffer();
-        cb->setGmemCost(false, true);
-        cb->setGmemBinning(true);
+        cb->setGmemCost(!retile, retile);
+        cb->setGmemMinDraws(retile ? 20 : 56);
+        cb->setGmemBinning(retile);
         for (uint32_t i = 0; i < 97; i++) {
             CHECK(cb->draw(i == 0 ? fetch0 : fetch1, pass, draw, {}, {}));
         }
@@ -6673,7 +6699,58 @@ TEST(runtime_profile_a640_measures_both_fullscreen_fetch_routes) {
         CHECK(timing.tuneKey != 0);
         if (run == 0) key = timing.tuneKey;
         CHECK_EQ(timing.tuneKey, key);
+        if (run == 5) CHECK_EQ(r.queue->recordingMode(render::tuneKeyOf(pass), 0, retile ? 20 : 56, true), 1);
         CHECK_EQ(timing.tiles, run == 7 || run == 1 ? 0u : 50u);
+    }
+    a640FetchAuto.store(false);
+    CHECK_EQ(r.fake->stats().faults, 0u);
+}
+
+TEST(runtime_profile_a640_measures_both_fullscreen_fetch_routes) {
+    fullscreenFetchRoutes(true);
+}
+
+TEST(runtime_profile_a640_predicts_fullscreen_fetch_without_retile) {
+    fullscreenFetchRoutes(false);
+}
+
+TEST(runtime_profile_a640_compares_large_color_only_routes_without_draw_profiling) {
+    using namespace a6xx;
+    if (deviceProfile().chipId != kA640Profile.chipId) return;
+    Rig r;
+    auto screen = target(r, 1600, 2560);
+    fillCoords(*screen);
+    RenderPass pass;
+    pass.color0 = screen.get();
+    pass.load = LoadAction::kLoad;
+    const Program fetch{kernels::tri_flat_vs_air, kernels::tri_fb_fs_air, Linkage{}, "fetch"};
+    const Draw draw = wholeDraw(3, 1600, 2560);
+
+    a640FetchAuto.store(true);
+    uint64_t key = 0;
+    for (unsigned run = 0; run < 2; run++) {
+        auto cb = r.queue->commandBuffer();
+        cb->setGmemBinning(true);
+        cb->setGmemMinDraws(20);
+        CHECK(cb->draw(fetch, pass, draw, {}, {}));
+        CHECK(cb->draw(fetch, pass, draw, {}, {}));
+        CHECK(cb->draw(fetch, pass, draw, {}, {}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+        CHECK_EQ(coordsWrong(*screen), 0u);
+        const auto* timing = cb->passInfo(0);
+        CHECK(timing != nullptr);
+        if (!timing) continue;
+        CHECK(timing->tuneKey != 0);
+        if (run == 0) {
+            key = timing->tuneKey;
+            CHECK(timing->tiles >= 12 && timing->tiles < 32);
+        } else {
+            CHECK_EQ(timing->tuneKey, key);
+            CHECK_EQ(timing->tiles, 0u);
+            CHECK(timing->sysmemWhy.find("A640 large pass auto:") == 0);
+        }
     }
     a640FetchAuto.store(false);
     CHECK_EQ(r.fake->stats().faults, 0u);
@@ -6950,4 +7027,449 @@ TEST(runtime_profile_a640_linear_attachments_can_exceed_the_window) {
         CHECK(!render::gmemPlan(pass, &plan, &why));
         CHECK(why.find("cuts an event-blit granule") != std::string::npos);
     }
+}
+
+namespace {
+struct Cover {
+    explicit Cover(Rig& r, float right = 1.0f, uint16_t turned = 2) {
+        std::string why;
+        vertices = newBuffer(*r.gpu, 4 * 48, &why);
+        indices = newBuffer(*r.gpu, 12, &why);
+        matrix = newBuffer(*r.gpu, 64, &why);
+        const float at[4][4] = {{-1, 1, 0, 1}, {right, 1, 0, 1}, {-1, -1, 0, 1}, {right, -1, 0, 1}};
+        for (uint32_t i = 0; i < 4; i++) std::memcpy(static_cast<uint8_t*>(vertices->contents()) + 48 * i, at[i], 16);
+        const uint16_t order[6] = {0, 1, 2, 1, turned, 3};
+        std::memcpy(indices->contents(), order, sizeof order);
+        const float one[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        std::memcpy(matrix->contents(), one, sizeof one);
+        bindings.buffers = {Binding{}, Binding{vertices.get(), 0}, Binding{matrix.get(), 0}};
+        program = flatProgram();
+        program.name = "VfxTest+flat";
+        program.vertexDescriptor.attributes[0] = VertexAttribute{VertexFormat::kFloat4, 0, 1};
+        program.vertexDescriptor.layouts[1] = VertexLayout{48, VertexStep::kPerVertex, 1};
+    }
+    Draw draw(uint32_t w, uint32_t h) const {
+        Draw d = wholeDraw(6, w, h);
+        d.indexBuffer = indices.get();
+        return d;
+    }
+    std::shared_ptr<Buffer> vertices, indices, matrix;
+    Bindings bindings;
+    Program program;
+};
+struct DropCovered {
+    DropCovered() { a6xx::dropCovered.store(true); }
+    ~DropCovered() { a6xx::dropCovered.store(false); }
+};
+}
+
+TEST(a_quad_replaces_a_target_only_when_it_covers_all_of_it) {
+    Rig r;
+    auto t = target(r, 128, 64);
+    RenderPass pass;
+    pass.color0 = t.get();
+    render::Quad q;
+    const Cover whole(r), narrow(r, 0.9f), bent(r, 1.0f, 0);
+    CHECK(render::replacesTarget(whole.program, pass, whole.draw(128, 64), whole.bindings, &q));
+    CHECK(!render::replacesTarget(narrow.program, pass, narrow.draw(128, 64), narrow.bindings, &q));
+    CHECK(!render::replacesTarget(bent.program, pass, bent.draw(128, 64), bent.bindings, &q));
+    Program p = whole.program;
+    p.blend.enabled = true;
+    CHECK(!render::replacesTarget(p, pass, whole.draw(128, 64), whole.bindings, &q));
+    p = whole.program;
+    p.blend.writeMask = 7;
+    CHECK(!render::replacesTarget(p, pass, whole.draw(128, 64), whole.bindings, &q));
+    p = whole.program;
+    p.fs.hasKill = 1;
+    CHECK(!render::replacesTarget(p, pass, whole.draw(128, 64), whole.bindings, &q));
+    p = whole.program;
+    p.name = "another";
+    CHECK(!render::replacesTarget(p, pass, whole.draw(128, 64), whole.bindings, &q));
+    Draw d = whole.draw(128, 64);
+    d.scissor = Scissor{0, 0, 127, 64};
+    CHECK(!render::replacesTarget(whole.program, pass, d, whole.bindings, &q));
+    d = whole.draw(64, 64);
+    CHECK(!render::replacesTarget(whole.program, pass, d, whole.bindings, &q));
+    d = whole.draw(128, 64);
+    d.indexOffset = 2;
+    CHECK(!render::replacesTarget(whole.program, pass, d, whole.bindings, &q));
+    d = whole.draw(128, 64);
+    d.baseVertex = 1;
+    CHECK(!render::replacesTarget(whole.program, pass, d, whole.bindings, &q));
+    static_cast<float*>(whole.matrix->contents())[0] = 0.5f;
+    CHECK(!render::replacesTarget(whole.program, pass, whole.draw(128, 64), whole.bindings, &q));
+}
+
+TEST(runtime_profile_draws_under_an_opaque_quad_are_left_out) {
+    for (const bool on : {false, true}) {
+        for (const uint32_t after : {0u, 4u}) {
+            Rig r;
+            auto t = target(r, 1600, 2560);
+            RenderPass pass;
+            pass.color0 = t.get();
+            pass.load = LoadAction::kDontCare;
+            const Cover whole(r);
+            auto cb = r.queue->commandBuffer();
+            {
+                DropCovered dropping;
+                a6xx::dropCovered.store(on);
+                for (int i = 0; i < 3; i++) CHECK(cb->draw(flatProgram(), pass, wholeDraw(3, 1600, 2560), Bindings{}, Bindings{}));
+                for (int i = 0; i < 2; i++) CHECK(cb->draw(whole.program, pass, whole.draw(1600, 2560), whole.bindings, Bindings{}));
+                for (uint32_t i = 0; i < after; i++) CHECK(cb->draw(flatProgram(), pass, wholeDraw(3, 1600, 2560), Bindings{}, Bindings{}));
+                cb->commit();
+                CHECK_EQ(a6xx::dropCovered.load(), on);
+            }
+            cb->waitUntilCompleted();
+            CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+            CHECK_EQ(r.fake->stats().faults, 0u);
+            if (r.fake->stats().faults) std::printf("       %s\n", r.fake->stats().lastFault.c_str());
+            CHECK_EQ(cb->counts().drawsDropped, on ? 4u : 0u);
+            const uint32_t tiles = std::max(1u, cb->counts().tiles);
+            CHECK_EQ(r.fake->stats().draws % (on ? 1 + after : 5 + after), 0u);
+            CHECK(r.fake->stats().draws >= (on ? 1 + after : 5 + after));
+            CHECK(r.fake->stats().draws <= (on ? 1 + after : 5 + after) * (tiles + 64));
+        }
+    }
+}
+
+TEST(a_quad_changed_before_the_commit_stops_the_leaving_out) {
+    Rig r;
+    auto t = target(r, 128, 64);
+    RenderPass pass;
+    pass.color0 = t.get();
+    const Cover whole(r);
+    DropCovered dropping;
+    auto cb = r.queue->commandBuffer();
+    CHECK(cb->draw(flatProgram(), pass, wholeDraw(3, 128, 64), Bindings{}, Bindings{}));
+    CHECK(cb->draw(whole.program, pass, whole.draw(128, 64), whole.bindings, Bindings{}));
+    CHECK_EQ(cb->counts().drawsDropped, 1u);
+    static_cast<float*>(whole.vertices->contents())[0] = 0.0f;
+    cb->commit();
+    cb->waitUntilCompleted();
+    CHECK(!a6xx::dropCovered.load());
+}
+
+TEST(runtime_profile_draws_are_left_out_in_every_recording_mode) {
+    for (const uint32_t after : {1u, 30u}) {
+        Rig r;
+        auto t = target(r, 1600, 2560);
+        RenderPass pass;
+        pass.color0 = t.get();
+        pass.load = LoadAction::kDontCare;
+        const Cover whole(r);
+        DropCovered dropping;
+        for (uint32_t frame = 0; frame < 8; frame++) {
+            auto cb = r.queue->commandBuffer();
+            cb->setGmemMinDraws(20);
+            for (int i = 0; i < 3; i++) CHECK(cb->draw(whole.program, pass, whole.draw(1600, 2560), whole.bindings, Bindings{}));
+            for (uint32_t i = 0; i < after; i++) CHECK(cb->draw(flatProgram(), pass, wholeDraw(3, 1600, 2560), Bindings{}, Bindings{}));
+            cb->commit();
+            cb->waitUntilCompleted();
+            CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+            CHECK_EQ(cb->counts().drawsDropped, 2u);
+            CHECK_EQ(r.fake->stats().faults, 0u);
+            CHECK_EQ(r.fake->stats().draws % (1 + after), 0u);
+        }
+    }
+}
+
+TEST(runtime_profile_a640_fullscreen_pass_that_fits_uses_gmem_while_oversized_stays_sysmem) {
+    if (a6xx::deviceProfile().chipId != a6xx::kA640Profile.chipId) return;
+    Rig r;
+    auto screen = target(r, 1600, 2560, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    auto big = target(r, 2498, 3266, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    Program blended = flatProgram();
+    blended.blend.enabled = true;
+    for (const auto& [tex, w, h, draws, blend, want] : {
+             std::tuple<Texture*, uint32_t, uint32_t, int, bool, uint32_t>{screen.get(), 1600, 2560, 4, false, 1},
+             {screen.get(), 1600, 2560, 2, true, 1},
+             {screen.get(), 1600, 2560, 1, false, 0},
+             {big.get(), 2498, 3266, 4, false, 0}}) {
+        RenderPass pass;
+        pass.color0 = tex;
+        auto cb = r.queue->commandBuffer();
+        cb->setGmemMinDraws(56);
+        cb->setGmemOff(CommandBuffer::kGmemAlwaysDual);
+        for (int i = 0; i < draws; i++) CHECK(cb->draw(blend ? blended : flatProgram(), pass, wholeDraw(3, w, h), Bindings{}, Bindings{}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+        CHECK_EQ(cb->counts().gmemPasses, want);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+    }
+}
+
+TEST(runtime_profile_a640_unused_discarded_gmem_clear_is_skipped) {
+    if (a6xx::deviceProfile().chipId != a6xx::kA640Profile.chipId) return;
+    Rig r;
+    auto screen = target(r, 1600, 2560);
+    auto aux = target(r, 1600, 2560, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kRGBA16Float);
+    RenderPass pass;
+    pass.color0 = screen.get();
+    pass.more[0].texture = aux.get();
+    pass.more[0].load = LoadAction::kClear;
+    pass.more[0].store = StoreAction::kDontCare;
+    const auto before = r.fake->stats();
+    auto cb = r.queue->commandBuffer();
+    cb->setGmemMinDraws(3);
+    for (int i = 0; i < 3; i++) {
+        CHECK(cb->draw(flatProgram(), pass, wholeDraw(3, 1600, 2560), Bindings{}, Bindings{}));
+        pass.more[0].load = LoadAction::kLoad;
+    }
+    cb->commit();
+    cb->waitUntilCompleted();
+    const auto after = r.fake->stats();
+    CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+    CHECK_EQ(cb->counts().gmemPasses, 1u);
+    CHECK_EQ(cb->counts().clearsDropped, 1u);
+    CHECK_EQ(after.tileClears - before.tileClears, 0u);
+    CHECK_EQ(after.tileStores - before.tileStores, cb->counts().tiles);
+    CHECK_EQ(after.faults, before.faults);
+}
+
+TEST(a_discarded_depth_clear_leaves_no_gpu_pass) {
+    Rig r;
+    auto depth = target(r, 64, 64, kTextureUsageRenderTarget, PixelFormat::kDepth32Float);
+    RenderPass pass;
+    pass.depth = depth.get();
+    pass.depthLoad = LoadAction::kClear;
+    pass.depthStore = StoreAction::kDontCare;
+    auto cb = r.queue->commandBuffer();
+    CHECK(cb->clear(pass));
+    CHECK_EQ(cb->counts().clears, 0u);
+    cb->commit();
+    cb->waitUntilCompleted();
+    CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+    CHECK_EQ(r.fake->stats().faults, 0u);
+}
+
+TEST(runtime_profile_opaque_quad_skips_overwritten_clear_and_gmem_load) {
+    Rig r;
+    auto t = target(r, 1600, 2560);
+    const Cover whole(r);
+    DropCovered dropping;
+    for (const LoadAction load : {LoadAction::kClear, LoadAction::kLoad}) {
+        RenderPass pass;
+        pass.color0 = t.get();
+        pass.load = load;
+        const auto before = r.fake->stats();
+        auto cb = r.queue->commandBuffer();
+        cb->setGmemMinDraws(0);
+        CHECK(cb->draw(whole.program, pass, whole.draw(1600, 2560), whole.bindings, Bindings{}));
+        pass.load = LoadAction::kLoad;
+        for (int i = 0; i < 2; i++) CHECK(cb->draw(flatProgram(), pass, wholeDraw(3, 1600, 2560), Bindings{}, Bindings{}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        const auto after = r.fake->stats();
+        CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+        CHECK_EQ(cb->counts().clearsDropped, load == LoadAction::kClear ? 1u : 0u);
+        CHECK_EQ(after.tileClears - before.tileClears, 0u);
+        CHECK_EQ(after.tileLoads - before.tileLoads, 0u);
+        CHECK_EQ(after.faults, before.faults);
+    }
+    {
+        RenderPass pass;
+        pass.color0 = t.get();
+        pass.load = LoadAction::kClear;
+        const auto before = r.fake->stats();
+        auto cb = r.queue->commandBuffer();
+        cb->setGmemMinDraws(0);
+        CHECK(cb->draw(flatProgram(), pass, wholeDraw(3, 1600, 2560), Bindings{}, Bindings{}));
+        pass.load = LoadAction::kLoad;
+        CHECK(cb->draw(whole.program, pass, whole.draw(1600, 2560), whole.bindings, Bindings{}));
+        CHECK(cb->draw(flatProgram(), pass, wholeDraw(3, 1600, 2560), Bindings{}, Bindings{}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        const auto after = r.fake->stats();
+        CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+        CHECK_EQ(cb->counts().drawsDropped, 1u);
+        CHECK_EQ(cb->counts().clearsDropped, 1u);
+        CHECK_EQ(after.tileClears - before.tileClears, 0u);
+        CHECK_EQ(after.tileLoads - before.tileLoads, 0u);
+        CHECK_EQ(after.faults, before.faults);
+    }
+}
+
+TEST(runtime_profile_a640_blended_two_draw_fullscreen_uses_gmem) {
+    using namespace a6xx;
+    if (deviceProfile().chipId != kA640Profile.chipId) return;
+    Rig r;
+    auto screen = target(r, 1600, 2560);
+    const Program opaque = flatProgram();
+    Program blended = opaque;
+    blended.blend.enabled = true;
+    const auto draw = wholeDraw(3, 1600, 2560);
+
+    {
+        RenderPass pass;
+        pass.color0 = screen.get();
+        auto cb = r.queue->commandBuffer();
+        cb->setGmemMinDraws(20);
+        CHECK(cb->draw(opaque, pass, draw, {}, {}));
+        CHECK(cb->draw(opaque, pass, draw, {}, {}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+        CHECK_EQ(cb->counts().gmemPasses, 0u);
+    }
+    {
+        RenderPass pass;
+        pass.color0 = screen.get();
+        auto cb = r.queue->commandBuffer();
+        cb->setGmemMinDraws(20);
+        CHECK(cb->draw(opaque, pass, draw, {}, {}));
+        CHECK(cb->draw(blended, pass, draw, {}, {}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+        CHECK_EQ(cb->counts().gmemPasses, 1u);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+    }
+}
+
+TEST(runtime_profile_a640_splits_moderate_draw_pass_with_aux_access) {
+    using namespace a6xx;
+    if (deviceProfile().chipId != kA640Profile.chipId) return;
+    Rig r;
+    auto screen = target(r, 1600, 2560, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    auto aux = target(r, 1600, 2560, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kRGBA16Float);
+    const Program fetch0{kernels::tri_flat_vs_air, kernels::tri_fb_fs_air, Linkage{}, "fetch0"};
+    Program fetch1 = fetch0;
+    fetch1.fs.k.textures[0].fbTarget = 2;
+    const auto draw = wholeDraw(3, 1600, 2560);
+    a640SplitAux.store(true);
+    fillCoords(*screen);
+    RenderPass pass;
+    pass.color0 = screen.get();
+    pass.more[0].texture = aux.get();
+    pass.more[0].store = StoreAction::kDontCare;
+    const auto before = r.fake->stats();
+    auto cb = r.queue->commandBuffer();
+    cb->setProfile(true);
+    cb->setGmemCost(false, true);
+    cb->setGmemBinning(true);
+    for (uint32_t i = 0; i < 45; i++) {
+        CHECK(cb->draw(i < 12 ? fetch1 : fetch0, pass, draw, {}, {}));
+    }
+    cb->commit();
+    cb->waitUntilCompleted();
+    const auto after = r.fake->stats();
+    CHECK_EQ(after.faults, before.faults);
+    CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+    CHECK_EQ(cb->counts().gmemPasses, 1u);
+    CHECK_EQ(after.binningPasses - before.binningPasses, 2u);
+    CHECK_EQ(after.tiles - before.tiles, 68u);
+    CHECK_EQ(coordsWrong(*screen), 0u);
+    a640SplitAux.store(false);
+}
+
+TEST(runtime_profile_a640_trials_padded_high_bin_pass_without_fetch) {
+    using namespace a6xx;
+    if (deviceProfile().chipId != kA640Profile.chipId) return;
+    Rig r;
+    auto screen = target(r, 2560, 3328, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    auto aux = target(r, 2560, 3328, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kRGBA16Float);
+    RenderPass pass;
+    pass.color0 = screen.get();
+    pass.more[0].texture = aux.get();
+    pass.more[0].store = StoreAction::kDontCare;
+    const Program writeBoth{kernels::tri_flat_vs_air, kernels::tri_mrt_fs_air, Linkage{}, "writeBoth"};
+    Draw draw = wholeDraw(3, 2560, 3328);
+    draw.scissor.width = 2499;
+    draw.scissor.height = 3328;
+
+    a640FetchAuto.store(true);
+    uint64_t key = 0;
+    for (uint32_t run = 0; run < 2; run++) {
+        auto cb = r.queue->commandBuffer();
+        cb->setGmemMinDraws(20);
+        cb->setGmemCost(false, true);
+        cb->setGmemBinning(true);
+        for (uint32_t i = 0; i < 10; i++) CHECK(cb->draw(writeBoth, pass, draw, {}, {}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+        const auto times = cb->passTimes();
+        CHECK_EQ(times.size(), size_t(1));
+        if (times.empty()) continue;
+        CHECK(times.front().tuneKey != 0);
+        if (run == 0) key = times.front().tuneKey;
+        CHECK_EQ(times.front().tuneKey, key);
+        CHECK_EQ(times.front().tiles == 0u, run == 1);
+    }
+    a640FetchAuto.store(false);
+    CHECK_EQ(r.fake->stats().faults, 0u);
+}
+
+TEST(runtime_profile_a640_trials_three_attachment_bgra_first_aux_pass) {
+    using namespace a6xx;
+    if (deviceProfile().chipId != kA640Profile.chipId) return;
+    Rig r;
+    auto screen = target(r, 1600, 2560, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    auto aux0 = target(r, 1600, 2560, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    auto aux1 = target(r, 1600, 2560, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kRGBA16Float);
+    RenderPass pass;
+    pass.color0 = screen.get();
+    pass.more[0].texture = aux0.get();
+    pass.more[0].store = StoreAction::kDontCare;
+    pass.more[1].texture = aux1.get();
+    pass.more[1].store = StoreAction::kDontCare;
+    const Program writeBoth{kernels::tri_flat_vs_air, kernels::tri_mrt_fs_air, Linkage{}, "writeBoth"};
+    Program fetch2{kernels::tri_flat_vs_air, kernels::tri_fb_fs_air, Linkage{}, "fetch2"};
+    fetch2.fs.k.textures[0].fbTarget = 3;
+    const Draw draw = wholeDraw(3, 1600, 2560);
+
+    a640FetchAuto.store(true);
+    for (uint32_t run = 0; run < 2; run++) {
+        auto cb = r.queue->commandBuffer();
+        cb->setGmemMinDraws(20);
+        cb->setGmemCost(false, true);
+        cb->setGmemBinning(true);
+        for (uint32_t i = 0; i < 30; i++) CHECK(cb->draw(i == 0 ? fetch2 : writeBoth, pass, draw, {}, {}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+        const auto times = cb->passTimes();
+        CHECK_EQ(times.size(), size_t(1));
+        if (times.empty()) continue;
+        CHECK(times.front().tuneKey != 0);
+        CHECK_EQ(times.front().tiles == 0u, run == 1);
+    }
+    a640FetchAuto.store(false);
+    CHECK_EQ(r.fake->stats().faults, 0u);
+}
+
+TEST(runtime_profile_a640_trials_50_bin_moderate_draw_fetch_pass) {
+    using namespace a6xx;
+    if (deviceProfile().chipId != kA640Profile.chipId) return;
+    Rig r;
+    auto screen = target(r, 1600, 2560, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    auto aux = target(r, 1600, 2560, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kRGBA16Float);
+    RenderPass pass;
+    pass.color0 = screen.get();
+    pass.more[0].texture = aux.get();
+    pass.more[0].store = StoreAction::kDontCare;
+    const Program fetch0{kernels::tri_flat_vs_air, kernels::tri_fb_fs_air, Linkage{}, "fetch0"};
+    Program fetch1 = fetch0;
+    fetch1.fs.k.textures[0].fbTarget = 2;
+    const Draw draw = wholeDraw(3, 1600, 2560);
+
+    a640FetchAuto.store(true);
+    for (uint32_t run = 0; run < 2; run++) {
+        auto cb = r.queue->commandBuffer();
+        cb->setGmemMinDraws(20);
+        cb->setGmemCost(false, true);
+        cb->setGmemBinning(true);
+        for (uint32_t i = 0; i < 17; i++) CHECK(cb->draw(i == 0 ? fetch0 : fetch1, pass, draw, {}, {}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+        const auto times = cb->passTimes();
+        CHECK_EQ(times.size(), size_t(1));
+        if (times.empty()) continue;
+        CHECK(times.front().tuneKey != 0);
+        CHECK_EQ(times.front().tiles == 0u, run == 1);
+    }
+    a640FetchAuto.store(false);
+    CHECK_EQ(r.fake->stats().faults, 0u);
 }

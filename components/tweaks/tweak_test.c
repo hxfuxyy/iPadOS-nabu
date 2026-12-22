@@ -1,14 +1,8 @@
 /*
- * hakios-tweaktest.dylib: a tweak as a package would install it, to check the tweak path on iOS 26/27 end to
- * end: the tweak loader (components/tweaks/inject_tweaks.c, in Settings through etc/inject.conf) finds it in
- * /var/jb/usr/lib/TweakInject by its property list (Filter: Settings), opens it, and it hooks a method through
- * ElleKit (MSHookMessageEx of the prefix's libsubstrate) the way tweaks do. What it says goes to the console:
- *
- *   hakios: tweaktest: loaded in Preferences
- *   hakios: tweaktest: MSHookMessageEx -[UIViewController viewDidLoad]: done
- *   hakios: tweaktest: the hook ran (-[UIViewController viewDidLoad] of PSRootController ...)
- *
- * The test (RC_JOBS) copies it and hakios-tweaktest.plist into /var/jb/usr/lib/TweakInject and opens Settings.
+ * hakios-tweaktest.dylib: end-to-end check of the tweak path. The loader (inject_tweaks.c) finds it
+ * in /var/jb/usr/lib/TweakInject by its plist (Filter: Settings), and it hooks -[UIViewController
+ * viewDidLoad] with MSHookMessageEx. The RC_JOBS test copies it and its plist there and opens
+ * Settings.
  */
 #include <dlfcn.h>
 #include <fcntl.h>

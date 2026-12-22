@@ -16,8 +16,7 @@
  * strategy routine refuses, so no filesystem mounted from one can write, and opening one for
  * writing is refused. With ufs_write=1 one character device alone takes writes -- /dev/rufs_darwin,
  * the port's own partition -- and in it only whole blocks from UFS_WRITE_FIRST on, past the Darwin
- * volume and both cryptexes that the build writes from the computer (tools/darwin-write.py); that
- * is where the data volume of Darwin is kept between runs (userland/src/var_store.c). The partition
+ * volume and both cryptexes that the build writes from the computer (tools/darwin-write.py). The partition
  * has to be the one the port was set up with (its name, size, place and logical unit here; its
  * GUIDs as well on the loader's side), and the loader refuses the same things over again and reads
  * every write back before it answers. Without ufs_write=1 nothing writes at all.
@@ -57,6 +56,7 @@
 #include <libkern/crc.h>
 #include <vm/memory_types.h>
 #include "kernel.h"
+#include "log.h"
 #include "ufshc.h"
 
 #include "board.h"
@@ -67,9 +67,12 @@
 #define BLOCK_MAX_PARTS    160
 #define BLOCK_MAX_UNITS    16
 #define BLOCK_PART_UNIT    1u
+#define BLOCK_PART_DSU     2u
 #define BLOCK_OP_READ      0u
 #define BLOCK_VERSION_DATA 4u
 #define BLOCK_PART_DSUDATA 4u
+#define BLOCK_STORAGE_STANDALONE 1u
+#define BLOCK_STORAGE_HAKIOS 2u
 #define BLOCK_OP_FLUSH 2u
 #define BLOCK_OP_WRITE     1u
 
@@ -110,7 +113,7 @@ struct loader_block {
 	 * which is a read.
 	 */
 	uint32_t write_part_plus_one;
-	uint32_t write_reserved;
+	uint32_t storage_backend;
 	uint64_t write_first;
 	uint32_t data_part_plus_one, data_writable;
 	struct {
@@ -152,12 +155,12 @@ _Static_assert(__builtin_offsetof(struct loader_block, ask) == 128,
 
 static volatile struct loader_block *ufs_page;
 static uint8_t *ufs_buffer;
-static uint32_t ufs_buffer_size, ufs_parts, ufs_seq;
+static uint32_t ufs_buffer_size, ufs_parts, ufs_seq, ufs_pending_seq;
 static volatile bool ufs_closing;
 static uint32_t ufs_bsize[BLOCK_MAX_PARTS];
 static int ufs_bmajor = -1, ufs_cmajor = -1;
 static bool ufs_ready, ufs_dead;
-static uint64_t ufs_requests, ufs_errors, ufs_bytes, ufs_wait_us;
+static uint64_t ufs_requests, ufs_errors, ufs_bytes, ufs_wait_us, ufs_timeouts;
 static uint64_t ufs_copy_us;
 static uint64_t ufs_small, ufs_medium, ufs_large;
 static uint64_t ufs_sequential;
@@ -181,35 +184,6 @@ static LCK_MTX_DECLARE(ufs_lock, &ufs_lck_grp);
 /* One writer at a time; never held while the mailbox is, nor while user memory is touched. */
 static LCK_MTX_DECLARE(ufs_write_mtx, &ufs_lck_grp);
 
-/*
- * Saving the data volume without being asked (userland/src/var_store.c).
- *
- * The volume is packed and written by a program, not by this kernel, so the kernel's part is to
- * say when and to let only one program at a time do it:
- *
- *   kern.hakios.var_save   the handshake. The saver writes VAR_SAVE_IDLE when it starts and is
- *                           then the one that will be asked; on the orderly way back to the loader
- *                           (loader_return_after expired, or "bench stop") the kernel writes
- *                           VAR_SAVE_WANTED and waits, and the saver writes VAR_SAVE_DONE when the
- *                           volume is in the flash. Nobody registered: nothing is asked and
- *                           nothing waited for, so a run without a saver returns as it always did.
- *                           A panic does not come this way at all -- there is no program left to
- *                           ask -- and then the store simply keeps what it had.
- *   kern.hakios.var_busy   the claim. A write to /dev/rufs_darwin is refused unless the writer
- *                           holds it, so two savers cannot interleave into one slot. It is held by
- *                           process number, and a claimant may take it from a process that is gone
- *                           (a saver killed in the middle leaves no lock behind for the rest of the
- *                           run). What the one that was killed half-wrote is not lost either: the
- *                           slot it was writing is not the one holding the newest good archive.
- */
-#define VAR_SAVE_NONE      0
-#define VAR_SAVE_IDLE      1
-#define VAR_SAVE_WANTED    2
-#define VAR_SAVE_DONE      3
-#define VAR_SAVE_MS        20000        /* at most this long on the way out (var_save_ms=N) */
-
-static volatile int ufs_var_save = VAR_SAVE_NONE;
-static int ufs_var_busy_pid;
 
 /* ufs_write=1 and the one partition it is for: everything else answers EROFS as it always did */
 static int ufs_data_part = -1;
@@ -238,71 +212,6 @@ SYSCTL_QUAD(_kern_hakios, OID_AUTO, ufs_write_errors, CTLFLAG_RD | CTLFLAG_LOCKE
     "writes the loader refused or did not finish");
 SYSCTL_QUAD(_kern_hakios, OID_AUTO, ufs_write_refused, CTLFLAG_RD | CTLFLAG_LOCKED, &ufs_write_refused,
     "writes refused here: not darwin, or not past what the build writes");
-
-/* The handshake: 1 to register as the saver, 3 to say the volume is in the flash. 2 is the kernel's. */
-static int
-ufs_sysctl_var_save(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
-{
-	int value = ufs_var_save, error;
-
-	error = sysctl_io_number(req, value, sizeof(value), &value, NULL);
-	if (error != 0 || req->newptr == 0) {
-		return error;
-	}
-	if (value == VAR_SAVE_IDLE && ufs_var_save != VAR_SAVE_WANTED) {
-		ufs_var_save = VAR_SAVE_IDLE;
-	} else if (value == VAR_SAVE_DONE && ufs_var_save == VAR_SAVE_WANTED) {
-		ufs_var_save = VAR_SAVE_DONE;
-	} else if (value == VAR_SAVE_NONE) {
-		ufs_var_save = VAR_SAVE_NONE;
-	} else {
-		return EINVAL;
-	}
-	return 0;
-}
-
-SYSCTL_PROC(_kern_hakios, OID_AUTO, var_save, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
-    ufs_sysctl_var_save, "I", "the data volume's saver: 1 registers, 2 is the kernel asking, 3 is done");
-
-/* The claim on the store: 1 takes it, 0 gives it back; reading says which process holds it. */
-static int
-ufs_sysctl_var_busy(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
-{
-	int value = ufs_var_busy_pid, error, me = proc_selfpid();
-
-	error = sysctl_io_number(req, value, sizeof(value), &value, NULL);
-	if (error != 0 || req->newptr == 0) {
-		return error;
-	}
-	lck_mtx_lock(&ufs_write_mtx);
-	if (value == 1) {
-		if (ufs_var_busy_pid != 0 && ufs_var_busy_pid != me) {
-			proc_t held = proc_find(ufs_var_busy_pid);
-
-			if (held != NULL) {
-				proc_rele(held);
-				lck_mtx_unlock(&ufs_write_mtx);
-				return EBUSY;
-			}
-			printf("var_store: the claim on the store was left by process %d, which is gone\n",
-			    ufs_var_busy_pid);
-		}
-		ufs_var_busy_pid = me;
-	} else if (value == 0) {
-		if (ufs_var_busy_pid == me || ufs_var_busy_pid == 0) {
-			ufs_var_busy_pid = 0;
-		} else {
-			error = EPERM;
-		}
-	} else {
-		error = EINVAL;
-	}
-	lck_mtx_unlock(&ufs_write_mtx);
-	return error;
-}
-
-SYSCTL_PROC(_kern_hakios, OID_AUTO, var_busy, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
-    ufs_sysctl_var_busy, "I", "the claim a writer of /dev/rufs_darwin must hold: 1 takes it, 0 gives it back");
 
 /* what was stored so far is stored, and seen by core 0, before what follows (the loader reads the page there) */
 static inline void
@@ -353,12 +262,33 @@ static int
 ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *dst, const uint8_t *src)
 {
 	uint64_t bytes = count * ufs_page->part[part].block_size, started, waited_ms = 0;
-	uint32_t seq = ++ufs_seq;
+	uint32_t seq;
 	int64_t status;
 
 	if (ufs_dead || ufs_closing) {
 		return EIO;
 	}
+	if (ufs_pending_seq != 0) {
+		ufs_barrier();
+		if (ufs_page->answer.answered == ufs_pending_seq) {
+			hakios_say("ufs: loader caught up on request %u: storage recovered\n", ufs_pending_seq);
+			ufs_pending_seq = 0;
+		} else {
+			uint64_t drain_ms = 0;
+
+			while (ufs_page->answer.answered != ufs_pending_seq) {
+				IOSleep(1);
+				if (++drain_ms > 2000) {
+					ufs_errors++;
+					return EIO;
+				}
+			}
+			hakios_say("ufs: loader caught up on request %u after %llu ms: storage recovered\n",
+			    ufs_pending_seq, drain_ms);
+			ufs_pending_seq = 0;
+		}
+	}
+	seq = ++ufs_seq;
 	if (op == BLOCK_OP_READ) {
 		if (part == ufs_last_part && lba == ufs_last_end) {
 			ufs_sequential++;
@@ -390,9 +320,15 @@ ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *d
 		}
 		IOSleep(1);
 		if (++waited_ms > UFS_TIMEOUT_MS) {
-			printf("ufs: no answer from the loader to request %u in %u s: the storage is off from now on\n",
-			    seq, UFS_TIMEOUT_MS / 1000);
-			ufs_dead = true;
+			ufs_barrier();
+			if (ufs_page->answer.answered == seq) {
+				break;
+			}
+			if (ufs_timeouts++ < 8) {
+				hakios_say("ufs: no answer from the loader to request %u in %u s (will retry when loader catches up)\n",
+				    seq, UFS_TIMEOUT_MS / 1000);
+			}
+			ufs_pending_seq = seq;
 			ufs_errors++;
 			return EIO;
 		}
@@ -406,12 +342,12 @@ ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *d
 	}
 	status = ufs_page->answer.status;
 	if (status != 0) {
-		printf("ufs: %s: blocks %llu..%llu: the loader's %s failed (status %llx)\n", ufs_page->part[part].name,
-		       lba, lba + (count ? count - 1 : 0),
-		       op == BLOCK_OP_WRITE   ? "write"
-		       : op == BLOCK_OP_FLUSH ? "flush"
-					      : "read",
-		       (uint64_t)status);
+		if (ufs_errors < 8) {
+			hakios_say("ufs: %s: blocks %llu..%llu: the loader's %s failed (status %llx)\n",
+			    ufs_page->part[part].name, lba, lba + (count ? count - 1 : 0),
+			    op == BLOCK_OP_WRITE ? "write" : op == BLOCK_OP_FLUSH ? "flush" : "read",
+			    (uint64_t)status);
+		}
 		ufs_errors++;
 		return EIO;
 	}
@@ -425,7 +361,8 @@ ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *d
 	started = mach_absolute_time();
 
 	FlushPoC_DcacheRegion((vm_offset_t)ufs_buffer, (size_t)bytes);
-	memcpy(dst, ufs_buffer, (size_t)bytes);
+	if (dst != NULL)
+		memcpy(dst, ufs_buffer, (size_t)bytes);
 	{
 		uint64_t ns;
 
@@ -492,17 +429,9 @@ static int
 ufs_read_mailbox(uint32_t part, uint64_t offset, uint8_t *dst, uint64_t len)
 {
 	uint64_t nbs = ufs_page->part[part].block_size, per = ufs_buffer_size / nbs;
-	static uint8_t *bounce;
 	int error = 0;
 
 	lck_mtx_lock(&ufs_lock);
-	if (bounce == NULL) {
-		bounce = kalloc_data(ufs_buffer_size, Z_WAITOK);
-		if (bounce == NULL) {
-			lck_mtx_unlock(&ufs_lock);
-			return ENOMEM;
-		}
-	}
 	if (ufshc_list_in()) {
 		if (ufs_mailbox_refused++ < 4) {
 			printf("ufs: %s: not asked of the loader while this kernel's own transfer list is in\n",
@@ -522,13 +451,21 @@ ufs_read_mailbox(uint32_t part, uint64_t offset, uint8_t *dst, uint64_t len)
 		if (take > len) {
 			take = len;
 		}
-		if (skip == 0 && take == count * nbs) {
-			error = ufs_request(BLOCK_OP_READ, part, first, count, dst, NULL);
-		} else {
-			error = ufs_request(BLOCK_OP_READ, part, first, count, bounce, NULL);
-			if (error == 0) {
-				memcpy(dst, bounce + skip, (size_t)take);
-			}
+		bool whole = skip == 0 && take == count * nbs;
+		unsigned retries = 0;
+		for (;;) {
+			error = ufs_request(BLOCK_OP_READ, part, first, count, whole ? dst : NULL, NULL);
+			if (error == 0 || ufs_pending_seq != 0 || ufs_closing || ufs_dead ||
+			    ufs_page->part[part].flags != BLOCK_PART_DSU || retries == 2)
+				break;
+			retries++;
+		}
+		if (error == 0 && !whole)
+			memcpy(dst, ufs_buffer + skip, (size_t)take);
+		if (error == 0 && retries != 0) {
+			static unsigned recovered;
+			if (recovered++ < 8)
+				hakios_say("ufs: dsu read recovered at block %llu after %u retries\n", first, retries);
 		}
 		offset += take;
 		dst += take;
@@ -601,8 +538,7 @@ ufs_read(uint32_t part, uint64_t offset, uint8_t *dst, uint64_t len)
  * the loader. This kernel's own driver never writes -- its whitelist of commands has no write in
  * it -- so for the length of a write its transfer list goes out and UEFI's driver, which the
  * loader calls, has the controller again; reads meanwhile go through the loader too (ufs_read),
- * which is slower and right. Nothing of Darwin waits on this but the writer itself: the data volume
- * is in memory (ramfs) and only its copy for the next boot is written here.
+ * which is slower and right.
  */
 static int
 ufs_write(uint32_t part, uint64_t offset, const uint8_t *src, uint64_t len)
@@ -736,9 +672,10 @@ static int ufs_data_flush(uint32_t part)
 		return EROFS;
 	lck_mtx_lock(&ufs_lock);
 	error = ufshc_list_in() ? EIO : ufs_request(BLOCK_OP_FLUSH, part, 0, 0, NULL, NULL);
-	if (error)
-		ufs_data_io_error = error;
-	error = ufs_data_io_error;
+	if (!error) {
+		error = ufs_data_io_error;
+		ufs_data_io_error = 0;
+	}
 	lck_mtx_unlock(&ufs_lock);
 	return error;
 }
@@ -912,11 +849,10 @@ ufs_psize(dev_t dev)
 }
 
 /*
- * A read of /dev/rufs_NAME: a bufferful at a time into memory of this kernel's and out to the
- * reader with uiomove. Not physio, which hands the driver the reader's own address to copy to --
- * and this kernel may not touch user memory itself (PAN): the copy has to go through uiomove.
- * Nothing of this driver is held while it does, for a fault in the reader's memory can come back
- * here as a read of the storage.
+ * A read of /dev/rufs_NAME: a bufferful at a time into kernel memory and out with uiomove. Not
+ * physio, which gives the driver the reader's address: this kernel may not touch user memory
+ * directly (PAN). Nothing of this driver is held during the copy, since a fault in the reader's
+ * memory can come back here as a storage read.
  */
 static int
 ufs_cread(dev_t dev, struct uio *uio, __unused int ioflag)
@@ -999,10 +935,6 @@ ufs_cwrite(dev_t dev, struct uio *uio, __unused int ioflag)
 	if (!ufs_ready || part >= ufs_parts || ufs_write_part < 0 || part != (uint32_t)ufs_write_part) {
 		return EROFS;
 	}
-	if (ufs_var_busy_pid != proc_selfpid()) {
-		ufs_write_refused++;
-		return EPERM;
-	}
 	nbs = ufs_page->part[part].block_size;
 	if (uio_offset(uio) < 0 || (uint64_t)uio_offset(uio) % nbs != 0 || (uint64_t)uio_resid(uio) % nbs != 0) {
 		return EINVAL;
@@ -1057,37 +989,6 @@ static const struct cdevsw ufs_cdevsw = {
 	.d_reserved_2 = eno_putc,
 	.d_type       = D_DISK,
 };
-
-/*
- * The orderly end of a run, from osfmk/arm64/loader_return.c, in the thread that is about to hand
- * control back: ask the saver for the data volume and wait for it, so that a run need not have
- * been told to save. Bounded, and only when a saver registered -- the loader goes on feeding the
- * watchdog for a minute past the run's own budget, and the host waits a hundred seconds past it,
- * so twenty seconds here is well inside both. Nothing else of the way out has happened yet: the
- * GPU, the DSPs and this kernel's transfer list are still as the run had them.
- */
-void
-hakios_var_save_on_return(void)
-{
-	uint32_t ms = VAR_SAVE_MS;
-	uint64_t waited = 0;
-
-	if (!ufs_ready || ufs_write_part < 0 || ufs_var_save != VAR_SAVE_IDLE) {
-		return;
-	}
-	PE_parse_boot_argn("var_save_ms", &ms, sizeof(ms));
-	printf("var_store: the run is ending: the data volume is asked for\n");
-	ufs_var_save = VAR_SAVE_WANTED;
-	while (ufs_var_save != VAR_SAVE_DONE && waited < ms) {
-		IOSleep(20);
-		waited += 20;
-	}
-	if (ufs_var_save == VAR_SAVE_DONE) {
-		printf("var_store: the saver has finished after %llu ms\n", waited);
-	} else {
-		printf("var_store: the saver did not answer in %u ms: the store keeps what it had\n", ms);
-	}
-}
 
 /* ---- the check: the partitions there are images of, hashed as the loader hashes them ---- */
 
@@ -1678,11 +1579,11 @@ hakios_ufs_init(void)
 		printf("ufs: the loader's page at %llx is not used: %s\n", pa, ufs_page_wrong());
 		return;
 	}
-	/* dsudata=1 exposes the validated userdata_gsi as block/raw devices; default off.
-	 * ufs_write=1 and the loader's validated DSU capability enable writes.
-	 * All I/O stays through the loader; native UFS cannot be enabled during this run. */
+	/* dsudata=1 exposes the validated userdata_gsi as block/raw devices; default off. */
+	uint32_t storage = ufs_page->version == BLOCK_VERSION_DATA ? ufs_page->storage_backend : 0;
+	bool physical = storage == BLOCK_STORAGE_HAKIOS || storage == BLOCK_STORAGE_STANDALONE;
 	check = 0;
-	ufs_data_mode = PE_parse_boot_argn("dsudata", &check, sizeof(check)) && check == 1;
+	ufs_data_mode = physical || (PE_parse_boot_argn("dsudata", &check, sizeof(check)) && check == 1);
 	if (ufs_data_mode && ufs_page->version == BLOCK_VERSION_DATA && ufs_page->data_part_plus_one &&
 	    ufs_page->data_part_plus_one <= ufs_page->parts) {
 		uint32_t i = ufs_page->data_part_plus_one - 1;
@@ -1693,8 +1594,10 @@ hakios_ufs_init(void)
 			check = 0;
 			ufs_data_writable = PE_parse_boot_argn("ufs_write", &check, sizeof(check)) && check == 1 &&
 					    ufs_page->data_writable == 1;
-			printf("ufs: dsudata: %llu bytes writable=%u; native UFS disabled\n", e->blocks * 4096,
-			       (unsigned)ufs_data_writable);
+			printf("ufs: %s: %llu bytes writable=%u; native UFS disabled\n",
+			    storage == BLOCK_STORAGE_HAKIOS ? "hakios_data" :
+			    storage == BLOCK_STORAGE_STANDALONE ? "standalone userdata" : "dsudata",
+			    e->blocks * 4096, (unsigned)ufs_data_writable);
 		}
 	}
 	ufs_parts = ufs_page->parts;
@@ -1738,7 +1641,7 @@ hakios_ufs_init(void)
 	 * it; the loader looks at its GUIDs besides, and refuses the same bounds of its own accord.
 	 */
 	check = 0;
-	if (PE_parse_boot_argn("ufs_write", &check, sizeof(check)) && check == 1) {
+	if (!physical && PE_parse_boot_argn("ufs_write", &check, sizeof(check)) && check == 1) {
 		uint32_t offered = ufs_page->write_part_plus_one;
 
 		if (!UFS_OWN) {
@@ -1859,10 +1762,10 @@ hakios_ufs_init(void)
 }
 
 /*
- * The run is ending (loader_return, before the other processors are stopped): nothing more is asked
- * of the loader, and a request it has not answered yet is waited for (2 s at most), so that the loader
- * is never in the middle of a read of the storage while this kernel takes the processors and the
- * interrupt controller away -- which, with the system volume read from the storage (DSU=2), it was.
+ * The run is ending (loader_return, before the other CPUs stop): ask the loader for nothing more
+ * and wait (2 s at most) for an unanswered request, so the loader is never mid-read when this
+ * kernel takes away the CPUs and the interrupt controller (which happened with the system volume on
+ * storage, DSU=2).
  */
 void
 hakios_ufs_close(void)

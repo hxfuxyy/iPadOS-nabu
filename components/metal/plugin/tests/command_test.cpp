@@ -1,7 +1,10 @@
 #include <atomic>
 #include <cerrno>
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
 #include <random>
+#include <thread>
 
 #include "hakios-metal/command.hpp"
 #include "hakios-metal/fake_gpu.hpp"
@@ -348,4 +351,98 @@ TEST(a_submission_names_each_buffer_once_with_every_use_it_had) {
     CHECK_EQ(rec->bos[2].flags, uint32_t(kSubmitBoRead | kSubmitBoWrite));
     CHECK_EQ(rec->bos[3].handle, c->handle());
     CHECK_EQ(rec->bos[3].flags, uint32_t(kSubmitBoWrite));
+}
+
+TEST(recent_surface_buffers_stay_cached_across_eight_surfaces) {
+    struct Counting : Transport {
+        explicit Counting(std::unique_ptr<FakeGpu> f) : fake(std::move(f)) {}
+        int call(uint32_t request, void* data, size_t size) override {
+            if (request == kHakiosSurface) surfaceCalls++;
+            return fake->call(request, data, size);
+        }
+        void* map(uint32_t handle, uint64_t size) override { return fake->map(handle, size); }
+        void unmap(uint32_t handle, void* address) override { fake->unmap(handle, address); }
+        int64_t nowNs() override { return fake->nowNs(); }
+        std::unique_ptr<FakeGpu> fake;
+        uint32_t surfaceCalls = 0;
+    };
+    auto fake = std::make_unique<FakeGpu>();
+    for (uint32_t i = 0; i < 8; i++) {
+        fake->addSurface(100 + i, 64, 16, 256, 0x42475241u);
+    }
+    auto t = std::make_unique<Counting>(std::move(fake));
+    Counting* counting = t.get();
+    Gpu gpu(std::move(t));
+    SurfaceInfo info{};
+    std::string why;
+    for (uint32_t pass = 0; pass < 2; pass++) {
+        for (uint32_t i = 0; i < 8; i++) {
+            auto buf = surfaceBuffer(gpu, 100 + i, &info, &why);
+            CHECK(buf != nullptr);
+        }
+    }
+    CHECK_EQ(counting->surfaceCalls, 8u);
+}
+
+TEST(submit_blocking_in_kernel_does_not_block_waiter_completion) {
+    struct BlockingSubmit : Transport {
+        explicit BlockingSubmit(std::unique_ptr<FakeGpu> f) : fake(std::move(f)) {}
+        int call(uint32_t request, void* data, size_t size) override {
+            if (request == kGemSubmit) {
+                int n = submitCount.fetch_add(1) + 1;
+                if (n == 2) {
+                    std::unique_lock<std::mutex> g(m);
+                    inSecondSubmit = true;
+                    cv.notify_all();
+                    cv.wait(g, [this] { return allowSecondSubmit; });
+                }
+            }
+            return fake->call(request, data, size);
+        }
+        void* map(uint32_t handle, uint64_t size) override { return fake->map(handle, size); }
+        void unmap(uint32_t handle, void* address) override { fake->unmap(handle, address); }
+        int64_t nowNs() override { return fake->nowNs(); }
+        std::unique_ptr<FakeGpu> fake;
+        std::atomic<int> submitCount{0};
+        std::mutex m;
+        std::condition_variable cv;
+        bool inSecondSubmit = false;
+        bool allowSecondSubmit = false;
+    };
+    auto fake = std::make_unique<FakeGpu>(true);
+    FakeGpu* fakePtr = fake.get();
+    auto transport = std::make_unique<BlockingSubmit>(std::move(fake));
+    BlockingSubmit* blocking = transport.get();
+    Gpu gpu(std::move(transport));
+    std::string why;
+    auto queue = CommandQueue::make(gpu, &why);
+    CHECK(queue != nullptr);
+    auto buf = newBuffer(gpu, 4096, &why);
+    CHECK(buf != nullptr);
+
+    fakePtr->pause();
+    auto cb1 = queue->commandBuffer();
+    CHECK(cb1->fill(*buf, 0, 4096, 0x11));
+    cb1->commit();
+
+    auto cb2 = queue->commandBuffer();
+    CHECK(cb2->fill(*buf, 0, 4096, 0x22));
+    std::thread submitter([&] { cb2->commit(); });
+    {
+        std::unique_lock<std::mutex> g(blocking->m);
+        blocking->cv.wait(g, [&] { return blocking->inSecondSubmit; });
+    }
+    fakePtr->resume();
+    cb1->waitUntilCompleted();
+    CHECK(cb1->status() == CommandBuffer::kCompleted);
+    CHECK(queue->idleCommandBuffers() >= 1);
+    {
+        std::lock_guard<std::mutex> g(blocking->m);
+        blocking->allowSecondSubmit = true;
+    }
+    blocking->cv.notify_all();
+    submitter.join();
+    cb2->waitUntilCompleted();
+    CHECK(cb2->status() == CommandBuffer::kCompleted);
+    CHECK_EQ(static_cast<uint8_t*>(buf->contents())[0], 0x22);
 }

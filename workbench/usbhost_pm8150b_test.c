@@ -7,6 +7,9 @@
 #include "../drivers/board/pd_pm8150b.h"
 #include "../drivers/board/usb_msc.h"
 #include "../drivers/board/usbhost_pm8150b.h"
+#include "../drivers/board/xhci_usb.h"
+#include "../include/board/input.h"
+#include "../include/board/usbhost_handoff.h"
 
 struct pd_model {
 	uint8_t reg[256];
@@ -63,19 +66,53 @@ test_typec(void)
 	uint8_t connected = TYPEC_ATTACHED | TYPEC_DEBOUNCED;
 	uint8_t source = connected | TYPEC_LOCAL_SOURCE;
 	assert(typec_attachment(0, TYPEC_SRC_RD_OPEN) == TYPEC_DETACHED);
+	unsigned ready_polls = 0;
+	assert(!usbhost_return_to_loader(TYPEC_DETACHED, true, &ready_polls));
+	assert(!usbhost_return_to_loader(TYPEC_UNSTABLE, true, &ready_polls));
+	assert(!usbhost_return_to_loader(TYPEC_PARTNER_SINK, true, &ready_polls));
+	assert(!usbhost_return_to_loader(TYPEC_PARTNER_SOURCE, true, &ready_polls));
+	assert(!usbhost_return_to_loader(TYPEC_PARTNER_SOURCE, true, &ready_polls));
+	assert(!usbhost_return_to_loader(TYPEC_FAULT, true, &ready_polls));
+	assert(ready_polls == 0);
+	assert(!usbhost_return_to_loader(TYPEC_PARTNER_SOURCE, false, &ready_polls));
+	assert(!usbhost_return_to_loader(TYPEC_PARTNER_SOURCE, true, &ready_polls));
+	assert(!usbhost_return_to_loader(TYPEC_PARTNER_SOURCE, true, &ready_polls));
+	assert(usbhost_return_to_loader(TYPEC_PARTNER_SOURCE, true, &ready_polls));
+	assert(usbhost_return_to_loader(TYPEC_PARTNER_SOURCE, true, &ready_polls));
+	assert(!usbhost_return_to_loader(TYPEC_PARTNER_SOURCE, false, &ready_polls));
+	assert(ready_polls == 0);
+	bool data_sent = false;
+	assert(!usbhost_data_attach_ready(&data_sent, 0, SMB5_APSD_SDP));
+	assert(!usbhost_data_attach_ready(&data_sent, SMB5_APSD_DONE, SMB5_APSD_DCP));
+	assert(usbhost_data_attach_ready(&data_sent, SMB5_APSD_DONE, SMB5_APSD_SDP));
+	assert(!usbhost_data_attach_ready(&data_sent, SMB5_APSD_DONE, SMB5_APSD_SDP));
+	data_sent = false;
+	assert(usbhost_data_attach_ready(&data_sent, SMB5_APSD_DONE, SMB5_APSD_CDP));
 	assert(typec_attachment(TYPEC_ATTACHED | TYPEC_LOCAL_SOURCE, TYPEC_SRC_RD_OPEN) == TYPEC_UNSTABLE);
 	assert(typec_attachment(connected | TYPEC_VBUS_PRESENT, 0) == TYPEC_PARTNER_SOURCE);
 	assert(typec_attachment(source, TYPEC_SRC_RD_OPEN) == TYPEC_PARTNER_SINK);
 	assert(typec_attachment(source | TYPEC_CC2, TYPEC_SRC_RD_RA | (1u << 5)) == TYPEC_PARTNER_SINK);
+	assert(typec_attachment(source | TYPEC_CC2 | TYPEC_WATER, TYPEC_SRC_RD_OPEN) == TYPEC_PARTNER_SINK);
+	assert(typec_attachment(source | TYPEC_CC2 | TYPEC_VBUS_ERROR, TYPEC_SRC_RD_RA) == TYPEC_PARTNER_SINK);
+	assert(typec_attachment(connected | TYPEC_CC2 | TYPEC_VBUS_PRESENT | TYPEC_WATER, 0) == TYPEC_PARTNER_SOURCE);
+	assert(typec_attachment(connected | TYPEC_VBUS_PRESENT | TYPEC_VBUS_ERROR, 0) == TYPEC_PARTNER_SOURCE);
+	assert(typec_attachment(connected | TYPEC_VBUS_ERROR, 0) == TYPEC_FAULT);
 	assert(typec_attachment(source, 1) == TYPEC_ACCESSORY);
 	assert(typec_attachment(source, 0x10) == TYPEC_ACCESSORY);
-	assert(typec_attachment(source | TYPEC_VBUS_ERROR, TYPEC_SRC_RD_OPEN) == TYPEC_FAULT);
 	assert(typec_attachment(TYPEC_WATER, 0) == TYPEC_FAULT);
+	assert(typec_sink_vbus(typec_attachment(connected | TYPEC_VBUS_PRESENT | TYPEC_WATER, 0),
+	    connected | TYPEC_VBUS_PRESENT | TYPEC_WATER, TYPEC_SNK_RP_STD));
 	assert(typec_sink_rp_ma(TYPEC_SNK_RP_STD) == 500u);
 	assert(typec_sink_rp_ma(TYPEC_SNK_RP_1P5) == 1500u);
 	assert(typec_sink_rp_ma(TYPEC_SNK_RP_3P0) == 3000u);
 	assert(typec_sink_rp_ma(TYPEC_SNK_RP_SHORT) == 0u);
 	assert(typec_sink_rp_ma(0) == 0u);
+	assert(typec_sink_rp_ma(TYPEC_SNK_DAM_500) == 500u);
+	assert(typec_sink_rp_ma(TYPEC_SNK_DAM_1500) == 1500u);
+	assert(typec_sink_vbus(typec_attachment(0x28, 0), 0x28, TYPEC_SNK_DAM_500));
+	assert(!typec_sink_vbus(typec_attachment(0x08, 0), 0x08, TYPEC_SNK_DAM_500));
+	assert(!typec_sink_vbus(typec_attachment(0x28, 0), 0x28, 0));
+	assert(typec_sink_vbus(typec_attachment(connected | TYPEC_VBUS_PRESENT, 0), connected | TYPEC_VBUS_PRESENT, TYPEC_SNK_RP_STD));
 }
 
 static void
@@ -131,7 +168,20 @@ test_source_vbus(void)
 	ctx.typec_misc = misc;
 	ctx.typec_sm = TYPEC_VSAFE5V;
 	assert(!usbhost_otg_desired(&ctx));
+	ctx.boost_active = true;
+	assert(!usbhost_otg_desired(&ctx));
+	ctx.boost_active = false;
+	ctx.typec_sm = 0;
+	assert(!usbhost_otg_desired(&ctx));
 	ctx.typec_sm = TYPEC_VSAFE0V;
+	ctx.dcdc_rt_sts = DCDC_OTG_OC;
+	assert(usbhost_otg_fault(ctx.dcdc_rt_sts));
+	assert(!usbhost_otg_desired(&ctx));
+	ctx.dcdc_rt_sts = DCDC_OTG_FAIL;
+	assert(!usbhost_otg_desired(&ctx));
+	ctx.dcdc_rt_sts = DCDC_OTG_OC_DIS_SW;
+	assert(!usbhost_otg_desired(&ctx));
+	ctx.dcdc_rt_sts = 0;
 	ctx.attachment = TYPEC_PARTNER_SOURCE;
 	assert(!usbhost_otg_desired(&ctx));
 	ctx.attachment = TYPEC_DETACHED;
@@ -199,6 +249,128 @@ test_capture(void)
 }
 
 static void
+test_typec_link_debounce(void)
+{
+	struct typec_sample host = { .source = 0x28, .fsm = 0x20, .sm = 0xb9, .misc = 0xcb };
+	struct typec_sample dip = host;
+	dip.sm = 0x99;
+	dip.misc &= (uint8_t)~TYPEC_DEBOUNCED;
+	struct typec_sample lost = { .sm = 0xd9, .misc = 0xc2 };
+	struct typec_sample sink = { .sink = 0x08, .fsm = 0x20, .sm = 0x19, .misc = 0x2b };
+	struct typec_sample cc_wait = sink;
+	cc_wait.misc &= (uint8_t)~TYPEC_DEBOUNCED;
+	struct typec_link link = {0};
+
+	assert(typec_port_attachment(host) == TYPEC_PARTNER_SINK);
+	assert(typec_port_attachment(lost) == TYPEC_FAULT);
+	assert(typec_source_hold_safe(dip));
+	assert(!typec_source_hold_safe(lost));
+	assert(typec_update_link(&link, host, TYPEC_PARTNER_SINK, false, 0) == TYPEC_LINK_STABLE);
+	assert(typec_update_link(&link, dip, TYPEC_DETACHED, true, 1000) == TYPEC_LINK_HOLD);
+	assert(typec_update_link(&link, host, TYPEC_PARTNER_SINK, false, 11000) == TYPEC_LINK_RECOVERED);
+	assert(typec_update_link(&link, dip, TYPEC_DETACHED, true, 12000) == TYPEC_LINK_HOLD);
+	assert(typec_update_link(&link, dip, TYPEC_DETACHED, true, 22000) == TYPEC_LINK_HOLD);
+	assert(typec_update_link(&link, dip, TYPEC_DETACHED, true, 32000) == TYPEC_LINK_LOST);
+
+	assert(typec_update_link(&link, host, TYPEC_PARTNER_SINK, false, 40000) == TYPEC_LINK_STABLE);
+	assert(typec_update_link(&link, lost, TYPEC_DETACHED, false, 41000) == TYPEC_LINK_LOST);
+	host.fsm = 0;
+	assert(typec_port_attachment(host) == TYPEC_UNSTABLE);
+	host.misc |= TYPEC_VBUS_ERROR;
+	assert(typec_port_attachment(host) == TYPEC_FAULT);
+	assert(!typec_source_hold_safe(host));
+	host.misc = 0x42;
+	assert(typec_source_hold_safe(host));
+	host.misc |= TYPEC_WATER;
+	assert(!typec_source_hold_safe(host));
+	host.misc = 0x42 | TYPEC_VBUS_PRESENT;
+	assert(!typec_source_hold_safe(host));
+
+	assert(typec_port_attachment(sink) == TYPEC_PARTNER_SOURCE);
+	assert(typec_port_attachment(cc_wait) == TYPEC_UNSTABLE);
+	assert(typec_update_link(&link, sink, TYPEC_PARTNER_SOURCE, false, 50000) == TYPEC_LINK_STABLE);
+	assert(typec_update_link(&link, cc_wait, TYPEC_DETACHED, true, 51000) == TYPEC_LINK_HOLD);
+	assert(typec_update_link(&link, sink, TYPEC_PARTNER_SOURCE, false, 71000) == TYPEC_LINK_RECOVERED);
+	sink.sink = 0x02;
+	assert(typec_update_link(&link, sink, TYPEC_PARTNER_SOURCE, false, 72000) == TYPEC_LINK_STABLE);
+	sink.misc &= (uint8_t)~TYPEC_CC2;
+	assert(typec_update_link(&link, sink, TYPEC_PARTNER_SOURCE, true, 73000) == TYPEC_LINK_LOST);
+
+	assert(typec_update_link(&link, sink, TYPEC_PARTNER_SOURCE, false, 80000) == TYPEC_LINK_STABLE);
+	cc_wait.misc &= (uint8_t)~TYPEC_CC2;
+	assert(typec_update_link(&link, cc_wait, TYPEC_DETACHED, true, 81000) == TYPEC_LINK_HOLD);
+	assert(typec_update_link(&link, sink, TYPEC_PARTNER_SOURCE, false, 101001) == TYPEC_LINK_LOST);
+	assert(typec_update_link(&link, sink, TYPEC_PARTNER_SOURCE, false, 110000) == TYPEC_LINK_STABLE);
+	assert(typec_update_link(&link, cc_wait, TYPEC_DETACHED, true, 111000) == TYPEC_LINK_HOLD);
+	assert(typec_update_link(&link, cc_wait, TYPEC_DETACHED, false, 112000) == TYPEC_LINK_LOST);
+
+	sink.misc = 0x39;
+	assert(typec_sink_rp_ma(sink.sink) == 3000u);
+	assert(typec_sink_fault(sink.misc, sink.sink));
+}
+
+static void
+test_typec_software_cc_debounce(void)
+{
+	struct typec_link candidate = {0};
+	const uint8_t cc1 = TYPEC_DEBOUNCED | TYPEC_ATTACHED;
+	const uint8_t cc2 = cc1 | TYPEC_CC2;
+
+	assert(!typec_cc_debounced(&candidate, TYPEC_PARTNER_SOURCE, cc1, 1000));
+	assert(!typec_cc_debounced(&candidate, TYPEC_PARTNER_SOURCE, cc1, 100999));
+	assert(typec_cc_debounced(&candidate, TYPEC_PARTNER_SOURCE, cc1, 101000));
+	assert(!typec_cc_debounced(&candidate, TYPEC_PARTNER_SOURCE, cc2, 101001));
+	assert(!typec_cc_debounced(&candidate, TYPEC_PARTNER_SINK, cc2, 201001));
+	assert(!typec_cc_debounced(&candidate, TYPEC_UNSTABLE, cc2, 301001));
+	assert(!typec_cc_debounced(&candidate, TYPEC_PARTNER_SINK, cc2, 301002));
+	assert(typec_cc_debounced(&candidate, TYPEC_PARTNER_SINK, cc2, 401002));
+}
+
+static void
+test_sink_ready(void)
+{
+	const uint8_t sink = 0x02;
+
+	assert(smb5_sink_ready(0x29, sink, 0, 0));
+	assert(smb5_sink_ready(0x29, TYPEC_SNK_RP_STD, 0, 0));
+	assert(smb5_sink_ready(0x29, TYPEC_SNK_RP_3P0, 0, 0));
+	struct typec_sample sample = { .sink = TYPEC_SNK_RP_STD, .fsm = TYPEC_FSM_ATTACHED,
+	    .misc = 0x29, .sm = 0x19 };
+	assert(typec_sink_sample_ready(sample));
+	sample.fsm = 0;
+	assert(!typec_sink_sample_ready(sample));
+	sample.fsm = TYPEC_FSM_ATTACHED;
+	sample.sm |= TYPEC_VSAFE0V;
+	assert(!typec_sink_sample_ready(sample));
+	assert(smb5_sink_ready(0x2b, sink, 0, 0));
+	assert(smb5_sink_ready(0xa9, sink, 0, 0));
+	assert(smb5_sink_ready(0xab, sink, 0, 0));
+	assert(!typec_sink_fault(0xa9, sink));
+	assert(!typec_sink_fault(0xab, sink));
+	assert(typec_sink_fault(0x39, sink));
+	assert(!smb5_sink_ready(0x39, sink, 0, 0));
+	assert(typec_sink_fault(0x3b, sink));
+	assert(typec_sink_fault(0xbb, sink));
+	assert(!smb5_sink_ready(0x3b, sink, 0, 0));
+	assert(!smb5_sink_ready(0xbb, sink, 0, 0));
+	assert(!smb5_sink_ready(0xa9, sink, 0, DCDC_OTG_ENABLE));
+	assert(!smb5_sink_ready(0x6b, sink, TYPEC_SRC_RD_OPEN, 0));
+	assert(!smb5_sink_ready(0xeb, sink, TYPEC_SRC_RD_OPEN, 0));
+	assert(!smb5_sink_ready(0x23, sink, 0, 0));
+	assert(typec_sink_fault(0xa1, sink));
+	assert(typec_sink_fault(0xa8, sink));
+	assert(typec_sink_fault(0x89, sink));
+	assert(typec_sink_fault(0x80, 0));
+	assert(!smb5_sink_ready(0xa1, sink, 0, 0));
+	assert(!smb5_sink_ready(0xa8, sink, 0, 0));
+	assert(!smb5_sink_ready(0x89, sink, 0, 0));
+	assert(!smb5_sink_ready(0xa9, 0, 0, 0));
+	assert(!smb5_sink_ready(0xa9, TYPEC_SNK_RP_SHORT, 0, 0));
+	assert(!smb5_sink_ready(0xa9, TYPEC_SNK_DAM_3000, 0, 0));
+	assert(!smb5_sink_ready(0xa9, TYPEC_SNK_DAM_3000 | sink, 0, 0));
+}
+
+static void
 test_fastcharge_plan(void)
 {
 	const uint8_t jeita_on = 0x1bu;
@@ -216,17 +388,20 @@ test_fastcharge_plan(void)
 	assert(p.permit_write && !p.hvdcp_enable && p.adapter_allow == SMB5_ADAPTER_ALLOW_5V &&
 	    p.voltage_mv == 5000u && p.icl_ma == 1500u && p.fcc_ma == 1500u);
 
+	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_CDP, TYPEC_SNK_RP_3P0, 0, jeita_on, 25);
+	assert(p.permit_write && p.icl_ma == 1500u && p.fcc_ma == 1500u);
+
 	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_DCP, TYPEC_SNK_RP_STD, 0, jeita_on, 25);
-	assert(p.permit_write && p.hvdcp_enable && p.adapter_allow == SMB5_ADAPTER_ALLOW_5V_9V &&
-	    p.voltage_mv == 9000u && p.icl_ma == 2000u && p.fcc_ma == 3000u);
+	assert(p.permit_write && !p.hvdcp_enable && p.adapter_allow == SMB5_ADAPTER_ALLOW_5V &&
+	    p.voltage_mv == 5000u && p.icl_ma == 2000u && p.fcc_ma == 2000u);
 
 	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_QC2, TYPEC_SNK_RP_STD, 0, jeita_on, 10);
-	assert(p.permit_write && p.hvdcp_enable && p.voltage_mv == 9000u &&
-	    p.icl_ma == 2000u && p.fcc_ma == 3000u);
+	assert(p.permit_write && !p.hvdcp_enable && p.voltage_mv == 5000u &&
+	    p.icl_ma == 2000u && p.fcc_ma == 2000u);
 
 	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_QC3, TYPEC_SNK_RP_STD, 0, jeita_on, 40);
-	assert(p.permit_write && p.hvdcp_enable && p.voltage_mv == 9000u &&
-	    p.icl_ma == 2000u && p.fcc_ma == 3000u);
+	assert(p.permit_write && !p.hvdcp_enable && p.voltage_mv == 5000u &&
+	    p.icl_ma == 2000u && p.fcc_ma == 2000u);
 
 	p = usbhost_fastcharge_plan(0, SMB5_APSD_DCP, TYPEC_SNK_RP_STD, 0, jeita_on, 25);
 	assert(!p.permit_write && !p.hvdcp_enable && p.voltage_mv == 5000u);
@@ -237,7 +412,21 @@ test_fastcharge_plan(void)
 
 	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_FLOAT, TYPEC_SNK_RP_3P0, 0, jeita_on, 25);
 	assert(p.permit_write && !p.hvdcp_enable && p.adapter_allow == SMB5_ADAPTER_ALLOW_5V &&
-	    p.voltage_mv == 5000u && p.icl_ma == 2000u && p.fcc_ma == 3000u);
+	    p.voltage_mv == 5000u && p.icl_ma == 3000u && p.fcc_ma == 3000u);
+
+	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_FLOAT, TYPEC_SNK_RP_3P0, 0, jeita_on, 42);
+	assert(p.permit_write && p.icl_ma == 2000u && p.fcc_ma == 2000u);
+
+	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_OCP, TYPEC_SNK_RP_STD, 0, jeita_on, 25);
+	assert(p.permit_write && !p.hvdcp_enable && p.adapter_allow == SMB5_ADAPTER_ALLOW_5V &&
+	    p.voltage_mv == 5000u && p.icl_ma == 1500u && p.fcc_ma == 1500u);
+
+	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_FLOAT, TYPEC_SNK_RP_STD, 0, jeita_on, 25);
+	assert(p.permit_write && !p.hvdcp_enable && p.adapter_allow == SMB5_ADAPTER_ALLOW_5V &&
+	    p.voltage_mv == 5000u && p.icl_ma == 1000u && p.fcc_ma == 1000u);
+
+	p = usbhost_fastcharge_plan(0, SMB5_APSD_OCP, TYPEC_SNK_RP_STD, 0, jeita_on, 25);
+	assert(!p.permit_write && p.icl_ma == 500u);
 
 	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_DCP, TYPEC_SNK_RP_STD, 0, 0, 25);
 	assert(!p.permit_write && !p.hvdcp_enable && p.voltage_mv == 5000u &&
@@ -252,7 +441,7 @@ test_fastcharge_plan(void)
 	assert(!p.permit_write && p.voltage_mv == 5000u && p.icl_ma == 500u && p.fcc_ma == 500u);
 
 	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_DCP, TYPEC_SNK_RP_STD, 0, jeita_on, 41);
-	assert(p.permit_write && p.hvdcp_enable && p.voltage_mv == 9000u &&
+	assert(p.permit_write && !p.hvdcp_enable && p.voltage_mv == 5000u &&
 	    p.icl_ma == 2000u && p.fcc_ma == 2000u);
 
 	p = usbhost_fastcharge_plan(SMB5_APSD_DONE, SMB5_APSD_DCP, TYPEC_SNK_RP_STD, 0, jeita_on, 44);
@@ -305,6 +494,8 @@ struct smb5_write_log {
 struct smb5_mock {
 	struct smb5_regs regs;
 	uint8_t otg_cmd;
+	uint8_t typec_mode;
+	uint8_t fail_reg;
 	struct smb5_write_log log[16];
 	unsigned count;
 };
@@ -315,6 +506,9 @@ mock_smb5_write(void *context, enum smb5_reg_target target, uint8_t reg, uint8_t
 	struct smb5_mock *m = context;
 	assert(m->count < sizeof(m->log) / sizeof(m->log[0]));
 	m->log[m->count++] = (struct smb5_write_log){ .target = target, .reg = reg, .value = value };
+	if (m->fail_reg && reg == m->fail_reg) {
+		return false;
+	}
 	if (target == SMB5_TARGET_USBIN) {
 		if (reg == SMB5_REG_USBIN_ADAPTER_ALLOW) m->regs.allow = value;
 		else if (reg == SMB5_REG_USBIN_OPTIONS_1) m->regs.options = value;
@@ -326,6 +520,9 @@ mock_smb5_write(void *context, enum smb5_reg_target target, uint8_t reg, uint8_t
 	} else if (target == SMB5_TARGET_DCDC) {
 		assert(reg == DCDC_OTG_COMMAND);
 		m->otg_cmd = value;
+	} else if (target == SMB5_TARGET_TYPEC) {
+		assert(reg == TYPEC_MODE_CFG);
+		m->typec_mode = value;
 	} else {
 		assert(0);
 	}
@@ -388,15 +585,14 @@ test_fastcharge_apply(void)
 	assert(m.count == 0);
 
 	r = smb5_apply_fastcharge(&ee0, &m.regs, 25, mock_smb5_write, &m);
-	assert(r.writable && r.plan.permit_write && r.changed && r.ok && r.writes == 4 && m.count == 4);
+	assert(r.writable && r.plan.permit_write && r.changed && r.ok && r.writes == 3 && m.count == 3);
+	assert(m.regs.allow == SMB5_ADAPTER_ALLOW_5V && (m.regs.options & SMB5_USBIN_HVDCP_ENABLE) == 0);
 	assert(m.log[0].target == SMB5_TARGET_USBIN && m.log[0].reg == SMB5_REG_USBIN_ADAPTER_ALLOW &&
-	    m.log[0].value == SMB5_ADAPTER_ALLOW_5V_9V);
-	assert(m.log[1].target == SMB5_TARGET_USBIN && m.log[1].reg == SMB5_REG_USBIN_OPTIONS_1 &&
-	    m.log[1].value == (0x18u | SMB5_USBIN_HVDCP_ENABLE));
-	assert(m.log[2].target == SMB5_TARGET_USBIN && m.log[2].reg == SMB5_REG_USBIN_ICL_CFG &&
+	    m.log[0].value == SMB5_ADAPTER_ALLOW_5V);
+	assert(m.log[1].target == SMB5_TARGET_USBIN && m.log[1].reg == SMB5_REG_USBIN_ICL_CFG &&
+	    m.log[1].value == 40u);
+	assert(m.log[2].target == SMB5_TARGET_CHGR && m.log[2].reg == SMB5_REG_CHGR_FCC_CFG &&
 	    m.log[2].value == 40u);
-	assert(m.log[3].target == SMB5_TARGET_CHGR && m.log[3].reg == SMB5_REG_CHGR_FCC_CFG &&
-	    m.log[3].value == 60u);
 
 	m.count = 0;
 	r = smb5_apply_fastcharge(&ee0, &m.regs, 25, mock_smb5_write, &m);
@@ -404,11 +600,9 @@ test_fastcharge_apply(void)
 
 	m.regs.temp_status = SMB5_TEMP_SOFT_HOT;
 	r = smb5_apply_fastcharge(&ee0, &m.regs, 35, mock_smb5_write, &m);
-	assert(r.changed && r.ok && r.writes == 4 && m.count == 4);
-	assert(m.log[0].reg == SMB5_REG_USBIN_OPTIONS_1 && m.log[0].value == 0x18u);
-	assert(m.log[1].reg == SMB5_REG_USBIN_ADAPTER_ALLOW && m.log[1].value == SMB5_ADAPTER_ALLOW_5V);
-	assert(m.log[2].reg == SMB5_REG_USBIN_ICL_CFG && m.log[2].value == 20u);
-	assert(m.log[3].reg == SMB5_REG_CHGR_FCC_CFG && m.log[3].value == 20u);
+	assert(r.changed && r.ok && r.writes == 2 && m.count == 2);
+	assert(m.log[0].reg == SMB5_REG_USBIN_ICL_CFG && m.log[0].value == 20u);
+	assert(m.log[1].reg == SMB5_REG_CHGR_FCC_CFG && m.log[1].value == 20u);
 
 	m.count = 0;
 	m.regs.temp_status = SMB5_TEMP_HARD_HOT;
@@ -428,14 +622,49 @@ test_fastcharge_apply(void)
 	m.count = 0;
 	m.regs.apsd_result = SMB5_APSD_QC2;
 	r = smb5_apply_fastcharge(&ee0, &m.regs, 25, mock_smb5_write, &m);
-	assert(r.changed && r.ok && r.writes == 4 && m.count == 4);
-	assert(m.regs.allow == SMB5_ADAPTER_ALLOW_5V_9V && (m.regs.options & SMB5_USBIN_HVDCP_ENABLE) != 0);
-	assert(m.regs.icl == 40u && m.regs.fcc == 60u);
+	assert(r.changed && r.ok && r.writes == 2 && m.count == 2);
+	assert(m.regs.allow == SMB5_ADAPTER_ALLOW_5V && (m.regs.options & SMB5_USBIN_HVDCP_ENABLE) == 0);
+	assert(m.regs.icl == 40u && m.regs.fcc == 40u);
 
 	m.count = 0;
 	assert(smb5_reset_fastcharge(&ee0, m.regs.options, mock_smb5_write, &m));
 	assert(m.count == 3);
 	assert(m.regs.options == 0x18u && m.regs.allow == SMB5_ADAPTER_ALLOW_5V && m.regs.icl == 10u);
+}
+
+static void
+test_qc_fixed_plan(void)
+{
+	struct smb5_regs regs = {
+		.apsd_status = SMB5_APSD_DONE | SMB5_APSD_QC_AUTH_DONE,
+		.apsd_result = SMB5_APSD_DCP | SMB5_APSD_QC3,
+		.jeita_cfg = SMB5_JEITA_REQUIRED,
+	};
+	assert(smb5_qc_eligible(regs.apsd_status, regs.apsd_result));
+	assert(smb5_qc_ready(0x10, 0x08, 1, 0, 0, SMB5_JEITA_REQUIRED));
+	assert(smb5_qc_ready(0x11, 0x08, 1, 0, 0, SMB5_JEITA_REQUIRED));
+	assert(!smb5_qc_ready(0x15, 0x08, 1, 0, 0, SMB5_JEITA_REQUIRED));
+	assert(!smb5_qc_ready(0x11, 0x0a, 1, 0, 0, SMB5_JEITA_REQUIRED));
+	assert(!smb5_qc_eligible(regs.apsd_status, SMB5_APSD_SDP | SMB5_APSD_QC3));
+	assert(!smb5_qc_voltage_confirmed(SMB5_QC_STATUS_5V, 0));
+	assert(!smb5_qc_voltage_confirmed(SMB5_QC_STATUS_9V, 0));
+	assert(!smb5_qc_voltage_confirmed(SMB5_QC_STATUS_9V, 5000));
+	assert(smb5_qc_voltage_confirmed(SMB5_QC_STATUS_9V, 9000));
+	assert(!smb5_qc_voltage_confirmed(SMB5_QC_STATUS_12V, 9000));
+	assert(!smb5_qc_voltage_confirmed(SMB5_QC_STATUS_CONT, 5000));
+	assert(smb5_qc_voltage_confirmed(SMB5_QC_STATUS_CONT, 9000));
+
+	struct usbhost_fastcharge_plan plan = smb5_qc_fixed_plan(&regs, 25, true);
+	assert(plan.permit_write && plan.hvdcp_enable && plan.voltage_mv == 9000u &&
+	    plan.icl_ma == 2000u && plan.fcc_ma == 3000u);
+	plan = smb5_qc_fixed_plan(&regs, 25, false);
+	assert(plan.permit_write && !plan.hvdcp_enable && plan.voltage_mv == 5000u &&
+	    plan.icl_ma == 2000u && plan.fcc_ma == 2000u);
+	plan = smb5_qc_fixed_plan(&regs, 42, true);
+	assert(plan.permit_write && !plan.hvdcp_enable && plan.voltage_mv == 5000u);
+	regs.apsd_status = SMB5_APSD_DONE;
+	plan = smb5_qc_fixed_plan(&regs, 25, true);
+	assert(plan.permit_write && !plan.hvdcp_enable && plan.voltage_mv == 5000u);
 }
 
 static void
@@ -500,6 +729,103 @@ test_pd_negotiation(void)
 	assert(pd_object_count(pd_header(&crc)) == 0);
 	assert(pd_msg_id(pd_header(&crc)) == 3);
 	assert(pd_spec_rev(pd_header(&crc)) == PD_REV_3_0);
+
+	struct pd_model nabu_pd = pending_frame(0x41a1);
+	put_pdo(&nabu_pd, 0, (100u << 10) | 300u);
+	put_pdo(&nabu_pd, 1, (180u << 10) | 300u);
+	put_pdo(&nabu_pd, 2, (300u << 10) | 300u);
+	put_pdo(&nabu_pd, 3, (400u << 10) | 325u);
+	assert(pd_peek(model_read, &nabu_pd, &frame) == PD_FRAME);
+	assert(pd_parse_source_caps(&frame, pdos, PD_MAX_OBJECTS) == 4u);
+	struct pd_pps_apdo apdos[PD_MAX_OBJECTS];
+	assert(pd_parse_pps_apdos(&frame, apdos, PD_MAX_OBJECTS) == 0u);
+	assert(pd_select_best_fixed_pdo(pdos, 4u, PD_SINK_MAX_MV, PD_SINK_MAX_MA, &best));
+	assert(best.object_pos == 2u && best.voltage_mv == 9000u && best.current_ma == 3000u);
+	unsigned req_ma = best.current_ma > SMB5_PD_9V_ICL_MAX_MA ? SMB5_PD_9V_ICL_MAX_MA : best.current_ma;
+	assert(pd_build_request(&req, 0, PD_REV_3_0, best.object_pos, req_ma, req_ma));
+	rdo = req.bytes[2] | ((uint32_t)req.bytes[3] << 8) |
+	    ((uint32_t)req.bytes[4] << 16) | ((uint32_t)req.bytes[5] << 24);
+	assert(((rdo >> 28) & 7u) == 2u && ((rdo >> 10) & 0x3ffu) == 220u && (rdo & 0x3ffu) == 220u);
+
+	const uint8_t jeita_on = 0x1bu;
+	struct usbhost_fastcharge_plan p = smb5_pd_fixed_plan(9000u, 3000u, 0, jeita_on, 25);
+	assert(p.permit_write && !p.hvdcp_enable && p.adapter_allow == SMB5_ADAPTER_ALLOW_5V_TO_9V &&
+	    p.voltage_mv == 9000u && p.icl_ma == 2200u && p.fcc_ma == 3000u);
+
+	p = smb5_pd_fixed_plan(9000u, 500u, 0, jeita_on, 25);
+	assert(p.icl_ma == 500u && p.fcc_ma == 1000u);
+
+	p = smb5_pd_fixed_plan(9000u, 2000u, 0, jeita_on, 25);
+	assert(p.permit_write && p.voltage_mv == 9000u && p.icl_ma == 2000u && p.fcc_ma == 3000u);
+
+	p = smb5_pd_fixed_plan(9000u, 1670u, 0, jeita_on, 25);
+	assert(p.permit_write && p.voltage_mv == 9000u && p.icl_ma == 1650u && p.fcc_ma == 3000u);
+
+	p = smb5_pd_fixed_plan(9000u, 2200u, 0, jeita_on, 41);
+	assert(p.permit_write && p.adapter_allow == SMB5_ADAPTER_ALLOW_5V &&
+	    p.voltage_mv == 5000u && p.icl_ma == 2000u && p.fcc_ma == 2000u);
+
+	p = smb5_pd_fixed_plan(9000u, 2200u, 0, jeita_on, 44);
+	assert(p.permit_write && p.adapter_allow == SMB5_ADAPTER_ALLOW_5V &&
+	    p.voltage_mv == 5000u && p.icl_ma == 1500u && p.fcc_ma == 1500u);
+
+	p = smb5_pd_fixed_plan(9000u, 2200u, 0, jeita_on, 46);
+	assert(p.permit_write && p.adapter_allow == SMB5_ADAPTER_ALLOW_5V &&
+	    p.voltage_mv == 5000u && p.icl_ma == 500u && p.fcc_ma == 500u);
+
+	p = smb5_pd_fixed_plan(9000u, 2200u, SMB5_TEMP_SOFT_HOT, jeita_on, 35);
+	assert(p.permit_write && p.adapter_allow == SMB5_ADAPTER_ALLOW_5V &&
+	    p.voltage_mv == 5000u && p.icl_ma == 1000u && p.fcc_ma == 1000u);
+
+	p = smb5_pd_fixed_plan(9000u, 2200u, 0, 0, 25);
+	assert(!p.permit_write && p.voltage_mv == 5000u && p.icl_ma == 500u);
+
+	p = smb5_pd_fixed_plan(9000u, 2200u, 0, jeita_on, SMB5_TEMP_UNKNOWN);
+	assert(!p.permit_write && p.voltage_mv == 5000u && p.icl_ma == 500u);
+
+	p = smb5_pd_fixed_plan(5000u, 3000u, 0, jeita_on, 25);
+	assert(p.permit_write && p.adapter_allow == SMB5_ADAPTER_ALLOW_5V &&
+	    p.voltage_mv == 5000u && p.icl_ma == 3000u && p.fcc_ma == 3000u);
+
+	const struct smb5_spmi_owners ee0 = {
+		.system_ee = 0,
+		.chgr_found = true,
+		.dcdc_found = true,
+		.usbin_found = true,
+		.chgr_owner = 0,
+		.dcdc_owner = 0,
+		.usbin_owner = 0,
+		.chgr_writable = true,
+		.usbin_writable = true,
+	};
+	struct smb5_mock m = {
+		.regs = {
+			.allow = 0x00u,
+			.options = 0x1cu,
+			.icl = 60u,
+			.fcc = 30u,
+			.temp_status = 0x00u,
+			.jeita_cfg = jeita_on,
+		},
+	};
+	m.fail_reg = SMB5_REG_USBIN_ICL_CFG;
+	assert(!smb5_prepare_pd_9v(&ee0, m.regs.options, mock_smb5_write, &m));
+	assert(m.count == 2u && m.regs.allow == SMB5_ADAPTER_ALLOW_5V && m.regs.icl == 60u);
+	m.fail_reg = 0;
+	m.count = 0;
+	assert(smb5_prepare_pd_9v(&ee0, m.regs.options, mock_smb5_write, &m));
+	assert(m.count == 3u && m.regs.allow == SMB5_ADAPTER_ALLOW_5V_TO_9V &&
+	    (m.regs.options & SMB5_USBIN_HVDCP_ENABLE) == 0 && m.regs.icl == 10u);
+	assert(m.log[1].reg == SMB5_REG_USBIN_ICL_CFG && m.log[1].value == 10u);
+	assert(m.log[2].reg == SMB5_REG_USBIN_ADAPTER_ALLOW);
+	m.count = 0;
+	struct smb5_apply_result r = smb5_apply_pd_fastcharge(&ee0, &m.regs, 9000u, 2200u, 25,
+	    mock_smb5_write, &m);
+	assert(r.writable && r.plan.permit_write && r.changed && r.ok && r.writes == 2u);
+	assert(m.regs.allow == SMB5_ADAPTER_ALLOW_5V_TO_9V && m.regs.icl == 44u && m.regs.fcc == 60u);
+	m.count = 0;
+	r = smb5_apply_pd_fastcharge(&ee0, &m.regs, 9000u, 2200u, 25, mock_smb5_write, &m);
+	assert(!r.changed && r.writes == 0u && m.count == 0u);
 }
 
 static void
@@ -575,6 +901,17 @@ test_otg_vbus_apply(void)
 	ctx.boost_active = true;
 	ctx.attachment = TYPEC_FAULT;
 	ctx.typec_misc = dfp_misc | TYPEC_VBUS_ERROR;
+	r = smb5_apply_otg_vbus(&ee0, &ctx, mock_smb5_write, &m);
+	assert(r.writable && !r.desired && !r.enabled && r.changed && r.ok && r.writes == 1 && m.otg_cmd == 0);
+
+	m.count = 0;
+	m.otg_cmd = DCDC_OTG_ENABLE;
+	ctx.otg_cmd = m.otg_cmd;
+	ctx.boost_active = true;
+	ctx.attachment = TYPEC_PARTNER_SINK;
+	ctx.typec_misc = dfp_misc;
+	ctx.typec_sm = TYPEC_VSAFE5V;
+	ctx.dcdc_rt_sts = DCDC_OTG_OC;
 	r = smb5_apply_otg_vbus(&ee0, &ctx, mock_smb5_write, &m);
 	assert(r.writable && !r.desired && !r.enabled && r.changed && r.ok && r.writes == 1 && m.otg_cmd == 0);
 }
@@ -955,1278 +1292,607 @@ test_xhci_trbs_and_rings(void)
 	assert(ev_ring.index == 1 && ev_ring.cycle == 0u);
 }
 
-struct xhci_full_mock {
-	uint32_t cap0;
-	uint32_t hcsparams1;
-	uint32_t hccparams1;
-	uint32_t dboff;
-	uint32_t rtsoff;
-	uint32_t usbcmd;
-	uint32_t usbsts;
-	uint32_t pagesize;
-	uint32_t config;
-	uint64_t dcbaap;
-	uint64_t crcr;
-	uint32_t erstsz;
-	uint64_t erstba;
-	uint64_t erdp;
-	uint32_t iman;
-	uint32_t portsc[2];
-	uint8_t port_reset_speed[2];
-	unsigned port_reset_polls[2];
-	bool port_reset_fail[2];
-	uint8_t *dma_va;
-	uint64_t dma_pa;
-	uint32_t cmd_idx;
-	uint32_t ev_idx;
-	uint8_t ev_cycle;
-	uint32_t ep0_idx;
-	uint32_t intr_idx;
-	bool saw_erstsz;
-	bool saw_erdp_before_erstba;
-	bool saw_ped_written;
-	bool fail_enable_slot;
-	bool bad_descriptor;
-	bool saw_set_config;
-	bool saw_set_protocol;
-	bool saw_set_idle;
-	bool saw_configure_ep;
-	uint8_t configured_value;
-	uint8_t hid_protocol;
-	uint8_t hid_idle;
-	uint8_t configured_dci;
-	const uint8_t *config_desc;
-	size_t config_desc_len;
-	bool intr_auto_complete;
-	bool intr_trb_armed;
-	uint64_t last_intr_buf_pa;
-	uint32_t last_intr_req_len;
-	uint32_t last_intr_trb_idx;
-	uint8_t intr_report[8];
-	uint16_t intr_report_len;
-	uint8_t intr_comp_code;
-	unsigned writes;
-	unsigned cache_clean_calls;
-	unsigned cache_inv_calls;
-};
-
-static void *
-mock_pa_to_va(struct xhci_full_mock *m, uint64_t pa)
-{
-	assert(pa >= m->dma_pa && pa < m->dma_pa + XHCI_DMA_POOL_SIZE);
-	return m->dma_va + (pa - m->dma_pa);
-}
-
 static void
-mock_push_event(struct xhci_full_mock *m, uint64_t param, uint32_t status, uint32_t control)
+test_typec_drp_and_otg_limit(void)
 {
-	struct xhci_erst_entry *erst = mock_pa_to_va(m, m->erstba);
-	struct xhci_trb *ev_trbs = mock_pa_to_va(m, erst[0].base);
-	ev_trbs[m->ev_idx] = (struct xhci_trb){
-		.param = param,
-		.status = status,
-		.control = (control & ~XHCI_TRB_CYCLE) | (m->ev_cycle & 1u),
-	};
-	m->ev_idx++;
-	if (m->ev_idx == erst[0].size) {
-		m->ev_idx = 0;
-		m->ev_cycle ^= 1u;
+	assert(usbhost_otg_limit_ma(0u) == 500u);
+	assert(usbhost_otg_limit_ma(1u) == 1000u);
+	assert(usbhost_otg_limit_ma(3u) == 2000u);
+	assert(usbhost_otg_limit_ma(0xf5u) == 3000u);
+	assert(usbhost_otg_limit_ma(0xf7u) == 0u);
+	for (unsigned reg = 0; reg <= 255u; reg++) {
+		uint8_t next = usbhost_otg_limit_config((uint8_t)reg);
+		assert((next & ~DCDC_OTG_LIMIT_MASK) == (reg & ~DCDC_OTG_LIMIT_MASK));
+		assert(usbhost_otg_limit_ma(next) == 3000u);
 	}
+	assert(DCDC_OTG_OC_DIS_SW == 2u && DCDC_OTG_OC == 4u);
+	assert(usbhost_otg_ramp_ready(TYPEC_PARTNER_SINK, 0, TYPEC_VSAFE5V, true, 0));
+	assert(!usbhost_otg_ramp_ready(TYPEC_PARTNER_SINK, 0, 0, true, 0));
+	assert(!usbhost_otg_ramp_ready(TYPEC_PARTNER_SINK, 0, TYPEC_VSAFE5V, false, 0));
+	assert(!usbhost_otg_ramp_ready(TYPEC_PARTNER_SINK, 0, TYPEC_VSAFE5V, true, DCDC_OTG_FAIL));
+	assert(!usbhost_otg_ramp_ready(TYPEC_PARTNER_SINK, TYPEC_VBUS_PRESENT, TYPEC_VSAFE0V, true, 0));
+	assert(!usbhost_otg_ramp_ready(TYPEC_PARTNER_SINK, TYPEC_VBUS_ERROR, TYPEC_VSAFE5V, true, 0));
+	assert(!usbhost_otg_ramp_ready(TYPEC_PARTNER_SOURCE, TYPEC_VBUS_PRESENT, TYPEC_VSAFE5V, true, 0));
+
+	assert(!usbhost_typec_needs_drp(0x00u));
+	assert(!usbhost_typec_needs_drp(0x80u));
+	assert(usbhost_typec_needs_drp(TYPEC_ROLE_SINK));
+	assert(usbhost_typec_needs_drp(TYPEC_ROLE_SOURCE));
+	assert(usbhost_typec_needs_drp(TYPEC_ROLE_DISABLED));
+
+	struct smb5_mock m = { .typec_mode = 0x40u | TYPEC_ROLE_SINK };
+	uint8_t next = 0;
+	assert(!smb5_ensure_typec_drp(m.typec_mode, false, mock_smb5_write, &m, &next));
+	assert(m.count == 0 && next == (0x40u | TYPEC_ROLE_SINK));
+
+	assert(smb5_ensure_typec_drp(m.typec_mode, true, mock_smb5_write, &m, &next));
+	assert(m.count == 1 && next == 0x40u && m.typec_mode == 0x40u);
+
+	m.count = 0;
+	assert(smb5_ensure_typec_drp(0x40u, true, mock_smb5_write, &m, &next));
+	assert(m.count == 0 && next == 0x40u);
 }
 
-static void
-mock_deliver_intr_report(struct xhci_full_mock *m, const uint8_t *report, uint16_t len, uint8_t comp)
-{
-	assert(m->intr_trb_armed);
-	assert(len <= m->last_intr_req_len);
-	uint8_t *buf = mock_pa_to_va(m, m->last_intr_buf_pa);
-	memcpy(buf, report, len);
-	uint32_t residual = m->last_intr_req_len - len;
-	mock_push_event(m,
-	    m->dma_pa + XHCI_DMA_INTR_RING_OFF + (uint64_t)m->last_intr_trb_idx * 16u,
-	    ((uint32_t)comp << XHCI_TRB_COMP_CODE_SHIFT) | (residual & XHCI_TRB_XFER_LEN_MASK),
-	    (XHCI_TRB_TYPE_TRANSFER_EVENT << XHCI_TRB_TYPE_SHIFT) |
-	    ((uint32_t)m->configured_dci << XHCI_TRB_EP_ID_SHIFT) |
-	    (1u << XHCI_TRB_SLOT_SHIFT));
-	m->intr_trb_armed = false;
-}
+struct prim_gcc_mock {
+	uint32_t bcr;
+	uint32_t gdscr;
+	uint32_t cfg_rcgr;
+	uint32_t cmd_rcgr;
+	uint32_t m_reg, n_reg, d_reg;
+	uint32_t cbcr[8];
+	unsigned pwr_polls;
+};
 
 static uint32_t
-mock_full_read(void *ctx, uint32_t offset)
+prim_cbcr_idx(uint32_t off)
 {
-	struct xhci_full_mock *m = ctx;
-	uint32_t op = xhci_caplength(m->cap0);
-	if (offset == XHCI_CAP_CAPLENGTH) return m->cap0;
-	if (offset == XHCI_CAP_HCSPARAMS1) return m->hcsparams1;
-	if (offset == XHCI_CAP_HCCPARAMS1) return m->hccparams1;
-	if (offset == XHCI_CAP_DBOFF) return m->dboff;
-	if (offset == XHCI_CAP_RTSOFF) return m->rtsoff;
-	if (offset == op + XHCI_OP_USBCMD) return m->usbcmd;
-	if (offset == op + XHCI_OP_USBSTS) return m->usbsts;
-	if (offset == op + XHCI_OP_PAGESIZE) return m->pagesize;
-	for (uint8_t p = 0; p < 2u; p++) {
-		if (offset == op + XHCI_OP_PORTSC(p)) {
-			if ((m->portsc[p] & XHCI_PORTSC_PR) != 0 && !m->port_reset_fail[p]) {
-				if (m->port_reset_polls[p] > 0) {
-					m->port_reset_polls[p]--;
-				} else {
-					m->portsc[p] &= ~XHCI_PORTSC_PR;
-					m->portsc[p] |= XHCI_PORTSC_PED | XHCI_PORTSC_PRC |
-					    ((uint32_t)m->port_reset_speed[p] << XHCI_PORTSC_SPEED_SHIFT);
-				}
-			}
-			return m->portsc[p];
-		}
-	}
-	assert(0);
-	return 0;
-}
-
-static void
-mock_full_write(void *ctx, uint32_t offset, uint32_t value)
-{
-	struct xhci_full_mock *m = ctx;
-	uint32_t op = xhci_caplength(m->cap0);
-	uint32_t ir0 = (m->rtsoff & XHCI_RTSOFF_MASK) + XHCI_IR_BASE(0u);
-	uint32_t dboff = m->dboff & XHCI_DBOFF_MASK;
-	m->writes++;
-
-	if (offset == op + XHCI_OP_USBCMD) {
-		m->usbcmd = value;
-		if ((value & XHCI_CMD_RUN) != 0) {
-			m->usbsts &= ~XHCI_STS_HCH;
-		} else {
-			m->usbsts |= XHCI_STS_HCH;
-		}
-		if ((value & XHCI_CMD_HCRST) != 0) {
-			m->usbcmd &= ~XHCI_CMD_HCRST;
-			m->usbsts = XHCI_STS_HCH;
-		}
-		return;
-	}
-	if (offset == op + XHCI_OP_CONFIG) { m->config = value; return; }
-	if (offset == op + XHCI_OP_DCBAAP_LO) { m->dcbaap = (m->dcbaap & ~0xffffffffULL) | value; return; }
-	if (offset == op + XHCI_OP_DCBAAP_HI) { m->dcbaap = (m->dcbaap & 0xffffffffULL) | ((uint64_t)value << 32); return; }
-	if (offset == op + XHCI_OP_CRCR_LO) { m->crcr = (m->crcr & ~0xffffffffULL) | value; return; }
-	if (offset == op + XHCI_OP_CRCR_HI) { m->crcr = (m->crcr & 0xffffffffULL) | ((uint64_t)value << 32); return; }
-	if (offset == ir0 + XHCI_IR_ERSTSZ) { m->erstsz = value; m->saw_erstsz = true; return; }
-	if (offset == ir0 + XHCI_IR_ERDP_LO) { m->erdp = (m->erdp & ~0xffffffffULL) | (value & ~0xfu); return; }
-	if (offset == ir0 + XHCI_IR_ERDP_HI) { m->erdp = (m->erdp & 0xffffffffULL) | ((uint64_t)value << 32); return; }
-	if (offset == ir0 + XHCI_IR_ERSTBA_LO) {
-		if (m->saw_erstsz && m->erdp != 0) {
-			m->saw_erdp_before_erstba = true;
-		}
-		m->erstba = (m->erstba & ~0xffffffffULL) | value;
-		return;
-	}
-	if (offset == ir0 + XHCI_IR_ERSTBA_HI) { m->erstba = (m->erstba & 0xffffffffULL) | ((uint64_t)value << 32); return; }
-	if (offset == ir0 + XHCI_IR_IMAN) { m->iman = value; return; }
-
-	for (uint8_t p = 0; p < 2u; p++) {
-		if (offset == op + XHCI_OP_PORTSC(p)) {
-			if ((value & XHCI_PORTSC_PED) != 0) {
-				m->saw_ped_written = true;
-			}
-			m->portsc[p] &= ~(value & XHCI_PORTSC_CHANGE_MASK);
-			if ((value & XHCI_PORTSC_PP) != 0) {
-				m->portsc[p] |= XHCI_PORTSC_PP;
-			}
-			if ((value & XHCI_PORTSC_PR) != 0) {
-				m->portsc[p] |= XHCI_PORTSC_PR;
-				m->portsc[p] &= ~XHCI_PORTSC_PED;
-			}
-			return;
-		}
-	}
-
-	if (offset == XHCI_DB_OFFSET(dboff, 0u)) {
-		assert(value == 0u);
-		struct xhci_trb *cmd_trbs = mock_pa_to_va(m, m->crcr & ~0x3fULL);
-		struct xhci_trb trb = cmd_trbs[m->cmd_idx++];
-		uint32_t type = xhci_trb_type(&trb);
-		if (type == XHCI_TRB_TYPE_ENABLE_SLOT) {
-			mock_push_event(m, 0x01000000ULL,
-			    (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
-			    (XHCI_TRB_TYPE_PORT_STATUS_CHG << XHCI_TRB_TYPE_SHIFT));
-			uint8_t comp = m->fail_enable_slot ? 9u : XHCI_TRB_COMP_SUCCESS;
-			uint8_t slot = m->fail_enable_slot ? 0u : 1u;
-			mock_push_event(m, (m->crcr & ~0x3fULL) + (uint64_t)(m->cmd_idx - 1u) * 16u,
-			    ((uint32_t)comp << XHCI_TRB_COMP_CODE_SHIFT),
-			    (XHCI_TRB_TYPE_CMD_COMPLETION << XHCI_TRB_TYPE_SHIFT) |
-			    ((uint32_t)slot << XHCI_TRB_SLOT_SHIFT));
-			return;
-		}
-		if (type == XHCI_TRB_TYPE_ADDRESS_DEVICE) {
-			uint8_t slot = xhci_trb_slot_id(&trb);
-			assert(slot == 1u);
-			struct xhci_dcbaa *dcbaa = mock_pa_to_va(m, m->dcbaap);
-			assert(dcbaa->entries[slot] == m->dma_pa + XHCI_DMA_DEV_CTX_OFF);
-			uint32_t csz = xhci_context_size(m->hccparams1);
-			uint8_t *ictx = mock_pa_to_va(m, trb.param);
-			uint32_t *icc = (uint32_t *)(void *)(ictx + 0u * csz);
-			uint32_t *sctx = (uint32_t *)(void *)(ictx + 1u * csz);
-			uint32_t *ep0 = (uint32_t *)(void *)(ictx + 2u * csz);
-			assert(icc[0] == 0u && icc[1] == 3u);
-			assert(((sctx[0] >> 27) & 0x1fu) == 1u);
-			assert(((sctx[1] >> 16) & 0xffu) == 1u);
-			assert(((ep0[1] >> 3) & 7u) == XHCI_EP_TYPE_CONTROL);
-			assert(((uint64_t)ep0[3] << 32 | (ep0[2] & ~0xfu)) == m->dma_pa + XHCI_DMA_EP0_RING_OFF);
-			assert((ep0[2] & 1u) == 1u);
-			uint8_t *dctx = mock_pa_to_va(m, dcbaa->entries[slot]);
-			memcpy(dctx, sctx, csz);
-			m->ep0_idx = 0;
-			mock_push_event(m, (m->crcr & ~0x3fULL) + (uint64_t)(m->cmd_idx - 1u) * 16u,
-			    (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
-			    (XHCI_TRB_TYPE_CMD_COMPLETION << XHCI_TRB_TYPE_SHIFT) |
-			    ((uint32_t)slot << XHCI_TRB_SLOT_SHIFT));
-			return;
-		}
-		if (type == XHCI_TRB_TYPE_CONFIGURE_EP) {
-			uint8_t slot = xhci_trb_slot_id(&trb);
-			assert(slot == 1u);
-			uint32_t csz = xhci_context_size(m->hccparams1);
-			uint8_t *ictx = mock_pa_to_va(m, trb.param);
-			uint32_t *icc = (uint32_t *)(void *)(ictx + 0u * csz);
-			uint32_t *sctx = (uint32_t *)(void *)(ictx + 1u * csz);
-			assert(icc[0] == 0u && (icc[1] & 1u) != 0);
-			uint32_t ep_mask = icc[1] & ~1u;
-			assert(ep_mask != 0 && (ep_mask & (ep_mask - 1u)) == 0);
-			uint8_t dci = 0;
-			while (((ep_mask >> dci) & 1u) == 0) {
-				dci++;
-			}
-			assert(dci >= 3u && dci <= 31u);
-			assert(((sctx[0] >> 27) & 0x1fu) >= dci);
-			uint32_t *ep = (uint32_t *)(void *)(ictx + (1u + dci) * csz);
-			assert(((ep[1] >> 3) & 7u) == XHCI_EP_TYPE_INTR_IN);
-			assert(((uint64_t)ep[3] << 32 | (ep[2] & ~0xfu)) == m->dma_pa + XHCI_DMA_INTR_RING_OFF);
-			assert((ep[2] & 1u) == 1u);
-			m->saw_configure_ep = true;
-			m->configured_dci = dci;
-			m->intr_idx = 0;
-			mock_push_event(m, (m->crcr & ~0x3fULL) + (uint64_t)(m->cmd_idx - 1u) * 16u,
-			    (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
-			    (XHCI_TRB_TYPE_CMD_COMPLETION << XHCI_TRB_TYPE_SHIFT) |
-			    ((uint32_t)slot << XHCI_TRB_SLOT_SHIFT));
-			return;
-		}
-		assert(0);
-	}
-
-	if (offset == XHCI_DB_OFFSET(dboff, 1u)) {
-		if (value == XHCI_EP0_DCI) {
-			struct xhci_trb *ep0_trbs = mock_pa_to_va(m, m->dma_pa + XHCI_DMA_EP0_RING_OFF);
-			struct xhci_trb setup = ep0_trbs[m->ep0_idx++];
-			assert(xhci_trb_type(&setup) == XHCI_TRB_TYPE_SETUP_STAGE);
-			uint32_t trt = (setup.control >> XHCI_TRB_TRT_SHIFT) & 3u;
-			if (trt == XHCI_TRB_TRT_NO_DATA) {
-				struct xhci_trb status = ep0_trbs[m->ep0_idx++];
-				assert(xhci_trb_type(&status) == XHCI_TRB_TYPE_STATUS_STAGE);
-				assert((status.control & XHCI_TRB_DIR_IN) != 0);
-				assert((status.control & XHCI_TRB_IOC) != 0);
-				uint8_t bm = (uint8_t)(setup.param & 0xffu);
-				uint8_t req = (uint8_t)((setup.param >> 8) & 0xffu);
-				uint16_t wval = (uint16_t)((setup.param >> 16) & 0xffffu);
-				if (bm == 0x00u && req == USB_REQ_SET_CONFIGURATION) {
-					m->saw_set_config = true;
-					m->configured_value = (uint8_t)wval;
-				} else if (bm == 0x21u && req == USB_HID_REQ_SET_PROTOCOL) {
-					m->saw_set_protocol = true;
-					m->hid_protocol = (uint8_t)wval;
-				} else if (bm == 0x21u && req == USB_HID_REQ_SET_IDLE) {
-					m->saw_set_idle = true;
-					m->hid_idle = (uint8_t)(wval >> 8);
-				} else {
-					assert(0);
-				}
-				mock_push_event(m,
-				    m->dma_pa + XHCI_DMA_EP0_RING_OFF + (uint64_t)(m->ep0_idx - 1u) * 16u,
-				    (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
-				    (XHCI_TRB_TYPE_TRANSFER_EVENT << XHCI_TRB_TYPE_SHIFT) |
-				    ((uint32_t)XHCI_EP0_DCI << XHCI_TRB_EP_ID_SHIFT) |
-				    (1u << XHCI_TRB_SLOT_SHIFT));
-				return;
-			}
-			struct xhci_trb data = ep0_trbs[m->ep0_idx++];
-			struct xhci_trb status = ep0_trbs[m->ep0_idx++];
-			assert(xhci_trb_type(&data) == XHCI_TRB_TYPE_DATA_STAGE &&
-			    (data.control & XHCI_TRB_DIR_IN) != 0);
-			assert(xhci_trb_type(&status) == XHCI_TRB_TYPE_STATUS_STAGE &&
-			    (status.control & XHCI_TRB_IOC) != 0);
-			uint8_t *buf = mock_pa_to_va(m, data.param);
-			uint8_t desc_type = (uint8_t)((setup.param >> 24) & 0xffu);
-			uint16_t wlen = (uint16_t)((setup.param >> 48) & 0xffffu);
-			if (desc_type == USB_DESC_TYPE_DEVICE) {
-				if (m->bad_descriptor) {
-					buf[0] = 4u;
-					buf[1] = 0xffu;
-				} else {
-					static const uint8_t dev_desc[18] = {
-						18, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 64,
-						0x6d, 0x04, 0x2b, 0xc5, 0x01, 0x12, 1, 2, 0, 1,
-					};
-					memcpy(buf, dev_desc, sizeof(dev_desc));
-				}
-			} else if (desc_type == USB_DESC_TYPE_CONFIGURATION) {
-				assert(m->config_desc != NULL && m->config_desc_len >= USB_CONFIG_DESC_LEN);
-				size_t n = wlen < m->config_desc_len ? wlen : m->config_desc_len;
-				memcpy(buf, m->config_desc, n);
-			} else {
-				assert(0);
-			}
-			mock_push_event(m,
-			    m->dma_pa + XHCI_DMA_EP0_RING_OFF + (uint64_t)(m->ep0_idx - 1u) * 16u,
-			    (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
-			    (XHCI_TRB_TYPE_TRANSFER_EVENT << XHCI_TRB_TYPE_SHIFT) |
-			    ((uint32_t)XHCI_EP0_DCI << XHCI_TRB_EP_ID_SHIFT) |
-			    (1u << XHCI_TRB_SLOT_SHIFT));
-			return;
-		}
-		if (m->saw_configure_ep && value == m->configured_dci) {
-			struct xhci_trb *intr_trbs = mock_pa_to_va(m, m->dma_pa + XHCI_DMA_INTR_RING_OFF);
-			struct xhci_trb trb = intr_trbs[m->intr_idx++];
-			assert(xhci_trb_type(&trb) == XHCI_TRB_TYPE_NORMAL);
-			assert((trb.control & XHCI_TRB_IOC) != 0);
-			m->last_intr_buf_pa = trb.param;
-			m->last_intr_req_len = trb.status & 0x1ffffu;
-			m->last_intr_trb_idx = m->intr_idx - 1u;
-			m->intr_trb_armed = true;
-			if (m->intr_auto_complete) {
-				mock_deliver_intr_report(m, m->intr_report, m->intr_report_len,
-				    m->intr_comp_code != 0 ? m->intr_comp_code : XHCI_TRB_COMP_SUCCESS);
-			}
-			return;
-		}
-		assert(0);
-	}
-	assert(0);
-}
-
-static void
-mock_cache_sync(void *ctx, uintptr_t va, size_t len, bool to_device)
-{
-	struct xhci_full_mock *m = ctx;
-	assert(va >= (uintptr_t)m->dma_va && va + len <= (uintptr_t)m->dma_va + XHCI_DMA_POOL_SIZE);
-	if (to_device) {
-		m->cache_clean_calls++;
-	} else {
-		m->cache_inv_calls++;
-	}
-}
-
-static void
-test_xhci_enumeration(void)
-{
-	assert(xhci_context_size(0u) == 32u);
-	assert(xhci_context_size(XHCI_HCC_CSZ) == 64u);
-	assert(xhci_ep0_max_packet_size(XHCI_SPEED_LOW) == 8u);
-	assert(xhci_ep0_max_packet_size(XHCI_SPEED_FULL) == 8u);
-	assert(xhci_ep0_max_packet_size(XHCI_SPEED_HIGH) == 64u);
-	assert(xhci_ep0_max_packet_size(XHCI_SPEED_SUPER) == 512u);
-	assert(xhci_ep0_max_packet_size(0u) == 0u);
-
-	uint8_t ctx_buf[33 * 64];
-	assert(!xhci_build_address_device_input_ctx(ctx_buf, 16u, 1u, XHCI_SPEED_HIGH, 0x80001000ULL));
-	assert(!xhci_build_address_device_input_ctx(ctx_buf, 32u, 0u, XHCI_SPEED_HIGH, 0x80001000ULL));
-	assert(!xhci_build_address_device_input_ctx(ctx_buf, 32u, 1u, 0u, 0x80001000ULL));
-	assert(xhci_build_address_device_input_ctx(ctx_buf, 32u, 2u, XHCI_SPEED_SUPER, 0x100001000ULL));
-	uint32_t *s32 = (uint32_t *)(void *)(ctx_buf + 32u);
-	uint32_t *e32 = (uint32_t *)(void *)(ctx_buf + 64u);
-	assert(((s32[0] >> 20) & 0xfu) == XHCI_SPEED_SUPER && ((s32[1] >> 16) & 0xffu) == 2u);
-	assert(((e32[1] >> 16) & 0xffffu) == 512u && e32[2] == 0x00001001u && e32[3] == 1u && e32[4] == 8u);
-
-	static uint8_t dma_pool[XHCI_DMA_POOL_SIZE];
-	struct xhci_full_mock m = {
-		.cap0 = (0x0110u << 16) | 0x20u,
-		.hcsparams1 = (2u << 24) | (1u << 8) | 32u,
-		.hccparams1 = 0x0220f065u,
-		.dboff = 0x00000483u,
-		.rtsoff = 0x0000045fu,
-		.usbcmd = 0,
-		.usbsts = XHCI_STS_HCH,
-		.pagesize = 1u,
-		.portsc = { XHCI_PORTSC_CCS | XHCI_PORTSC_PP | XHCI_PORTSC_CSC, XHCI_PORTSC_PP },
-		.port_reset_speed = { XHCI_SPEED_HIGH, 0 },
-		.port_reset_polls = { 2, 0 },
-		.dma_va = dma_pool,
-		.dma_pa = 0x90000000ULL,
-		.ev_cycle = 1u,
-	};
-	struct dwc3_mmio io = { .read32 = mock_full_read, .write32 = mock_full_write, .ctx = &m };
-
-	struct xhci_probe_info info;
-	assert(xhci_reset_and_probe(&io, false, 16u, &info));
-	assert(info.dboff == 0x480u && info.rtsoff == 0x440u);
-
-	struct xhci_ctrl ctrl;
-	assert(!xhci_ctrl_init(&ctrl, &io, &info, dma_pool, m.dma_pa + 4u, XHCI_DMA_POOL_SIZE, NULL, NULL));
-	assert(!xhci_ctrl_init(&ctrl, &io, &info, dma_pool, m.dma_pa, 1024u, NULL, NULL));
-	assert(xhci_ctrl_init(&ctrl, &io, &info, dma_pool, m.dma_pa, XHCI_DMA_POOL_SIZE,
-	    mock_cache_sync, &m));
-	assert(ctrl.ctx_size == 64u && ctrl.max_slots_en == 32u);
-
-	unsigned before_writes = m.writes;
-	assert(!xhci_ctrl_start(&ctrl, true, 16u));
-	assert(m.writes == before_writes && !ctrl.running);
-
-	assert(xhci_ctrl_start(&ctrl, false, 16u));
-	assert(ctrl.running && m.config == 32u && m.erstsz == 1u);
-	assert(m.dcbaap == m.dma_pa + XHCI_DMA_DCBAA_OFF);
-	assert(m.crcr == ((m.dma_pa + XHCI_DMA_CMD_RING_OFF) | XHCI_CRCR_RCS));
-	assert(m.erstba == m.dma_pa + XHCI_DMA_ERST_OFF);
-	assert(m.saw_erdp_before_erstba);
-
-	struct xhci_enum_result res;
-	assert(!xhci_enumerate_port(&ctrl, 1u, 16u, &res));
-	assert(res.stage == XHCI_ENUM_NO_DEVICE && res.port == 2u);
-
-	assert(xhci_enumerate_port(&ctrl, 0u, 16u, &res));
-	assert(!m.saw_ped_written);
-	assert(res.stage == XHCI_ENUM_OK && res.port == 1u && res.slot_id == 1u);
-	assert(res.speed == XHCI_SPEED_HIGH && res.comp_code == XHCI_TRB_COMP_SUCCESS);
-	assert(res.desc.bLength == 18u && res.desc.bDescriptorType == USB_DESC_TYPE_DEVICE);
-	assert(res.desc.bcdUSB == 0x0200u && res.desc.idVendor == 0x046du && res.desc.idProduct == 0xc52bu);
-	assert(res.desc.bMaxPacketSize0 == 64u && res.desc.bNumConfigurations == 1u);
-	assert(m.cache_clean_calls > 0 && m.cache_inv_calls > 0);
-	assert((m.portsc[0] & (XHCI_PORTSC_PRC | XHCI_PORTSC_CSC)) == 0);
-
-	m.bad_descriptor = true;
-	assert(!xhci_enumerate_port(&ctrl, 0u, 16u, &res));
-	assert(res.stage == XHCI_ENUM_BAD_DESCRIPTOR);
-	m.bad_descriptor = false;
-
-	m.fail_enable_slot = true;
-	assert(!xhci_enumerate_port(&ctrl, 0u, 16u, &res));
-	assert(res.stage == XHCI_ENUM_ENABLE_SLOT_FAILED && res.comp_code == 9u);
-	m.fail_enable_slot = false;
-
-	m.port_reset_fail[0] = true;
-	assert(!xhci_enumerate_port(&ctrl, 0u, 4u, &res));
-	assert(res.stage == XHCI_ENUM_RESET_FAILED);
-	m.port_reset_fail[0] = false;
-
-	assert(xhci_ctrl_stop(&ctrl, 16u));
-	assert(!ctrl.running && (m.usbsts & XHCI_STS_HCH) != 0);
-}
-
-static void
-test_xhci_config_and_hid(void)
-{
-	assert(xhci_ep_dci(0x00u) == 1u);
-	assert(xhci_ep_dci(0x81u) == 3u);
-	assert(xhci_ep_dci(0x01u) == 2u);
-	assert(xhci_ep_dci(0x82u) == 5u);
-	assert(xhci_ep_dci(0x8fu) == 31u);
-
-	assert(xhci_intr_interval(XHCI_SPEED_LOW, 1u) == 3u);
-	assert(xhci_intr_interval(XHCI_SPEED_LOW, 8u) == 6u);
-	assert(xhci_intr_interval(XHCI_SPEED_FULL, 10u) == 6u);
-	assert(xhci_intr_interval(XHCI_SPEED_FULL, 255u) == 10u);
-	assert(xhci_intr_interval(XHCI_SPEED_HIGH, 4u) == 3u);
-	assert(xhci_intr_interval(XHCI_SPEED_SUPER, 1u) == 0u);
-
-	struct xhci_trb sc = xhci_trb_set_configuration(1u);
-	assert(xhci_trb_type(&sc) == XHCI_TRB_TYPE_SETUP_STAGE);
-	assert(((sc.control >> XHCI_TRB_TRT_SHIFT) & 3u) == XHCI_TRB_TRT_NO_DATA);
-	assert((sc.param & 0xffu) == 0x00u && ((sc.param >> 8) & 0xffu) == USB_REQ_SET_CONFIGURATION);
-	assert(((sc.param >> 16) & 0xffffu) == 1u);
-
-	struct xhci_trb sp = xhci_trb_hid_set_protocol(0u, 0u);
-	assert((sp.param & 0xffu) == 0x21u && ((sp.param >> 8) & 0xffu) == USB_HID_REQ_SET_PROTOCOL);
-	assert(((sp.param >> 16) & 0xffffu) == 0u && ((sp.param >> 32) & 0xffffu) == 0u);
-
-	struct xhci_trb si = xhci_trb_hid_set_idle(1u, 0u, 0u);
-	assert((si.param & 0xffu) == 0x21u && ((si.param >> 8) & 0xffu) == USB_HID_REQ_SET_IDLE);
-	assert(((si.param >> 32) & 0xffffu) == 1u);
-
-	struct xhci_trb ce = xhci_trb_configure_endpoint(0x90001400ULL, 1u, false);
-	assert(xhci_trb_type(&ce) == XHCI_TRB_TYPE_CONFIGURE_EP && xhci_trb_slot_id(&ce) == 1u);
-	assert((ce.control & XHCI_TRB_DC) == 0);
-
-	struct xhci_trb norm = xhci_trb_normal(0x90003400ULL, 8u, true, true);
-	assert(xhci_trb_type(&norm) == XHCI_TRB_TYPE_NORMAL && norm.param == 0x90003400ULL);
-	assert(norm.status == 8u && (norm.control & (XHCI_TRB_IOC | XHCI_TRB_ISP)) == (XHCI_TRB_IOC | XHCI_TRB_ISP));
-
-	static const uint8_t composite_cfg[] = {
-		9, USB_DESC_TYPE_CONFIGURATION, 82, 0, 4, 1, 0, 0xa0, 50,
-		9, USB_DESC_TYPE_INTERFACE, 0, 0, 1, USB_CLASS_HID, USB_HID_SUBCLASS_BOOT, USB_HID_PROTO_KEYBOARD, 0,
-		9, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 63, 0,
-		7, USB_DESC_TYPE_ENDPOINT, 0x81, USB_EP_XFER_INTR, 8, 0, 10,
-		9, USB_DESC_TYPE_INTERFACE, 1, 0, 1, USB_CLASS_HID, USB_HID_SUBCLASS_BOOT, USB_HID_PROTO_MOUSE, 0,
-		7, USB_DESC_TYPE_ENDPOINT, 0x82, USB_EP_XFER_INTR, 8, 0, 4,
-		9, USB_DESC_TYPE_INTERFACE, 2, 0, 2, USB_CLASS_MASS_STORAGE, 0x06, 0x50, 0,
-		7, USB_DESC_TYPE_ENDPOINT, 0x83, USB_EP_XFER_BULK, 0x00, 0x02, 0,
-		7, USB_DESC_TYPE_ENDPOINT, 0x04, USB_EP_XFER_BULK, 0x00, 0x02, 0,
-		9, USB_DESC_TYPE_INTERFACE, 3, 0, 0, USB_CLASS_AUDIO, 0x01, 0x00, 0,
-	};
-	assert(sizeof(composite_cfg) == 82u);
-
-	struct usb_config_summary cfg;
-	assert(!usb_parse_config_descriptor(composite_cfg, 4u, &cfg));
-	assert(usb_parse_config_descriptor(composite_cfg, sizeof(composite_cfg), &cfg));
-	assert(cfg.config_value == 1u && cfg.total_length == 82u && cfg.num_interfaces == 4u);
-	assert(cfg.iface_count == 4u);
-	assert(cfg.hid_kbd_index == 0 && cfg.hid_mouse_index == 1);
-	assert(cfg.has_mass_storage && cfg.has_audio);
-
-	assert(cfg.ifaces[0].kind == USB_IFACE_HID_KEYBOARD && cfg.ifaces[0].has_intr_in);
-	assert(cfg.ifaces[0].intr_in.ep_addr == 0x81u && cfg.ifaces[0].intr_in.max_packet == 8u &&
-	    cfg.ifaces[0].intr_in.interval == 10u);
-	assert(cfg.ifaces[1].kind == USB_IFACE_HID_MOUSE && cfg.ifaces[1].has_intr_in);
-	assert(cfg.ifaces[1].intr_in.ep_addr == 0x82u && cfg.ifaces[1].intr_in.max_packet == 8u &&
-	    cfg.ifaces[1].intr_in.interval == 4u);
-	assert(cfg.ifaces[2].kind == USB_IFACE_MASS_STORAGE &&
-	    cfg.ifaces[2].has_bulk_in && cfg.ifaces[2].has_bulk_out);
-	assert(cfg.ifaces[2].bulk_in.ep_addr == 0x83u && cfg.ifaces[2].bulk_in.max_packet == 512u);
-	assert(cfg.ifaces[2].bulk_out.ep_addr == 0x04u && cfg.ifaces[2].bulk_out.max_packet == 512u);
-	assert(cfg.ifaces[3].kind == USB_IFACE_AUDIO);
-
-	uint8_t ictx_buf[33 * 64];
-	uint8_t dci = 0;
-	struct usb_endpoint_info bad_ep = { .ep_addr = 0x01u, .max_packet = 8u, .interval = 10u };
-	assert(!xhci_build_configure_intr_in_input_ctx(ictx_buf, NULL, 64u, 1u, XHCI_SPEED_FULL,
-	    &bad_ep, 0x90003000ULL, &dci));
-	assert(xhci_build_configure_intr_in_input_ctx(ictx_buf, NULL, 64u, 1u, XHCI_SPEED_FULL,
-	    &cfg.ifaces[0].intr_in, 0x90003000ULL, &dci));
-	assert(dci == 3u);
-	uint32_t *icc = (uint32_t *)(void *)(ictx_buf + 0u * 64u);
-	uint32_t *sctx = (uint32_t *)(void *)(ictx_buf + 1u * 64u);
-	uint32_t *epctx = (uint32_t *)(void *)(ictx_buf + 4u * 64u);
-	assert(icc[0] == 0u && icc[1] == ((1u << 0) | (1u << 3)));
-	assert(((sctx[0] >> 27) & 0x1fu) == 3u && ((sctx[0] >> 20) & 0xfu) == XHCI_SPEED_FULL);
-	assert(((epctx[0] >> 16) & 0xffu) == 6u);
-	assert(((epctx[1] >> 3) & 7u) == XHCI_EP_TYPE_INTR_IN && ((epctx[1] >> 16) & 0xffffu) == 8u);
-	assert(epctx[2] == 0x90003001u && epctx[3] == 0u);
-
-	static uint8_t dma_pool[XHCI_DMA_POOL_SIZE];
-	struct xhci_full_mock m = {
-		.cap0 = (0x0110u << 16) | 0x20u,
-		.hcsparams1 = (2u << 24) | (1u << 8) | 32u,
-		.hccparams1 = 0x0220f065u,
-		.dboff = 0x00000480u,
-		.rtsoff = 0x00000440u,
-		.usbcmd = 0,
-		.usbsts = XHCI_STS_HCH,
-		.pagesize = 1u,
-		.portsc = { XHCI_PORTSC_CCS | XHCI_PORTSC_PP, XHCI_PORTSC_PP },
-		.port_reset_speed = { XHCI_SPEED_FULL, 0 },
-		.port_reset_polls = { 1, 0 },
-		.dma_va = dma_pool,
-		.dma_pa = 0x90000000ULL,
-		.ev_cycle = 1u,
-		.config_desc = composite_cfg,
-		.config_desc_len = sizeof(composite_cfg),
-	};
-	struct dwc3_mmio io = { .read32 = mock_full_read, .write32 = mock_full_write, .ctx = &m };
-
-	struct xhci_probe_info info;
-	struct xhci_ctrl ctrl;
-	struct xhci_enum_result res;
-	assert(xhci_reset_and_probe(&io, false, 16u, &info));
-	assert(xhci_ctrl_init(&ctrl, &io, &info, dma_pool, m.dma_pa, XHCI_DMA_POOL_SIZE,
-	    mock_cache_sync, &m));
-	assert(xhci_ctrl_start(&ctrl, false, 16u));
-	assert(xhci_enumerate_port(&ctrl, 0u, 16u, &res));
-	assert(res.stage == XHCI_ENUM_OK && res.slot_id == 1u && res.speed == XHCI_SPEED_FULL);
-
-	struct usb_config_summary parsed;
-	uint8_t comp = 0;
-	assert(xhci_get_config_descriptor(&ctrl, res.slot_id, 0u, 16u, &parsed, &comp));
-	assert(comp == XHCI_TRB_COMP_SUCCESS);
-	assert(parsed.config_value == 1u && parsed.iface_count == 4u);
-	assert(parsed.hid_kbd_index == 0 && parsed.hid_mouse_index == 1);
-	assert(parsed.has_mass_storage && parsed.has_audio);
-
-	assert(xhci_control_no_data(&ctrl, res.slot_id,
-	    xhci_trb_set_configuration(parsed.config_value), 16u, &comp));
-	assert(m.saw_set_config && m.configured_value == 1u && comp == XHCI_TRB_COMP_SUCCESS);
-
-	const struct usb_interface_info *kbd = &parsed.ifaces[parsed.hid_kbd_index];
-	assert(xhci_control_no_data(&ctrl, res.slot_id,
-	    xhci_trb_hid_set_protocol(kbd->iface_num, 0u), 16u, &comp));
-	assert(m.saw_set_protocol && m.hid_protocol == 0u);
-	assert(xhci_control_no_data(&ctrl, res.slot_id,
-	    xhci_trb_hid_set_idle(kbd->iface_num, 0u, 0u), 16u, &comp));
-	assert(m.saw_set_idle && m.hid_idle == 0u);
-
-	assert(xhci_configure_intr_in_ep(&ctrl, res.slot_id, res.port, res.speed,
-	    &kbd->intr_in, 16u, &comp));
-	assert(m.saw_configure_ep && m.configured_dci == 3u && ctrl.intr_configured && ctrl.intr_dci == 3u);
-
-	uint8_t report[8] = {0};
-	assert(xhci_poll_intr_in(&ctrl, report, sizeof(report), &comp) == 0);
-	assert(ctrl.intr_pending && m.intr_trb_armed);
-
-	static const uint8_t kbd_report[8] = { 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00 };
-	mock_deliver_intr_report(&m, kbd_report, sizeof(kbd_report), XHCI_TRB_COMP_SUCCESS);
-	assert(xhci_poll_intr_in(&ctrl, report, sizeof(report), &comp) == 8);
-	assert(!ctrl.intr_pending && comp == XHCI_TRB_COMP_SUCCESS);
-	assert(memcmp(report, kbd_report, sizeof(kbd_report)) == 0);
-
-	static const uint8_t mouse_report[4] = { 0x01, 0x05, 0xfb, 0x00 };
-	m.intr_auto_complete = true;
-	memcpy(m.intr_report, mouse_report, sizeof(mouse_report));
-	m.intr_report_len = sizeof(mouse_report);
-	m.intr_comp_code = XHCI_TRB_COMP_SHORT_PACKET;
-	memset(report, 0, sizeof(report));
-	assert(xhci_poll_intr_in(&ctrl, report, sizeof(report), &comp) == 4);
-	assert(!ctrl.intr_pending && comp == XHCI_TRB_COMP_SHORT_PACKET);
-	assert(memcmp(report, mouse_report, sizeof(mouse_report)) == 0);
-
-	assert(xhci_ctrl_stop(&ctrl, 16u));
-	assert(!ctrl.running && !ctrl.intr_configured && !ctrl.intr_pending);
-}
-
-struct msc_xhci_mock {
-	uint32_t cap0;
-	uint32_t hcsparams1;
-	uint32_t hccparams1;
-	uint32_t dboff;
-	uint32_t rtsoff;
-	uint32_t usbcmd;
-	uint32_t usbsts;
-	uint32_t pagesize;
-	uint32_t config;
-	uint64_t dcbaap;
-	uint64_t crcr;
-	uint32_t erstsz;
-	uint64_t erstba;
-	uint64_t erdp;
-	uint32_t iman;
-	uint8_t *dma_va;
-	uint64_t dma_pa;
-	uint32_t cmd_idx;
-	uint32_t ev_idx;
-	uint8_t ev_cycle;
-	uint32_t ep0_idx;
-	uint32_t bulk_out_idx;
-	uint32_t bulk_in_idx;
-	uint8_t bulk_out_dci;
-	uint8_t bulk_in_dci;
-	bool saw_bulk_cfg;
-	bool saw_control_out;
-	uint8_t last_control_out[16];
-	uint32_t last_control_out_len;
-	unsigned reset_ep_count;
-	unsigned set_deq_count;
-	unsigned clear_halt_count;
-	unsigned bomsr_count;
-	bool inject_stall_next_in;
-	bool tur_unit_attention;
-	uint8_t disk[8 * 512];
-	uint8_t pending_op;
-	uint32_t pending_tag;
-	uint32_t pending_lba;
-	uint16_t pending_blocks;
-	uint8_t pending_status;
-	bool csw_ready;
-	uint8_t sense_key;
-	uint8_t sense_asc;
-	uint8_t sense_ascq;
-};
-
-static void *
-msc_pa_to_va(struct msc_xhci_mock *m, uint64_t pa)
-{
-	assert(pa >= m->dma_pa && pa < m->dma_pa + XHCI_DMA_POOL_SIZE);
-	return m->dma_va + (pa - m->dma_pa);
-}
-
-static void
-msc_push_event(struct msc_xhci_mock *m, uint64_t param, uint32_t status, uint32_t control)
-{
-	struct xhci_erst_entry *erst = msc_pa_to_va(m, m->erstba);
-	struct xhci_trb *ev_trbs = msc_pa_to_va(m, erst[0].base);
-	ev_trbs[m->ev_idx] = (struct xhci_trb){
-		.param = param,
-		.status = status,
-		.control = (control & ~XHCI_TRB_CYCLE) | (m->ev_cycle & 1u),
-	};
-	m->ev_idx++;
-	if (m->ev_idx == erst[0].size) {
-		m->ev_idx = 0;
-		m->ev_cycle ^= 1u;
+	switch (off) {
+	case GCC_CFG_NOC_USB3_PRIM_AXI_CBCR: return 0;
+	case GCC_AGGRE_USB3_PRIM_AXI_CBCR:   return 1;
+	case GCC_USB30_PRIM_MASTER_CBCR:     return 2;
+	case GCC_USB30_PRIM_SLEEP_CBCR:      return 3;
+	case GCC_USB30_PRIM_MOCK_UTMI_CBCR:  return 4;
+	case GCC_USB3_PRIM_PHY_AUX_CBCR:     return 5;
+	case GCC_USB3_PRIM_PHY_COM_AUX_CBCR: return 6;
+	default:                             return 7;
 	}
 }
 
 static uint32_t
-msc_mock_read(void *ctx, uint32_t offset)
+mock_prim_gcc_read(void *ctx, uint32_t off)
 {
-	struct msc_xhci_mock *m = ctx;
-	uint32_t op = xhci_caplength(m->cap0);
-	if (offset == XHCI_CAP_CAPLENGTH) return m->cap0;
-	if (offset == XHCI_CAP_HCSPARAMS1) return m->hcsparams1;
-	if (offset == XHCI_CAP_HCCPARAMS1) return m->hccparams1;
-	if (offset == XHCI_CAP_DBOFF) return m->dboff;
-	if (offset == XHCI_CAP_RTSOFF) return m->rtsoff;
-	if (offset == op + XHCI_OP_USBCMD) return m->usbcmd;
-	if (offset == op + XHCI_OP_USBSTS) return m->usbsts;
-	if (offset == op + XHCI_OP_PAGESIZE) return m->pagesize;
-	assert(0);
-	return 0;
+	struct prim_gcc_mock *g = ctx;
+	if (off == GCC_USB30_PRIM_BCR) return g->bcr;
+	if (off == GCC_USB30_PRIM_MASTER_CFG_RCGR) return g->cfg_rcgr;
+	if (off == GCC_USB30_PRIM_MASTER_CMD_RCGR) return g->cmd_rcgr;
+	if (off == GCC_USB30_PRIM_GDSCR) {
+		if ((g->gdscr & GCC_GDSCR_SW_COLLAPSE) == 0 && ++g->pwr_polls >= 2u) {
+			g->gdscr |= GCC_GDSCR_PWR_ON;
+		}
+		return g->gdscr;
+	}
+	return g->cbcr[prim_cbcr_idx(off)];
 }
 
 static void
-msc_mock_write(void *ctx, uint32_t offset, uint32_t value)
+mock_prim_gcc_write(void *ctx, uint32_t off, uint32_t val)
 {
-	struct msc_xhci_mock *m = ctx;
-	uint32_t op = xhci_caplength(m->cap0);
-	uint32_t ir0 = (m->rtsoff & XHCI_RTSOFF_MASK) + XHCI_IR_BASE(0u);
-	uint32_t dboff = m->dboff & XHCI_DBOFF_MASK;
-
-	if (offset == op + XHCI_OP_USBCMD) {
-		m->usbcmd = value;
-		if ((value & XHCI_CMD_RUN) != 0) m->usbsts &= ~XHCI_STS_HCH;
-		else m->usbsts |= XHCI_STS_HCH;
-		if ((value & XHCI_CMD_HCRST) != 0) {
-			m->usbcmd &= ~XHCI_CMD_HCRST;
-			m->usbsts = XHCI_STS_HCH;
-		}
-		return;
+	struct prim_gcc_mock *g = ctx;
+	if (off == GCC_USB30_PRIM_BCR) { g->bcr = val; return; }
+	if (off == GCC_USB30_PRIM_MASTER_CFG_RCGR) { g->cfg_rcgr = val; return; }
+	if (off == GCC_USB30_PRIM_MASTER_M) { g->m_reg = val; return; }
+	if (off == GCC_USB30_PRIM_MASTER_N) { g->n_reg = val; return; }
+	if (off == GCC_USB30_PRIM_MASTER_D) { g->d_reg = val; return; }
+	if (off == GCC_USB30_PRIM_MASTER_CMD_RCGR) { g->cmd_rcgr = val & ~GCC_RCGR_CMD_UPDATE; return; }
+	if (off == GCC_USB30_PRIM_GDSCR) { g->gdscr = val; return; }
+	uint32_t idx = prim_cbcr_idx(off);
+	if ((val & GCC_CBCR_CLK_ENABLE) != 0) {
+		val &= ~GCC_CBCR_CLK_OFF;
 	}
-	if (offset == op + XHCI_OP_CONFIG) { m->config = value; return; }
-	if (offset == op + XHCI_OP_DCBAAP_LO) { m->dcbaap = (m->dcbaap & ~0xffffffffULL) | value; return; }
-	if (offset == op + XHCI_OP_DCBAAP_HI) { m->dcbaap = (m->dcbaap & 0xffffffffULL) | ((uint64_t)value << 32); return; }
-	if (offset == op + XHCI_OP_CRCR_LO) { m->crcr = (m->crcr & ~0xffffffffULL) | value; return; }
-	if (offset == op + XHCI_OP_CRCR_HI) { m->crcr = (m->crcr & 0xffffffffULL) | ((uint64_t)value << 32); return; }
-	if (offset == ir0 + XHCI_IR_ERSTSZ) { m->erstsz = value; return; }
-	if (offset == ir0 + XHCI_IR_ERDP_LO) { m->erdp = (m->erdp & ~0xffffffffULL) | (value & ~0xfu); return; }
-	if (offset == ir0 + XHCI_IR_ERDP_HI) { m->erdp = (m->erdp & 0xffffffffULL) | ((uint64_t)value << 32); return; }
-	if (offset == ir0 + XHCI_IR_ERSTBA_LO) { m->erstba = (m->erstba & ~0xffffffffULL) | value; return; }
-	if (offset == ir0 + XHCI_IR_ERSTBA_HI) { m->erstba = (m->erstba & 0xffffffffULL) | ((uint64_t)value << 32); return; }
-	if (offset == ir0 + XHCI_IR_IMAN) { m->iman = value; return; }
-
-	if (offset == XHCI_DB_OFFSET(dboff, 0u)) {
-		struct xhci_trb *cmd_trbs = msc_pa_to_va(m, m->crcr & ~0x3fULL);
-		struct xhci_trb trb = cmd_trbs[m->cmd_idx++];
-		if (m->cmd_idx == XHCI_RING_TRBS - 1u) m->cmd_idx = 0;
-		uint32_t type = xhci_trb_type(&trb);
-		uint8_t slot = xhci_trb_slot_id(&trb);
-		if (type == XHCI_TRB_TYPE_CONFIGURE_EP) {
-			uint32_t csz = xhci_context_size(m->hccparams1);
-			uint8_t *ictx = msc_pa_to_va(m, trb.param);
-			uint32_t *icc = (uint32_t *)(void *)(ictx + 0u * csz);
-			uint32_t *ep_out = (uint32_t *)(void *)(ictx + (1u + 4u) * csz);
-			uint32_t *ep_in = (uint32_t *)(void *)(ictx + (1u + 5u) * csz);
-			assert(icc[0] == 0u && icc[1] == ((1u << 0) | (1u << 4) | (1u << 5)));
-			assert(((ep_out[1] >> 3) & 7u) == XHCI_EP_TYPE_BULK_OUT);
-			assert(((ep_in[1] >> 3) & 7u) == XHCI_EP_TYPE_BULK_IN);
-			m->saw_bulk_cfg = true;
-			m->bulk_out_dci = 4u;
-			m->bulk_in_dci = 5u;
-			m->bulk_out_idx = 0;
-			m->bulk_in_idx = 0;
-		} else if (type == XHCI_TRB_TYPE_RESET_EP) {
-			m->reset_ep_count++;
-		} else if (type == XHCI_TRB_TYPE_SET_TR_DEQUEUE) {
-			m->set_deq_count++;
-		} else {
-			assert(0);
-		}
-		msc_push_event(m, 0u,
-		    (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
-		    (XHCI_TRB_TYPE_CMD_COMPLETION << XHCI_TRB_TYPE_SHIFT) |
-		    ((uint32_t)slot << XHCI_TRB_SLOT_SHIFT));
-		return;
-	}
-
-	if (offset == XHCI_DB_OFFSET(dboff, 1u)) {
-		if (value == XHCI_EP0_DCI) {
-			struct xhci_trb *ep0 = msc_pa_to_va(m, m->dma_pa + XHCI_DMA_EP0_RING_OFF);
-			struct xhci_trb setup = ep0[m->ep0_idx++];
-			if (m->ep0_idx == XHCI_RING_TRBS - 1u) m->ep0_idx = 0;
-			uint32_t trt = (setup.control >> XHCI_TRB_TRT_SHIFT) & 3u;
-			uint8_t bm = (uint8_t)(setup.param & 0xffu);
-			uint8_t req = (uint8_t)((setup.param >> 8) & 0xffu);
-			if (trt == XHCI_TRB_TRT_NO_DATA) {
-				m->ep0_idx++;
-				if (m->ep0_idx == XHCI_RING_TRBS - 1u) m->ep0_idx = 0;
-				if (bm == 0x02u && req == USB_REQ_CLEAR_FEATURE) m->clear_halt_count++;
-				else if (bm == 0x21u && req == USB_MSC_REQ_BOMSR) m->bomsr_count++;
-				else assert(0);
-			} else if (trt == XHCI_TRB_TRT_IN_DATA) {
-				struct xhci_trb data = ep0[m->ep0_idx++];
-				if (m->ep0_idx == XHCI_RING_TRBS - 1u) m->ep0_idx = 0;
-				m->ep0_idx++;
-				if (m->ep0_idx == XHCI_RING_TRBS - 1u) m->ep0_idx = 0;
-				assert(bm == 0xa1u && req == USB_MSC_REQ_GET_MAX_LUN);
-				uint8_t *buf = msc_pa_to_va(m, data.param);
-				buf[0] = 0u;
-			} else if (trt == XHCI_TRB_TRT_OUT_DATA) {
-				struct xhci_trb data = ep0[m->ep0_idx++];
-				if (m->ep0_idx == XHCI_RING_TRBS - 1u) m->ep0_idx = 0;
-				m->ep0_idx++;
-				if (m->ep0_idx == XHCI_RING_TRBS - 1u) m->ep0_idx = 0;
-				uint8_t *buf = msc_pa_to_va(m, data.param);
-				uint32_t len = data.status & 0x1ffffu;
-				assert(len <= sizeof(m->last_control_out));
-				memcpy(m->last_control_out, buf, len);
-				m->last_control_out_len = len;
-				m->saw_control_out = true;
-			} else {
-				assert(0);
-			}
-			msc_push_event(m, 0u,
-			    (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
-			    (XHCI_TRB_TYPE_TRANSFER_EVENT << XHCI_TRB_TYPE_SHIFT) |
-			    ((uint32_t)XHCI_EP0_DCI << XHCI_TRB_EP_ID_SHIFT) |
-			    (1u << XHCI_TRB_SLOT_SHIFT));
-			return;
-		}
-		if (value == m->bulk_out_dci) {
-			struct xhci_trb *ring = msc_pa_to_va(m, m->dma_pa + XHCI_DMA_BULK_OUT_RING_OFF);
-			struct xhci_trb trb = ring[m->bulk_out_idx++];
-			if (m->bulk_out_idx == XHCI_RING_TRBS - 1u) m->bulk_out_idx = 0;
-			uint8_t *buf = msc_pa_to_va(m, trb.param);
-			uint32_t len = trb.status & 0x1ffffu;
-			if (!m->csw_ready && len == USB_MSC_CBW_LEN &&
-			    usb_msc_get_le32(buf) == USB_MSC_CBW_SIGNATURE) {
-				m->pending_tag = usb_msc_get_le32(buf + 4u);
-				m->pending_op = buf[15];
-				m->pending_status = USB_MSC_CSW_STATUS_PASSED;
-				m->pending_lba = usb_msc_get_be32(buf + 17u);
-				m->pending_blocks = (uint16_t)(((uint16_t)buf[22] << 8) | buf[23]);
-				if (m->pending_op == SCSI_OP_TEST_UNIT_READY) {
-					if (m->tur_unit_attention) {
-						m->tur_unit_attention = false;
-						m->pending_status = USB_MSC_CSW_STATUS_FAILED;
-						m->sense_key = SCSI_SENSE_UNIT_ATTENTION;
-						m->sense_asc = 0x28u;
-						m->sense_ascq = 0x00u;
-					}
-					m->csw_ready = true;
-				} else if (m->pending_op == SCSI_OP_SYNCHRONIZE_CACHE_10) {
-					m->csw_ready = true;
-				}
-			} else if (m->pending_op == SCSI_OP_WRITE_10) {
-				assert(len == (uint32_t)m->pending_blocks * 512u);
-				memcpy(m->disk + (size_t)m->pending_lba * 512u, buf, len);
-				m->csw_ready = true;
-			} else {
-				assert(0);
-			}
-			msc_push_event(m, 0u,
-			    (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
-			    (XHCI_TRB_TYPE_TRANSFER_EVENT << XHCI_TRB_TYPE_SHIFT) |
-			    ((uint32_t)m->bulk_out_dci << XHCI_TRB_EP_ID_SHIFT) |
-			    (1u << XHCI_TRB_SLOT_SHIFT));
-			return;
-		}
-		if (value == m->bulk_in_dci) {
-			struct xhci_trb *ring = msc_pa_to_va(m, m->dma_pa + XHCI_DMA_BULK_IN_RING_OFF);
-			struct xhci_trb trb = ring[m->bulk_in_idx++];
-			if (m->bulk_in_idx == XHCI_RING_TRBS - 1u) m->bulk_in_idx = 0;
-			uint8_t *buf = msc_pa_to_va(m, trb.param);
-			uint32_t len = trb.status & 0x1ffffu;
-			if (m->inject_stall_next_in) {
-				m->inject_stall_next_in = false;
-				m->pending_status = USB_MSC_CSW_STATUS_FAILED;
-				m->sense_key = 0x03u;
-				m->sense_asc = 0x11u;
-				m->sense_ascq = 0x00u;
-				m->csw_ready = true;
-				msc_push_event(m, 0u,
-				    (XHCI_TRB_COMP_STALL << XHCI_TRB_COMP_CODE_SHIFT) | len,
-				    (XHCI_TRB_TYPE_TRANSFER_EVENT << XHCI_TRB_TYPE_SHIFT) |
-				    ((uint32_t)m->bulk_in_dci << XHCI_TRB_EP_ID_SHIFT) |
-				    (1u << XHCI_TRB_SLOT_SHIFT));
-				return;
-			}
-			if (m->csw_ready && len == USB_MSC_CSW_LEN) {
-				usb_msc_put_le32(buf + 0u, USB_MSC_CSW_SIGNATURE);
-				usb_msc_put_le32(buf + 4u, m->pending_tag);
-				usb_msc_put_le32(buf + 8u, 0u);
-				buf[12] = m->pending_status;
-				m->csw_ready = false;
-			} else if (m->pending_op == SCSI_OP_INQUIRY) {
-				memset(buf, 0, len);
-				buf[0] = 0x00u;
-				buf[1] = 0x80u;
-				memcpy(buf + 8u, "HAKIOS  ", 8u);
-				memcpy(buf + 16u, "USB FLASH DISK  ", 16u);
-				memcpy(buf + 32u, "1.00", 4u);
-				m->csw_ready = true;
-			} else if (m->pending_op == SCSI_OP_REQUEST_SENSE) {
-				memset(buf, 0, len);
-				buf[0] = 0x70u;
-				buf[2] = m->sense_key;
-				buf[12] = m->sense_asc;
-				buf[13] = m->sense_ascq;
-				m->sense_key = 0u;
-				m->sense_asc = 0u;
-				m->sense_ascq = 0u;
-				m->csw_ready = true;
-			} else if (m->pending_op == SCSI_OP_READ_CAPACITY_10) {
-				usb_msc_put_be32(buf + 0u, 7u);
-				usb_msc_put_be32(buf + 4u, 512u);
-				m->csw_ready = true;
-			} else if (m->pending_op == SCSI_OP_READ_10) {
-				assert(len == (uint32_t)m->pending_blocks * 512u);
-				memcpy(buf, m->disk + (size_t)m->pending_lba * 512u, len);
-				m->csw_ready = true;
-			} else {
-				assert(0);
-			}
-			msc_push_event(m, 0u,
-			    (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
-			    (XHCI_TRB_TYPE_TRANSFER_EVENT << XHCI_TRB_TYPE_SHIFT) |
-			    ((uint32_t)m->bulk_in_dci << XHCI_TRB_EP_ID_SHIFT) |
-			    (1u << XHCI_TRB_SLOT_SHIFT));
-			return;
-		}
-		assert(0);
-	}
-	assert(0);
+	g->cbcr[idx] = val;
 }
 
-static void
-test_xhci_bulk_and_msc(void)
-{
-	assert(XHCI_XFER_BUF_SIZE == 4096u);
-	assert(USB_MAX_INTERFACES == 16u);
-	assert(XHCI_DMA_POOL_SIZE == 0x20000u);
-
-	struct xhci_trb re = xhci_trb_reset_endpoint(2u, 5u, false);
-	assert(xhci_trb_type(&re) == XHCI_TRB_TYPE_RESET_EP);
-	assert(xhci_trb_slot_id(&re) == 2u && xhci_trb_ep_id(&re) == 5u);
-	assert((re.control & XHCI_TRB_TSP) == 0);
-
-	struct xhci_trb dq = xhci_trb_set_tr_dequeue(0x90003c30ULL, 1u, 2u, 5u);
-	assert(xhci_trb_type(&dq) == XHCI_TRB_TYPE_SET_TR_DEQUEUE);
-	assert(dq.param == 0x90003c31ULL);
-	assert(xhci_trb_slot_id(&dq) == 2u && xhci_trb_ep_id(&dq) == 5u);
-
-	struct usb_endpoint_info bulk_out = { .ep_addr = 0x02u, .attributes = USB_EP_XFER_BULK, .max_packet = 512u };
-	struct usb_endpoint_info bulk_in = { .ep_addr = 0x82u, .attributes = USB_EP_XFER_BULK, .max_packet = 512u };
-	uint8_t ictx[33 * 64];
-	uint8_t out_dci = 0, in_dci = 0;
-	assert(!xhci_build_configure_bulk_input_ctx(ictx, NULL, 64u, 1u, XHCI_SPEED_HIGH,
-	    &bulk_in, &bulk_in, 0x90003800ULL, 0x90003c00ULL, &out_dci, &in_dci));
-	assert(xhci_build_configure_bulk_input_ctx(ictx, NULL, 64u, 1u, XHCI_SPEED_HIGH,
-	    &bulk_out, &bulk_in, 0x90003800ULL, 0x90003c00ULL, &out_dci, &in_dci));
-	assert(out_dci == 4u && in_dci == 5u);
-
-	uint32_t *icc = (uint32_t *)(void *)(ictx + 0u * 64u);
-	uint32_t *sctx = (uint32_t *)(void *)(ictx + 1u * 64u);
-	uint32_t *ep_o = (uint32_t *)(void *)(ictx + 5u * 64u);
-	uint32_t *ep_i = (uint32_t *)(void *)(ictx + 6u * 64u);
-	assert(icc[0] == 0u && icc[1] == ((1u << 0) | (1u << 4) | (1u << 5)));
-	assert(((sctx[0] >> 27) & 0x1fu) == 5u && ((sctx[0] >> 20) & 0xfu) == XHCI_SPEED_HIGH);
-	assert(ep_o[0] == 0u && ((ep_o[1] >> 3) & 7u) == XHCI_EP_TYPE_BULK_OUT &&
-	    ((ep_o[1] >> 16) & 0xffffu) == 512u && ep_o[2] == 0x90003801u && ep_o[4] == 3072u);
-	assert(ep_i[0] == 0u && ((ep_i[1] >> 3) & 7u) == XHCI_EP_TYPE_BULK_IN &&
-	    ((ep_i[1] >> 16) & 0xffffu) == 512u && ep_i[2] == 0x90003c01u && ep_i[4] == 3072u);
-
-	uint8_t cdb[16];
-	assert(usb_msc_cdb_read_capacity_10(cdb) == 10u && cdb[0] == SCSI_OP_READ_CAPACITY_10);
-	assert(usb_msc_cdb_read_10(cdb, 0x12345678u, 0x0040u) == 10u);
-	assert(cdb[0] == SCSI_OP_READ_10 && cdb[2] == 0x12u && cdb[3] == 0x34u &&
-	    cdb[4] == 0x56u && cdb[5] == 0x78u && cdb[7] == 0x00u && cdb[8] == 0x40u);
-	assert(usb_msc_cdb_write_10(cdb, 0x00000010u, 0x0102u) == 10u);
-	assert(cdb[0] == SCSI_OP_WRITE_10 && cdb[5] == 0x10u && cdb[7] == 0x01u && cdb[8] == 0x02u);
-
-	struct usb_msc_cbw cbw = {
-		.tag = 0x11223344u,
-		.data_len = 512u,
-		.flags = USB_MSC_CBW_FLAG_IN,
-		.lun = 0u,
-		.cdb_len = 10u,
-	};
-	memcpy(cbw.cdb, cdb, 10u);
-	uint8_t cbw_raw[USB_MSC_CBW_LEN];
-	assert(usb_msc_encode_cbw(&cbw, cbw_raw));
-	assert(usb_msc_get_le32(cbw_raw + 0u) == USB_MSC_CBW_SIGNATURE);
-	assert(usb_msc_get_le32(cbw_raw + 4u) == 0x11223344u);
-	assert(usb_msc_get_le32(cbw_raw + 8u) == 512u);
-	assert(cbw_raw[12] == USB_MSC_CBW_FLAG_IN && cbw_raw[13] == 0u && cbw_raw[14] == 10u);
-	assert(cbw_raw[15] == SCSI_OP_WRITE_10);
-
-	uint8_t csw_raw[USB_MSC_CSW_LEN] = {
-		0x55, 0x53, 0x42, 0x53,
-		0x44, 0x33, 0x22, 0x11,
-		0x00, 0x02, 0x00, 0x00,
-		USB_MSC_CSW_STATUS_PASSED,
-	};
-	struct usb_msc_csw csw;
-	assert(usb_msc_decode_csw(csw_raw, &csw));
-	assert(csw.signature == USB_MSC_CSW_SIGNATURE && csw.tag == 0x11223344u &&
-	    csw.data_residue == 512u && csw.status == USB_MSC_CSW_STATUS_PASSED);
-	csw_raw[0] = 0x00u;
-	assert(!usb_msc_decode_csw(csw_raw, &csw));
-
-	uint8_t cap_raw[8] = { 0x00, 0x00, 0x0f, 0xff, 0x00, 0x00, 0x02, 0x00 };
-	uint64_t cap_blocks = 0;
-	uint32_t cap_bsize = 0;
-	assert(usb_msc_parse_read_capacity_10(cap_raw, sizeof(cap_raw), &cap_blocks, &cap_bsize));
-	assert(cap_blocks == 4096u && cap_bsize == 512u);
-
-	static uint8_t dma_pool[XHCI_DMA_POOL_SIZE];
-	struct msc_xhci_mock m = {
-		.cap0 = (0x0110u << 16) | 0x20u,
-		.hcsparams1 = (2u << 24) | (1u << 8) | 32u,
-		.hccparams1 = 0x0220f065u,
-		.dboff = 0x00000480u,
-		.rtsoff = 0x00000440u,
-		.usbcmd = 0,
-		.usbsts = XHCI_STS_HCH,
-		.pagesize = 1u,
-		.dma_va = dma_pool,
-		.dma_pa = 0x90000000ULL,
-		.ev_cycle = 1u,
-		.tur_unit_attention = true,
-	};
-	for (size_t i = 0; i < sizeof(m.disk); i++) {
-		m.disk[i] = (uint8_t)(i ^ 0x5au);
-	}
-	struct dwc3_mmio io = { .read32 = msc_mock_read, .write32 = msc_mock_write, .ctx = &m };
-	struct xhci_probe_info info;
-	struct xhci_ctrl ctrl;
-	assert(xhci_reset_and_probe(&io, false, 16u, &info));
-	assert(xhci_ctrl_init(&ctrl, &io, &info, dma_pool, m.dma_pa, XHCI_DMA_POOL_SIZE, NULL, NULL));
-	assert(xhci_ctrl_start(&ctrl, false, 16u));
-
-	uint8_t comp = 0;
-	static const uint8_t ctrl_payload[4] = { 0xde, 0xad, 0xbe, 0xef };
-	assert(xhci_control_out(&ctrl, 1u,
-	    xhci_trb_setup_stage(0x21u, 0x09u, 0x0200u, 0u, 4u, XHCI_TRB_TRT_OUT_DATA),
-	    ctrl_payload, sizeof(ctrl_payload), 16u, &comp));
-	assert(m.saw_control_out && m.last_control_out_len == 4u &&
-	    memcmp(m.last_control_out, ctrl_payload, 4u) == 0);
-
-	assert(xhci_configure_bulk_eps(&ctrl, 1u, 1u, XHCI_SPEED_HIGH, &bulk_out, &bulk_in, 16u, &comp));
-	assert(m.saw_bulk_cfg && ctrl.bulk_configured && ctrl.bulk_out_dci == 4u && ctrl.bulk_in_dci == 5u);
-
-	struct usb_msc_dev msc;
-	assert(usb_msc_attach(&msc, &ctrl, 0u, 32u));
-	assert(msc.ready && msc.block_count == 8u && msc.block_size == 512u);
-	assert(strcmp(msc.inquiry.vendor, "HAKIOS") == 0);
-	assert(strcmp(msc.inquiry.product, "USB FLASH DISK") == 0);
-
-	uint8_t sector[1024] = {0};
-	assert(usb_msc_read_10(&msc, 2u, 2u, sector, 32u));
-	assert(memcmp(sector, m.disk + 2u * 512u, sizeof(sector)) == 0);
-
-	for (size_t i = 0; i < 512u; i++) {
-		sector[i] = (uint8_t)(0xa5u ^ i);
-	}
-	assert(usb_msc_write_10(&msc, 3u, 1u, sector, 32u));
-	assert(memcmp(m.disk + 3u * 512u, sector, 512u) == 0);
-	assert(usb_msc_sync_cache_10(&msc, 32u));
-
-	m.inject_stall_next_in = true;
-	assert(!usb_msc_read_10(&msc, 0u, 1u, sector, 32u));
-	assert(m.reset_ep_count == 1u && m.clear_halt_count == 1u && m.set_deq_count == 1u);
-
-	assert(usb_msc_read_10(&msc, 3u, 1u, sector, 32u));
-	assert(memcmp(sector, m.disk + 3u * 512u, 512u) == 0);
-
-	assert(xhci_ctrl_stop(&ctrl, 16u));
-	assert(!ctrl.running && !ctrl.bulk_configured);
-}
-
-struct hotplug_xhci_mock {
-	uint32_t portsc[2];
-	uint32_t usbcmd;
-	uint32_t usbsts;
-	struct xhci_ctrl *ctrl;
-	bool saw_disable_slot;
-	uint8_t disabled_slot_id;
-	bool halt_never;
+struct femto_phy_mock {
+	uint32_t regs[0x100 / 4];
+	bool saw_por_hi, saw_por_lo;
 };
 
 static uint32_t
-mock_hotplug_read(void *ctx, uint32_t offset)
+mock_femto_read(void *ctx, uint32_t off)
 {
-	struct hotplug_xhci_mock *m = ctx;
-	if (offset == 0x20u + XHCI_OP_USBCMD) {
-		return m->usbcmd;
-	}
-	if (offset == 0x20u + XHCI_OP_USBSTS) {
-		return m->usbsts;
-	}
-	if (offset == 0x20u + XHCI_OP_PORTSC(0)) {
-		return m->portsc[0];
-	}
-	if (offset == 0x20u + XHCI_OP_PORTSC(1)) {
-		return m->portsc[1];
-	}
-	return 0;
+	struct femto_phy_mock *p = ctx;
+	assert((off & 3u) == 0 && off < sizeof(p->regs));
+	return p->regs[off / 4u];
 }
 
 static void
-mock_hotplug_write(void *ctx, uint32_t offset, uint32_t value)
+mock_femto_write(void *ctx, uint32_t off, uint32_t val)
 {
-	struct hotplug_xhci_mock *m = ctx;
-	if (offset == 0x20u + XHCI_OP_USBCMD) {
-		m->usbcmd = value;
-		if ((value & XHCI_CMD_RUN) == 0 && !m->halt_never) {
-			m->usbsts |= XHCI_STS_HCH;
-		}
-		return;
+	struct femto_phy_mock *p = ctx;
+	assert((off & 3u) == 0 && off < sizeof(p->regs));
+	if (off == SNPS_HSPHY_UTMI_CTRL5) {
+		if ((val & SNPS_HSPHY_POR) != 0) p->saw_por_hi = true;
+		else if (p->saw_por_hi) p->saw_por_lo = true;
 	}
-	if (offset == 0x20u + XHCI_OP_PORTSC(0)) {
-		m->portsc[0] &= ~(value & XHCI_PORTSC_CHANGE_MASK);
-		return;
+	if (off == SNPS_HSPHY_PARAM_OVRD1 || off == SNPS_HSPHY_PARAM_OVRD2 ||
+	    off == SNPS_HSPHY_RTUNE_SEL) {
+		assert((p->regs[SNPS_HSPHY_UTMI_CTRL5 / 4u] & SNPS_HSPHY_POR) != 0);
 	}
-	if (offset == 0x20u + XHCI_OP_PORTSC(1)) {
-		m->portsc[1] &= ~(value & XHCI_PORTSC_CHANGE_MASK);
-		return;
-	}
-	if (offset == XHCI_DB_OFFSET(0x480u, 0u)) {
-		struct xhci_ctrl *ctrl = m->ctrl;
-		uint32_t last = ctrl->cmd_ring.index == 0 ?
-		    ctrl->cmd_ring.count - 2u : ctrl->cmd_ring.index - 1u;
-		struct xhci_trb trb = ctrl->cmd_ring.trbs[last];
-		if (xhci_trb_type(&trb) == XHCI_TRB_TYPE_DISABLE_SLOT) {
-			m->saw_disable_slot = true;
-			m->disabled_slot_id = xhci_trb_slot_id(&trb);
-			ctrl->ev_ring.trbs[ctrl->ev_ring.index] = (struct xhci_trb){
-				.param = ctrl->cmd_ring.phys_base + (uint64_t)last * sizeof(struct xhci_trb),
-				.status = (XHCI_TRB_COMP_SUCCESS << XHCI_TRB_COMP_CODE_SHIFT),
-				.control = (XHCI_TRB_TYPE_CMD_COMPLETION << XHCI_TRB_TYPE_SHIFT) |
-				    ((uint32_t)m->disabled_slot_id << XHCI_TRB_SLOT_SHIFT) |
-				    (ctrl->ev_ring.cycle & 1u),
-			};
-		}
-	}
+	p->regs[off / 4u] = val;
 }
 
 static void
-test_hotplug_and_role_switch(void)
+mock_femto_delay(unsigned ms)
 {
-	struct dwc3_mock dm = {
-		.snpsid = DWC3_GSNPSID_DWC3 | 0x310au,
-		.gctl = (DWC3_GCTL_PRTCAP_HOST << DWC3_GCTL_PRTCAPDIR_SHIFT) | DWC3_GCTL_DSBLCLKGTNG,
-	};
-	struct dwc3_mmio dio = {
-		.read32 = mock_dwc3_read,
-		.write32 = mock_dwc3_write,
-		.ctx = &dm,
-	};
-	uint32_t snpsid = 0;
+	assert(ms == 1u || ms == 2u);
+}
 
-	assert(!dwc3_set_device_mode(&dio, true, &snpsid));
-	assert(dwc3_gctl_prtcap(dm.gctl) == DWC3_GCTL_PRTCAP_HOST);
-	assert(dwc3_set_device_mode(&dio, false, &snpsid));
+static unsigned clock_steps;
+static uint32_t clock_cfg;
+
+static uint32_t
+mock_clock_read(void *ctx, uint32_t off)
+{
+	(void)ctx;
+	assert(off == QSCRATCH_GENERAL_CFG);
+	return clock_cfg;
+}
+
+static void
+mock_clock_write(void *ctx, uint32_t off, uint32_t value)
+{
+	(void)ctx;
+	assert(off == QSCRATCH_GENERAL_CFG);
+	assert(clock_steps == 0u || clock_steps == 2u || clock_steps == 4u);
+	uint32_t expected = 0x80000000u;
+	if (clock_steps != 4u) expected |= QSCRATCH_PIPE_UTMI_CLK_DIS;
+	if (clock_steps != 0u) expected |= QSCRATCH_PIPE_UTMI_CLK_SEL | QSCRATCH_PIPE3_PHYSTATUS_SW;
+	assert(value == expected);
+	clock_cfg = value;
+	clock_steps++;
+}
+
+static void
+mock_clock_delay(unsigned ms)
+{
+	assert(ms == 1u && (clock_steps == 1u || clock_steps == 3u));
+	clock_steps++;
+}
+
+static void
+test_prim_gcc_phy0_and_device_mode(void)
+{
+	clock_steps = 0;
+	clock_cfg = 0x80000000u;
+	struct dwc3_mmio clock_io = { .read32 = mock_clock_read, .write32 = mock_clock_write };
+	dwc3_qcom_select_utmi_clk(&clock_io, mock_clock_delay);
+	assert(clock_steps == 5u && clock_cfg == 0x80000009u);
+
+	struct prim_gcc_mock gm = {
+		.bcr = GCC_BCR_BLK_ARES,
+		.gdscr = GCC_GDSCR_SW_COLLAPSE,
+		.cfg_rcgr = 0x00100000u,
+	};
+	for (unsigned i = 0; i < 8; i++) gm.cbcr[i] = GCC_CBCR_CLK_OFF;
+	struct dwc3_mmio gcc_io = { .read32 = mock_prim_gcc_read, .write32 = mock_prim_gcc_write, .ctx = &gm };
+
+	assert(gcc_usb30_prim_enable(&gcc_io, 16u));
+	assert(gm.bcr == 0 && gm.cfg_rcgr == GCC_USB30_PRIM_MASTER_CFG_200MHZ);
+	assert(gcc_usb30_prim_powered(&gcc_io, NULL, NULL));
+
+	const struct {
+		uint32_t fuse, initial_rtune, expected_rtune;
+	} calibration_cases[] = {
+		{ 0x00010000u, 0x80u, 0x81u },
+		{ 0x00200000u, 0x81u, 0x80u },
+		{ 0x01000000u, 0x81u, 0x80u },
+		{ UINT32_MAX, 0x80u, 0x80u },
+		{ UINT32_MAX, 0x81u, 0x81u },
+	};
+	for (size_t i = 0; i < sizeof(calibration_cases) / sizeof(calibration_cases[0]); i++) {
+		struct femto_phy_mock pm = {0};
+		pm.regs[SNPS_HSPHY_CTRL_COMMON0 / 4u] = SNPS_HSPHY_SIDDQ;
+		pm.regs[SNPS_HSPHY_RTUNE_SEL / 4u] = calibration_cases[i].initial_rtune;
+		struct dwc3_mmio phy_io = { .read32 = mock_femto_read, .write32 = mock_femto_write, .ctx = &pm };
+		assert(snps_femto_hsphy_init_ovrd(&phy_io, 0x04u, 0x2cu, calibration_cases[i].fuse,
+		    mock_femto_delay));
+		assert(pm.saw_por_hi && pm.saw_por_lo);
+		assert(pm.regs[SNPS_HSPHY_PARAM_OVRD1 / 4u] == 0x04u);
+		assert(pm.regs[SNPS_HSPHY_PARAM_OVRD2 / 4u] == 0x2cu);
+		assert(pm.regs[SNPS_HSPHY_RTUNE_SEL / 4u] == calibration_cases[i].expected_rtune);
+		assert((pm.regs[SNPS_HSPHY_CTRL_COMMON0 / 4u] & SNPS_HSPHY_SIDDQ) == 0);
+		assert((pm.regs[SNPS_HSPHY_REFCLK_CTRL / 4u] & SNPS_HSPHY_REFCLK_MASK) == SNPS_HSPHY_CLKCORE);
+		assert((pm.regs[SNPS_HSPHY_CTRL2 / 4u] & SNPS_HSPHY_USB2_SUSPEND_N_SEL) == 0u);
+		assert(pm.regs[SNPS_HSPHY_CFG0 / 4u] == 0u);
+	}
+
+	struct dwc3_mock dm = { .gctl = (DWC3_GCTL_PRTCAP_HOST << DWC3_GCTL_PRTCAPDIR_SHIFT) };
+	struct dwc3_mmio dwc_io = { .read32 = mock_dwc3_read, .write32 = mock_dwc3_write, .ctx = &dm };
+	assert(dwc3_set_device_mode(&dwc_io));
 	assert(dwc3_gctl_prtcap(dm.gctl) == DWC3_GCTL_PRTCAP_DEVICE);
-	assert((dm.gctl & DWC3_GCTL_DSBLCLKGTNG) != 0);
-	dm.snpsid = 0x12345678u;
-	assert(!dwc3_set_device_mode(&dio, false, &snpsid));
 
-	assert(usbhost_default_monitor(false, 0u, false));
-	assert(!usbhost_default_monitor(false, 0u, true));
-	assert(usbhost_default_monitor(true, 1u, true));
-	assert(!usbhost_default_monitor(true, 0u, false));
+	uint32_t guctl1 = 0x01010000u;
+	assert(dwc31_hs_host_guctl1(guctl1, 0x3136302au) == guctl1);
+	assert(dwc31_hs_host_guctl1(guctl1, 0x3137302au) == 0x01210000u);
+	assert(dwc31_hs_host_guctl1(guctl1, 0x3139302au) == 0x01210000u);
+	assert(dwc31_hs_host_guctl1(guctl1, 0u) == guctl1);
+	assert(dwc31_hs_host_guctl1(guctl1, UINT32_MAX) == guctl1);
+	assert(dwc31_hs_host_guctl1(0x01210000u, 0x3139302au) == 0x01210000u);
+	assert(dwc31_usb20_retry_quirk(0x33313130u, DWC31_REVISION_170A, DWC31_VER_TYPE_GA));
+	assert(!dwc31_usb20_retry_quirk(0x55333130u, DWC31_REVISION_170A, DWC31_VER_TYPE_GA));
+	assert(!dwc31_usb20_retry_quirk(0x33313130u, 0x3139302au, DWC31_VER_TYPE_GA));
+	assert(!dwc31_usb20_retry_quirk(0x33313130u, DWC31_REVISION_170A, 0x65613036u));
+	assert(!dwc31_usb20_retry_quirk(0x33313130u, DWC31_REVISION_170A, UINT32_MAX));
+	assert(DWC31_GUCTL3_USB20_RETRY_DISABLE == 0x10000u);
 
-	uint8_t sink_misc = TYPEC_ATTACHED | TYPEC_DEBOUNCED | TYPEC_LOCAL_SOURCE;
-	assert(usbhost_vbus_ready(TYPEC_PARTNER_SINK, sink_misc | TYPEC_VBUS_PRESENT,
-	    TYPEC_VSAFE5V, true, 0u));
-	assert(!usbhost_vbus_ready(TYPEC_PARTNER_SINK, sink_misc, TYPEC_VSAFE0V, true, 0u));
-	assert(usbhost_vbus_ready(TYPEC_PARTNER_SINK, sink_misc | TYPEC_VBUS_PRESENT,
-	    0u, true, DCDC_OTG_HW_ENABLE));
-	assert(!usbhost_vbus_ready(TYPEC_PARTNER_SOURCE, sink_misc | TYPEC_VBUS_PRESENT,
-	    TYPEC_VSAFE5V, true, 0u));
-	assert(usbhost_should_run_host(true, false, TYPEC_PARTNER_SINK,
-	    sink_misc | TYPEC_VBUS_PRESENT, TYPEC_VSAFE5V, true, 0u));
-	assert(!usbhost_should_run_host(true, true, TYPEC_PARTNER_SINK,
-	    sink_misc | TYPEC_VBUS_PRESENT, TYPEC_VSAFE5V, true, 0u));
-	assert(!usbhost_should_run_host(false, false, TYPEC_PARTNER_SINK,
-	    sink_misc | TYPEC_VBUS_PRESENT, TYPEC_VSAFE5V, true, 0u));
+	uint64_t since = 0;
+	uint32_t connected = XHCI_PORTSC_CCS | XHCI_PORTSC_PP;
+	assert(!xhci_root_port_debounced(connected | XHCI_PORTSC_CSC, 1000u, &since));
+	assert(!xhci_root_port_debounced(connected, 2000u, &since));
+	assert(!xhci_root_port_debounced(connected, 101999u, &since));
+	assert(xhci_root_port_debounced(connected, 102000u, &since));
+	assert(!xhci_root_port_debounced(connected | XHCI_PORTSC_CSC, 102001u, &since));
+	assert(!xhci_root_port_debounced(connected, 103000u, &since));
+	assert(!xhci_root_port_debounced(XHCI_PORTSC_PP, 203000u, &since));
+	assert(!xhci_root_port_debounced(connected, 204000u, &since));
+	assert(!xhci_root_port_debounced(connected | XHCI_PORTSC_OCA, 304000u, &since));
+}
 
-	assert(xhci_port_hotplug_action(XHCI_PORTSC_PP, false, false) == XHCI_PORT_ACTION_NONE);
-	assert(xhci_port_hotplug_action(XHCI_PORTSC_PP | XHCI_PORTSC_CCS | XHCI_PORTSC_CSC,
-	    false, false) == XHCI_PORT_ACTION_ATTACH);
-	assert(xhci_port_hotplug_action(XHCI_PORTSC_PP | XHCI_PORTSC_CCS,
-	    false, true) == XHCI_PORT_ACTION_NONE);
-	assert(xhci_port_hotplug_action(XHCI_PORTSC_PP | XHCI_PORTSC_CCS | XHCI_PORTSC_OCA,
-	    false, false) == XHCI_PORT_ACTION_NONE);
-	assert(xhci_port_hotplug_action(XHCI_PORTSC_PP | XHCI_PORTSC_CSC,
-	    false, false) == XHCI_PORT_ACTION_CLEAR_CHANGES);
-	assert(xhci_port_hotplug_action(XHCI_PORTSC_PP | XHCI_PORTSC_CCS | XHCI_PORTSC_PED,
-	    true, true) == XHCI_PORT_ACTION_NONE);
-	assert(xhci_port_hotplug_action(XHCI_PORTSC_PP | XHCI_PORTSC_CSC,
-	    true, true) == XHCI_PORT_ACTION_DETACH);
-	assert(xhci_port_hotplug_action(XHCI_PORTSC_PP | XHCI_PORTSC_CCS | XHCI_PORTSC_PED | XHCI_PORTSC_OCA,
-	    true, true) == XHCI_PORT_ACTION_DETACH);
-	assert(xhci_port_hotplug_action(XHCI_PORTSC_PP | XHCI_PORTSC_CCS | XHCI_PORTSC_PED | XHCI_PORTSC_CSC,
-	    true, true) == XHCI_PORT_ACTION_REATTACH);
-	assert(xhci_port_hotplug_action(XHCI_PORTSC_PP | XHCI_PORTSC_CCS,
-	    true, true) == XHCI_PORT_ACTION_REATTACH);
-	assert(xhci_port_hotplug_action(XHCI_PORTSC_PP | XHCI_PORTSC_CCS | XHCI_PORTSC_PED | XHCI_PORTSC_PRC,
-	    true, true) == XHCI_PORT_ACTION_CLEAR_CHANGES);
+static void
+test_xhci_hub_routing_and_composite(void)
+{
+	/* Multi-tier xHCI Route String + TT routing for FS/LS device behind HS Hub. */
+	uint32_t r1 = xhci_route_append(0u, 0u, 3u);
+	uint32_t r2 = xhci_route_append(r1, 1u, 2u);
+	assert(r1 == 0x00003u && r2 == 0x00023u);
+	assert(xhci_route_append(0u, 0u, 20u) == 0x0000fu);
 
-	static uint8_t dma[XHCI_DMA_POOL_SIZE] __attribute__((aligned(64)));
-	struct hotplug_xhci_mock hm = {
-		.portsc = {
-			XHCI_PORTSC_PP | XHCI_PORTSC_CCS | XHCI_PORTSC_CSC | XHCI_PORTSC_PRC,
-			XHCI_PORTSC_PP,
-		},
-		.usbcmd = XHCI_CMD_RUN,
-		.usbsts = 0,
+	assert(usb_hub_port_speed(USB_HUB_STAT_LOW_SPEED) == XHCI_SPEED_LOW);
+	assert(usb_hub_port_speed(USB_HUB_STAT_HIGH_SPEED) == XHCI_SPEED_HIGH);
+	assert(usb_hub_port_speed(USB_HUB_STAT_CONNECTION | USB_HUB_STAT_ENABLE) == XHCI_SPEED_FULL);
+
+	uint8_t ctx64[33u * 64u];
+	struct xhci_dev_route fs_behind_hs = {
+		.root_port = 1u,
+		.speed = XHCI_SPEED_FULL,
+		.route_str = r1,
+		.tt_hub_slot = 2u,
+		.tt_port = 3u,
 	};
-	struct xhci_probe_info info = {
-		.caplength = 0x20u,
-		.hciversion = 0x0110u,
-		.max_slots = 8u,
-		.max_intrs = 1u,
-		.max_ports = 2u,
-		.hccparams1 = XHCI_HCC_CSZ,
-		.dboff = 0x480u,
-		.rtsoff = 0x440u,
+	xhci_build_address_input_ctx_route(ctx64, true, &fs_behind_hs, 8u, 0x80200000ull);
+	const uint32_t *slot = (const uint32_t *)(const void *)(ctx64 + 64u);
+	assert((slot[0] & 0xfffffu) == 0x3u);
+	assert(((slot[0] >> 20) & 0xfu) == XHCI_SPEED_FULL);
+	assert(((slot[1] >> 16) & 0xffu) == 1u);
+	assert((slot[2] & 0xffu) == 2u && ((slot[2] >> 8) & 0xffu) == 3u);
+
+	/* Configure Hub Slot + Interrupt IN endpoint. */
+	struct xhci_dev_route hub_route = {
+		.root_port = 1u,
+		.speed = XHCI_SPEED_HIGH,
+		.is_hub = true,
+		.num_ports = 4u,
+		.ttt = 2u,
+		.mtt = true,
 	};
-	struct dwc3_mmio hio = {
-		.read32 = mock_hotplug_read,
-		.write32 = mock_hotplug_write,
-		.ctx = &hm,
+	struct xhci_ep_cfg hub_ep = {
+		.ep_addr = 0x81u,
+		.ep_type = XHCI_EP_TYPE_INT_IN,
+		.max_packet_size = 1u,
+		.bInterval = 12u,
+		.ring_phys = 0x80201000ull,
 	};
-	struct xhci_ctrl ctrl;
-	assert(xhci_ctrl_init(&ctrl, &hio, &info, dma, 0x80000000ULL, sizeof(dma), NULL, NULL));
-	hm.ctrl = &ctrl;
-	ctrl.running = true;
-	ctrl.dcbaa->entries[1] = ctrl.dev_ctx_pa;
-	ctrl.intr_slot_id = 1u;
-	ctrl.intr_configured = true;
-	ctrl.intr_pending = true;
-	ctrl.bulk_slot_id = 1u;
-	ctrl.bulk_configured = true;
+	assert(xhci_build_configure_eps_ctx(ctx64, true, &hub_route, &hub_ep, 1u));
+	assert((slot[0] & (1u << 26)) != 0 && (slot[0] & (1u << 25)) != 0);
+	assert(((slot[1] >> 24) & 0xffu) == 4u);
+	assert(((slot[2] >> 16) & 0x3u) == 2u);
 
-	uint8_t comp = 0;
-	assert(xhci_disable_slot(&ctrl, 1u, 16u, &comp));
-	assert(hm.saw_disable_slot && hm.disabled_slot_id == 1u && comp == XHCI_TRB_COMP_SUCCESS);
-	assert(ctrl.dcbaa->entries[1] == 0);
-	assert(!ctrl.intr_configured && !ctrl.intr_pending && ctrl.intr_slot_id == 0);
-	assert(!ctrl.bulk_configured && ctrl.bulk_slot_id == 0);
+	/* Configure Bulk IN + Bulk OUT pair for Mass Storage. */
+	struct xhci_dev_route msc_route = { .root_port = 1u, .speed = XHCI_SPEED_HIGH };
+	struct xhci_ep_cfg msc_eps[2] = {
+		{ .ep_addr = 0x81u, .ep_type = XHCI_EP_TYPE_BULK_IN, .max_packet_size = 512u, .ring_phys = 0x80300000ull },
+		{ .ep_addr = 0x02u, .ep_type = XHCI_EP_TYPE_BULK_OUT, .max_packet_size = 512u, .ring_phys = 0x80300400ull },
+	};
+	assert(xhci_build_configure_eps_ctx(ctx64, true, &msc_route, msc_eps, 2u));
+	const uint32_t *icc = (const uint32_t *)(const void *)ctx64;
+	assert(icc[1] == ((1u << 0) | (1u << 3) | (1u << 4)));
+	assert(((slot[0] >> 27) & 0x1fu) == 4u);
+	const uint32_t *ep_in = (const uint32_t *)(const void *)(ctx64 + 4u * 64u);
+	const uint32_t *ep_out = (const uint32_t *)(const void *)(ctx64 + 5u * 64u);
+	assert(((ep_in[1] >> 3) & 7u) == XHCI_EP_TYPE_BULK_IN && (ep_in[1] >> 16) == 512u);
+	assert(((ep_out[1] >> 3) & 7u) == XHCI_EP_TYPE_BULK_OUT && (ep_out[1] >> 16) == 512u);
 
-	xhci_port_clear_changes(&ctrl, 0u);
-	assert((hm.portsc[0] & XHCI_PORTSC_CHANGE_MASK) == 0);
-	assert((hm.portsc[0] & (XHCI_PORTSC_PP | XHCI_PORTSC_CCS)) == (XHCI_PORTSC_PP | XHCI_PORTSC_CCS));
+	/* Recovery TRBs. */
+	struct xhci_trb re = xhci_trb_reset_ep(3u, 5u, false);
+	assert(xhci_trb_type(&re) == XHCI_TRB_TYPE_RESET_EP && xhci_trb_slot_id(&re) == 3u && xhci_trb_ep_id(&re) == 5u);
+	struct xhci_trb dq = xhci_trb_set_tr_deq(3u, 5u, 0x80300040ull, 1u);
+	assert(xhci_trb_type(&dq) == XHCI_TRB_TYPE_SET_TR_DEQ && dq.param == 0x80300041ull);
+	struct xhci_trb ds = xhci_trb_disable_slot(4u);
+	assert(xhci_trb_type(&ds) == XHCI_TRB_TYPE_DISABLE_SLOT && xhci_trb_slot_id(&ds) == 4u);
 
-	hm.halt_never = true;
-	ctrl.running = true;
-	ctrl.intr_configured = true;
-	ctrl.bulk_configured = true;
-	assert(!xhci_ctrl_stop(&ctrl, 4u));
-	assert(!ctrl.running && !ctrl.intr_configured && !ctrl.bulk_configured);
+	/* UTF-16LE String Descriptor decode. */
+	static const uint8_t str_desc[] = { 16, USB_DESC_STRING, 'U', 0, 'S', 0, 'B', 0, ' ', 0, 'H', 0, 'u', 0, 'b', 0 };
+	char s_out[32];
+	assert(usb_decode_string_desc(str_desc, sizeof(str_desc), s_out, sizeof(s_out)) == 7u);
+	assert(strcmp(s_out, "USB Hub") == 0);
+
+	/* Composite wireless dongle config (Interface 0 = Boot Kbd, Interface 1 = Boot Mouse). */
+	static const uint8_t combo_cfg[] = {
+		9, USB_DESC_CONFIGURATION, 59, 0, 2, 1, 0, 0xa0, 50,
+		9, USB_DESC_INTERFACE, 0, 0, 1, USB_CLASS_HID, USB_HID_SUBCLASS_BOOT, USB_HID_PROTO_KEYBOARD, 0,
+		9, USB_DESC_HID, 0x11, 0x01, 0, 1, 0x22, 63, 0,
+		7, USB_DESC_ENDPOINT, 0x81, 0x03, 8, 0, 8,
+		9, USB_DESC_INTERFACE, 1, 0, 1, USB_CLASS_HID, USB_HID_SUBCLASS_BOOT, USB_HID_PROTO_MOUSE, 0,
+		9, USB_DESC_HID, 0x11, 0x01, 0, 1, 0x22, 52, 0,
+		7, USB_DESC_ENDPOINT, 0x82, 0x03, 8, 0, 4,
+	};
+	struct usb_parsed_config pc = usb_parse_config(combo_cfg, sizeof(combo_cfg));
+	assert(pc.kbd.found && pc.kbd.ep_addr == 0x81u && pc.kbd.is_boot_kbd);
+	assert(pc.mouse.found && pc.mouse.ep_addr == 0x82u && pc.mouse.is_boot_mouse);
+	assert(!pc.msc.found && !pc.hub.found);
+
+	/* Boot Mouse 4-byte packet + 16-bit Report-ID Mouse packet. */
+	const uint8_t boot_m[4] = { 0x01u, 0xfeu, 0x05u, 0xffu }; /* Left click, dx=-2, dy=+5, wheel=-1 */
+	struct usb_hid_mouse_event mev = usb_hid_mouse_parse_report(boot_m, sizeof(boot_m), 0u, false);
+	assert(mev.valid && mev.buttons == 1u && mev.dx == -2 && mev.dy == 5 && mev.wheel == -1);
+
+	const uint8_t rpt16_m[7] = { 0x02u, 0x02u, 0xfe, 0xff, 0x10, 0x00, 0x01 }; /* ID=2, Right click, dx=-2, dy=+16, wheel=+1 */
+	mev = usb_hid_mouse_parse_report(rpt16_m, sizeof(rpt16_m), 0x02u, true);
+	assert(mev.valid && mev.buttons == 2u && mev.dx == -2 && mev.dy == 16 && mev.wheel == 1);
+	/* Wrong Report ID ignored. */
+	assert(!usb_hid_mouse_parse_report(rpt16_m, sizeof(rpt16_m), 0x05u, true).valid);
+
+	/* Non-boot HID mouse + vendor HID must NOT be misclassified as keyboard by usb_parse_config. */
+	static const uint8_t mouse_plus_vendor_cfg[] = {
+		9, USB_DESC_CONFIGURATION, 59, 0, 2, 1, 0, 0xa0, 50,
+		9, USB_DESC_INTERFACE, 0, 0, 1, USB_CLASS_HID, USB_HID_SUBCLASS_BOOT, USB_HID_PROTO_MOUSE, 0,
+		9, USB_DESC_HID, 0x11, 0x01, 0, 1, 0x22, 64, 0,
+		7, USB_DESC_ENDPOINT, 0x81, 0x03, 8, 0, 4,
+		9, USB_DESC_INTERFACE, 1, 0, 1, USB_CLASS_HID, 0, 0, 0,
+		9, USB_DESC_HID, 0x11, 0x01, 0, 1, 0x22, 32, 0,
+		7, USB_DESC_ENDPOINT, 0x82, 0x03, 64, 0, 8,
+	};
+	struct usb_parsed_config mpc = usb_parse_config(mouse_plus_vendor_cfg, sizeof(mouse_plus_vendor_cfg));
+	assert(mpc.has_hid && mpc.mouse.found && !mpc.kbd.found);
+
+	/* 16-bit buttons (2 bytes) + 16-bit signed X/Y + 8-bit wheel gaming mouse layout. */
+	static const uint8_t gaming_mouse_rdesc[] = {
+		0x05, 0x01, 0x09, 0x02, 0xa1, 0x01,
+		0x09, 0x01, 0xa1, 0x00,
+		0x05, 0x09, 0x19, 0x01, 0x29, 0x10, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x10, 0x81, 0x02,
+		0x05, 0x01, 0x16, 0x01, 0x80, 0x26, 0xff, 0x7f, 0x75, 0x10, 0x95, 0x02, 0x19, 0x30, 0x29, 0x31, 0x81, 0x06,
+		0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06,
+		0xc0, 0xc0,
+	};
+	struct usb_hid_mouse_layout gml = usb_hid_find_mouse_layout(gaming_mouse_rdesc, sizeof(gaming_mouse_rdesc));
+	assert(gml.found && gml.report_id == 0u && gml.xy_16bit && gml.has_wheel && gml.x_bit_off == 16u && gml.y_bit_off == 32u);
+	const uint8_t gmpkt[7] = { 0x05, 0x00, 0xf6, 0xff, 0x2c, 0x01, (uint8_t)(-2) };
+	mev = usb_hid_mouse_parse_report_layout(&gml, gmpkt, sizeof(gmpkt));
+	assert(mev.valid && mev.buttons == 0x05u && mev.dx == -10 && mev.dy == 300 && mev.wheel == -2 && mev.pan == 0);
+
+	/* 12-bit signed packed X/Y + Report ID 2 + 5 buttons + Wheel + AC Pan. */
+	static const uint8_t mouse12_rdesc[] = {
+		0x05, 0x01, 0x09, 0x02, 0xa1, 0x01,
+		0x85, 0x02,
+		0x09, 0x01, 0xa1, 0x00,
+		0x05, 0x09, 0x19, 0x01, 0x29, 0x05, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x05, 0x81, 0x02,
+		0x75, 0x03, 0x95, 0x01, 0x81, 0x01,
+		0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x16, 0x01, 0xf8, 0x26, 0xff, 0x07, 0x75, 0x0c, 0x95, 0x02, 0x81, 0x06,
+		0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06,
+		0x05, 0x0c, 0x0a, 0x38, 0x02, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06,
+		0xc0, 0xc0,
+	};
+	struct usb_hid_mouse_layout m12 = usb_hid_find_mouse_layout(mouse12_rdesc, sizeof(mouse12_rdesc));
+	assert(m12.found && m12.report_id == 2u && !m12.xy_16bit && m12.x_bit_size == 12u && m12.has_wheel && m12.has_pan);
+	uint32_t x12 = (uint32_t)(-15) & 0xfffu;
+	uint32_t y12 = 250u & 0xfffu;
+	uint32_t packed = x12 | (y12 << 12);
+	const uint8_t m12pkt[7] = { 0x02, 0x03, (uint8_t)(packed & 0xffu), (uint8_t)((packed >> 8) & 0xffu),
+		(uint8_t)((packed >> 16) & 0xffu), 0x01, (uint8_t)(-4) };
+	mev = usb_hid_mouse_parse_report_layout(&m12, m12pkt, sizeof(m12pkt));
+	assert(mev.valid && mev.buttons == 0x03u && mev.dx == -15 && mev.dy == 250 && mev.wheel == 1 && mev.pan == -4);
+
+	/* Mouse without wheel: 4th vendor/padding byte must NOT emit phantom scroll. */
+	static const uint8_t nowheel_rdesc[] = {
+		0x05, 0x01, 0x09, 0x02, 0xa1, 0x01,
+		0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x03, 0x81, 0x02,
+		0x75, 0x05, 0x95, 0x01, 0x81, 0x01,
+		0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x02, 0x81, 0x06,
+		0x75, 0x08, 0x95, 0x01, 0x81, 0x01,
+		0xc0,
+	};
+	struct usb_hid_mouse_layout nwl = usb_hid_find_mouse_layout(nowheel_rdesc, sizeof(nowheel_rdesc));
+	assert(nwl.found && !nwl.has_wheel);
+	const uint8_t nwpkt[4] = { 0x01, 0x04, 0xfc, 0x7f };
+	mev = usb_hid_mouse_parse_report_layout(&nwl, nwpkt, sizeof(nwpkt));
+	assert(mev.valid && mev.buttons == 1u && mev.dx == 4 && mev.dy == -4 && mev.wheel == 0 && mev.pan == 0);
+}
+
+static void
+test_usb_msc_and_partitions(void)
+{
+	uint8_t cdb[16];
+	uint8_t len = scsi_cdb_rw10(cdb, false, 0x00010203u, 0x0080u);
+	assert(len == 10u && cdb[0] == SCSI_OP_READ10 && cdb[2] == 0x00 && cdb[3] == 0x01 &&
+	    cdb[4] == 0x02 && cdb[5] == 0x03 && cdb[7] == 0x00 && cdb[8] == 0x80);
+
+	struct usb_msc_cbw cbw;
+	usb_msc_build_cbw(&cbw, 42u, 65536u, true, 0u, cdb, len);
+	assert(cbw.signature == USB_MSC_CBW_SIGNATURE && cbw.tag == 42u &&
+	    cbw.data_length == 65536u && cbw.flags == USB_MSC_CBW_FLAG_IN && cbw.cb_length == 10u);
+
+	struct usb_msc_csw csw = {
+		.signature = USB_MSC_CSW_SIGNATURE,
+		.tag = 42u,
+		.data_residue = 0u,
+		.status = USB_MSC_CSW_OK,
+	};
+	assert(usb_msc_csw_valid(&csw, 42u, 65536u));
+	assert(!usb_msc_csw_valid(&csw, 43u, 65536u));
+	csw.data_residue = 70000u;
+	assert(!usb_msc_csw_valid(&csw, 42u, 65536u));
+
+	/* READ CAPACITY(10) normal & >2 TiB upgrade to READ CAPACITY(16). */
+	uint8_t cap10[8] = { 0x00, 0x1d, 0xff, 0xff, 0x00, 0x00, 0x02, 0x00 }; /* 0x1e0000 blocks x 512B */
+	uint64_t nblk = 0;
+	uint32_t bsz = 0;
+	bool need16 = false;
+	assert(scsi_parse_read_capacity10(cap10, &nblk, &bsz, &need16));
+	assert(nblk == 0x1e0000ull && bsz == 512u && !need16);
+
+	uint8_t cap10_max[8] = { 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x02, 0x00 };
+	assert(scsi_parse_read_capacity10(cap10_max, &nblk, &bsz, &need16) && need16);
+
+	uint8_t cap16[32] = { 0 };
+	cap16[3] = 0x01; cap16[7] = 0xff; /* last_lba = 0x1000000ff */
+	cap16[10] = 0x02; /* 512B */
+	assert(scsi_parse_read_capacity16(cap16, &nblk, &bsz));
+	assert(nblk == 0x100000100ull && bsz == 512u);
+
+	/* INQUIRY parsing. */
+	uint8_t inq[36] = { 0x00, 0x80 };
+	memcpy(inq + 8, "SanDisk ", 8);
+	memcpy(inq + 16, "Ultra USB 3.0   ", 16);
+	struct usb_msc_inquiry_info ii;
+	assert(scsi_parse_inquiry(inq, sizeof(inq), &ii));
+	assert(ii.pdt == 0u && ii.removable && strcmp(ii.vendor, "SanDisk") == 0 &&
+	    strcmp(ii.product, "Ultra USB 3.0") == 0);
+
+	/* MBR partition parsing + superfloppy FAT32 rejection + GPT parsing. */
+	uint8_t mbr[512] = { 0 };
+	mbr[510] = 0x55; mbr[511] = 0xaa;
+	mbr[446 + 4] = 0x0cu; /* FAT32 LBA */
+	mbr[446 + 8] = 0x00; mbr[446 + 9] = 0x08; /* start LBA 2048 */
+	mbr[446 + 12] = 0x00; mbr[446 + 13] = 0x00; mbr[446 + 14] = 0x10; /* 0x100000 blocks */
+	struct usb_msc_partition parts[USB_MSC_MAX_PARTS];
+	bool is_gpt = false;
+	assert(usb_msc_parse_mbr(mbr, 0x200000ull, parts, USB_MSC_MAX_PARTS, &is_gpt) == 1u);
+	assert(!is_gpt && parts[0].start_lba == 2048u && parts[0].num_blocks == 0x100000u && parts[0].mbr_type == 0x0cu);
+
+	uint8_t fat32_vbr[512] = { 0xeb, 0x58, 0x90 };
+	memcpy(fat32_vbr + 82, "FAT32   ", 8);
+	fat32_vbr[510] = 0x55; fat32_vbr[511] = 0xaa;
+	assert(usb_msc_parse_mbr(fat32_vbr, 0x200000ull, parts, USB_MSC_MAX_PARTS, &is_gpt) == 0u && !is_gpt);
+
+	mbr[446 + 4] = 0xeeu; /* Protective GPT MBR */
+	assert(usb_msc_parse_mbr(mbr, 0x200000ull, parts, USB_MSC_MAX_PARTS, &is_gpt) == 0u && is_gpt);
+
+	uint8_t gpt_hdr[512] = { 0 };
+	memcpy(gpt_hdr, "EFI PART", 8);
+	gpt_hdr[12] = 92; /* header size */
+	gpt_hdr[72] = 2;  /* entries_lba = 2 */
+	gpt_hdr[80] = 4;  /* entry_count = 4 */
+	gpt_hdr[84] = 128; /* entry_size = 128 */
+	uint64_t elba = 0; uint32_t ecnt = 0, esz = 0;
+	assert(usb_msc_parse_gpt_header(gpt_hdr, sizeof(gpt_hdr), 0x200000ull, &elba, &ecnt, &esz));
+	assert(elba == 2u && ecnt == 4u && esz == 128u);
+
+	uint8_t gpt_ent[512] = { 0 };
+	gpt_ent[0] = 0xa2; /* non-zero Type GUID for entry 0 */
+	gpt_ent[32] = 0x00; gpt_ent[33] = 0x08; /* first = 2048 */
+	gpt_ent[40] = 0xff; gpt_ent[41] = 0x0f; /* last = 4095 */
+	assert(usb_msc_parse_gpt_entries(gpt_ent, sizeof(gpt_ent), 4u, 128u, 0x200000ull,
+	    parts, USB_MSC_MAX_PARTS) == 1u);
+	assert(parts[0].start_lba == 2048u && parts[0].num_blocks == 2048u);
+
+	/* Handoff & input struct invariants + DRP detached log spam suppression. */
+	assert(sizeof(struct hakios_touch) == 24u);
+	assert(HAKIOS_MOUSE_MOVE == 9u && HAKIOS_MOUSE_SCROLL == 10u);
+	assert((HK_USBHOST_MAP_SIZE % HK_USBHOST_PAGE) == 0);
+	assert(offsetof(struct hk_usbhost_handoff, loader_ack) -
+	    offsetof(struct hk_usbhost_handoff, kernel_req) >= 128u);
+	assert(usbhost_log_signature(TYPEC_DETACHED, 0x00u, TYPEC_VSAFE0V, 0) ==
+	    usbhost_log_signature(TYPEC_DETACHED, TYPEC_LOCAL_SOURCE | TYPEC_CC2 | 0x04u, 0x00u, 0));
+	assert(usbhost_log_signature(TYPEC_PARTNER_SINK, TYPEC_CC2, TYPEC_VSAFE5V, 1) !=
+	    usbhost_log_signature(TYPEC_DETACHED, TYPEC_CC2, TYPEC_VSAFE0V, 0));
+	assert(usbhost_log_signature(TYPEC_PARTNER_SINK, TYPEC_LOCAL_SOURCE | TYPEC_VBUS_PRESENT, TYPEC_VSAFE5V, 1) ==
+	    usbhost_log_signature(TYPEC_PARTNER_SINK, TYPEC_DEBOUNCED | TYPEC_VBUS_PRESENT, TYPEC_VSAFE5V, 1));
+}
+
+static void
+test_usb_msc_recovery(void)
+{
+	for (unsigned count = 0; count <= USB_MSC_MAX_PARTS; count++) {
+		for (unsigned i = 0; i < count; i++)
+			assert(usb_msc_publish_slice(i, count) == i + 1u);
+		assert(usb_msc_publish_slice(count, count) == 0u);
+	}
+
+	struct usb_msc_sense_info si;
+	uint8_t fixed_ua[18] = { 0x70, 0, SCSI_SK_UNIT_ATTENTION, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0x29, 0x00 };
+	assert(scsi_parse_sense(fixed_ua, sizeof(fixed_ua), &si));
+	assert(si.response_code == 0x70u && si.sense_key == SCSI_SK_UNIT_ATTENTION &&
+	    si.asc == 0x29u && si.ascq == 0x00u);
+	assert(scsi_classify_sense(&si) == USB_MSC_SENSE_RETRY_IMMEDIATE);
+
+	uint8_t fixed_nomed[18] = { 0xf0, 0, SCSI_SK_NOT_READY, 0, 0, 0, 0, 10, 0, 0, 0, 0, SCSI_ASC_NO_MEDIUM, 0x00 };
+	assert(scsi_parse_sense(fixed_nomed, sizeof(fixed_nomed), &si));
+	assert(si.sense_key == SCSI_SK_NOT_READY && si.asc == SCSI_ASC_NO_MEDIUM);
+	assert(scsi_classify_sense(&si) == USB_MSC_SENSE_NO_MEDIA);
+
+	uint8_t fixed_becoming[18] = { 0x70, 0, SCSI_SK_NOT_READY, 0, 0, 0, 0, 10, 0, 0, 0, 0, SCSI_ASC_NOT_READY, 0x01 };
+	assert(scsi_parse_sense(fixed_becoming, sizeof(fixed_becoming), &si));
+	assert(scsi_classify_sense(&si) == USB_MSC_SENSE_RETRY_DELAY);
+
+	uint8_t desc_aborted[8] = { 0x72, SCSI_SK_ABORTED_CMD, 0x47, 0x00 };
+	assert(scsi_parse_sense(desc_aborted, sizeof(desc_aborted), &si));
+	assert(si.sense_key == SCSI_SK_ABORTED_CMD && si.asc == 0x47u);
+	assert(scsi_classify_sense(&si) == USB_MSC_SENSE_RETRY_IMMEDIATE);
+
+	uint8_t fixed_illegal[18] = { 0x70, 0, SCSI_SK_ILLEGAL_REQ, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0x20, 0x00 };
+	assert(scsi_parse_sense(fixed_illegal, sizeof(fixed_illegal), &si));
+	assert(scsi_classify_sense(&si) == USB_MSC_SENSE_FATAL);
+
+	uint8_t fixed_recov[18] = { 0x70, 0, SCSI_SK_RECOVERED_ERR, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0x00, 0x00 };
+	assert(scsi_parse_sense(fixed_recov, sizeof(fixed_recov), &si));
+	assert(scsi_classify_sense(&si) == USB_MSC_SENSE_OK);
+
+	uint8_t bad_sense[18] = { 0x10 };
+	assert(!scsi_parse_sense(bad_sense, sizeof(bad_sense), &si));
+	assert(!scsi_parse_sense(fixed_ua, 4u, &si));
+
+	uint8_t ctx[33 * 64];
+	struct xhci_dev_route route = {
+		.root_port = 1u,
+		.speed = XHCI_SPEED_HIGH,
+		.route_str = 0x11u,
+	};
+	struct xhci_ep_cfg eps[2] = {
+		{ .ep_addr = 0x81u, .ep_type = XHCI_EP_TYPE_BULK_IN, .max_packet_size = 512u, .ring_phys = 0x80001000ull },
+		{ .ep_addr = 0x02u, .ep_type = XHCI_EP_TYPE_BULK_OUT, .max_packet_size = 512u, .ring_phys = 0x80002000ull },
+	};
+	assert(xhci_build_reconfigure_eps_ctx(ctx, true, &route, eps, 2u, 7u));
+	uint32_t *icc = (uint32_t *)(void *)ctx;
+	uint32_t *slot = (uint32_t *)(void *)(ctx + 64u);
+	uint32_t expected_eps = (1u << xhci_ep_dci(0x81u)) | (1u << xhci_ep_dci(0x02u));
+	assert(icc[0] == expected_eps);
+	assert(icc[1] == (expected_eps | 1u));
+	assert(((slot[0] >> 27) & 0x1fu) == 7u);
 }
 
 int
 main(void)
 {
 	test_typec();
+	test_typec_link_debounce();
+	test_typec_software_cc_debounce();
 	test_source_vbus();
 	test_source_caps();
 	test_capture();
+	test_sink_ready();
 	test_fastcharge_plan();
 	test_fastcharge_apply();
+	test_qc_fixed_plan();
 	test_pd_negotiation();
 	test_otg_vbus_apply();
 	test_dwc3_xhci();
 	test_gcc_and_qusb2();
 	test_xhci_trbs_and_rings();
-	test_xhci_enumeration();
-	test_xhci_config_and_hid();
-	test_xhci_bulk_and_msc();
-	test_hotplug_and_role_switch();
+	test_typec_drp_and_otg_limit();
+	test_prim_gcc_phy0_and_device_mode();
+	test_xhci_hub_routing_and_composite();
+	test_usb_msc_and_partitions();
+	test_usb_msc_recovery();
 	puts("usbhost PM8150B tests passed");
 	return 0;
 }

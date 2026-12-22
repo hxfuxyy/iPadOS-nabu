@@ -1,10 +1,13 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace hakios::metal {
@@ -106,15 +109,17 @@ public:
 
 private:
     friend class Gpu;
-    Bo(Gpu& gpu, uint32_t handle, uint64_t size, uint64_t iova, void* cpu)
-        : gpu_(gpu), handle_(handle), size_(size), iova_(iova), cpu_(cpu) {}
+    Bo(Gpu& gpu, uint32_t handle, uint64_t size, uint64_t iova, void* cpu, uint32_t flags = 0)
+        : gpu_(gpu), handle_(handle), size_(size), iova_(iova), cpu_(cpu), flags_(flags) {}
     Gpu& gpu_;
     uint32_t handle_;
     uint64_t size_;
     uint64_t iova_;
     void* cpu_;
+    uint32_t flags_ = 0;
     bool owned_ = true;
     bool counted_ = false;
+    bool poolable_ = false;
 };
 
 struct BoUse {
@@ -127,22 +132,40 @@ void forgetSurfaceBuffers(const class Gpu* gpu);
 class Gpu {
 public:
     explicit Gpu(std::unique_ptr<Transport> transport) : t_(std::move(transport)) {}
-    ~Gpu() { forgetSurfaceBuffers(this); }
+    ~Gpu();
+
+    class QueueHold {
+    public:
+        explicit QueueHold(Gpu& gpu);
+        ~QueueHold();
+        QueueHold(const QueueHold&) = delete;
+        QueueHold& operator=(const QueueHold&) = delete;
+
+    private:
+        Gpu& gpu_;
+    };
 
     int param(uint32_t which, uint64_t* value);
     uint32_t chipId();
     uint64_t faults();
 
-    std::unique_ptr<Bo> newBo(uint64_t size, uint32_t flags, int* error);
+    void setPoolEnabled(bool on) { poolEnabled_ = on; }
+    bool poolEnabled() const { return poolEnabled_; }
+
+    std::unique_ptr<Bo> newBo(uint64_t size, uint32_t flags, int* error, bool zero = true, bool* reused = nullptr);
     uint64_t allocatedBytes() const { return allocated_.load(std::memory_order_relaxed); }
     std::unique_ptr<Bo> surfaceBo(uint32_t surfaceId, SurfaceInfo* info, int* error);
     void disown(std::unique_ptr<Bo> bo);
+    void disown(Bo& bo);
 
     int newQueue(uint32_t priority, uint32_t* id);
     void closeQueue(uint32_t id);
 
     int submit(uint32_t queue, const Bo& commands, uint32_t offsetBytes, uint32_t words, const std::vector<BoUse>& uses,
                uint32_t* fence);
+    int submit(uint32_t queue, const Bo& commands, const std::vector<std::pair<uint32_t, uint32_t>>& runs, const std::vector<BoUse>& uses,
+               uint32_t* fence);
+    static constexpr size_t kMaxSubmitCmds = 128;
 
     int wait(uint32_t queue, uint32_t fence, int64_t timeoutNs);
 
@@ -153,7 +176,22 @@ public:
 
 private:
     friend class Bo;
+    struct PooledBo {
+        uint32_t handle;
+        uint32_t flags;
+        uint64_t size;
+        uint64_t iova;
+        void* cpu;
+    };
+    std::mutex queuesLock_;
+    std::condition_variable queuesGone_;
+    uint32_t queues_ = 0;
     std::atomic<uint64_t> allocated_{0};
+    std::mutex poolLock_;
+    std::vector<PooledBo> pool_;
+    uint64_t poolBytes_ = 0;
+    bool poolEnabled_ = false;
+    bool closing_ = false;
     void release(Bo& bo);
     std::unique_ptr<Transport> t_;
 };

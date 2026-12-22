@@ -41,6 +41,12 @@ mach_absolute_time(void)
 	return (uint64_t)t.tv_sec * NSEC_PER_SEC + (uint64_t)t.tv_nsec;
 }
 
+uint64_t
+mach_continuous_time(void)
+{
+	return mach_absolute_time();
+}
+
 /* (absolute time is nanoseconds here) */
 void
 clock_interval_to_deadline(uint32_t interval, uint32_t scale, uint64_t *deadline)
@@ -919,5 +925,9 @@ set_as_root(const char *name, int32_t value)
 /* Display policy is supplied by backlight.c in its driver tests. */
 bool fake_display_dark;
 __attribute__((weak)) bool hakios_display_dark(void) { return fake_display_dark; }
+__attribute__((weak)) bool hakios_audio_busy(void) { return false; }
+__attribute__((weak)) void hakios_audio_activity(void) {}
+__attribute__((weak)) void hakios_audio_session(unsigned route __unused, bool running __unused) {}
 __attribute__((weak)) int hakios_display_wake_event;
 __attribute__((weak)) void hakios_ddr_set_screen_off(bool off __unused) {}
+__attribute__((weak)) void hakios_sleep_note_wake(uint32_t reason __unused) {}

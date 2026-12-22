@@ -174,6 +174,27 @@ scm_limits(void)
 	retry_reset(); reply_count = 1; invocation_us = SCM_TIMEOUT_US;
 	CHECK(retry_run() == SCM_GAVE_UP && sent_count == 1);
 }
+static void
+dcvs_policy(void)
+{
+	const uint32_t speeds[7] = { 0, 257000, 345000, 427000, 499000, 585000, 675000 };
+	uint32_t down = 0;
+	bool reset = false;
+	const uint64_t ticks_6ms = 6000ull * 192 / 10;
+	const uint64_t ticks_2ms = 2000ull * 192 / 10;
+	const uint64_t ticks_5ms = 5000ull * 192 / 10;
+
+	CHECK(adreno_dcvs_next_level(4, 6, speeds, 16000000ull, ticks_6ms, ticks_6ms, &down, &reset) == 6 && reset && down == 0);
+	CHECK(adreno_dcvs_next_level(4, 6, speeds, 16000000ull, ticks_2ms, ticks_2ms, &down, &reset) == 4 && !reset);
+	CHECK(adreno_dcvs_next_level(4, 6, speeds, 16000000ull, ticks_2ms * 7, ticks_2ms, &down, &reset) == 6 && reset && down == 0);
+	CHECK(adreno_dcvs_next_level(4, 6, speeds, 8000000ull, ticks_2ms * 3, ticks_2ms, &down, &reset) == 4 && !reset);
+	CHECK(adreno_dcvs_next_level(6, 6, speeds, 100000000ull, ticks_2ms, ticks_2ms, &down, &reset) == 6 && reset && down == 1);
+	CHECK(adreno_dcvs_next_level(6, 6, speeds, 100000000ull, ticks_2ms, ticks_2ms, &down, &reset) == 6 && reset && down == 2);
+	CHECK(adreno_dcvs_next_level(6, 6, speeds, 100000000ull, ticks_2ms, ticks_2ms, &down, &reset) == 5 && reset && down == 0);
+	CHECK(adreno_dcvs_next_level(5, 6, speeds, 100000000ull, ticks_2ms, ticks_5ms, &down, &reset) == 6 && reset && down == 0);
+	down = 2;
+	CHECK(adreno_dcvs_next_level(6, 4, speeds, 10000000ull, 0, 0, &down, &reset) == 4 && reset && down == 0);
+}
 int
 main(int argc, char **argv)
 {
@@ -181,6 +202,7 @@ main(int argc, char **argv)
 		{ "scm_resumes", scm_resumes }, { "scm_waitq", scm_waitq }, { "scm_limits", scm_limits },
 		{ "zap_layout", zap_layout }, { "zap_bad_metadata", zap_bad_metadata },
 		{ "sqe_versions", sqe_versions }, { "stream_ownership", stream_ownership },
+		{ "dcvs_policy", dcvs_policy },
 	};
 	if (argc < 2) { for (unsigned i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) { puts(tests[i].name); } return 0; }
 	for (unsigned i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {

@@ -1,10 +1,8 @@
 /*
- * The battery's driver itself (drivers/board/battery.c), run as a host program. The
- * loader keeps the firmware's charger drivers and publishes what they say in a page of memory, written
- * while the kernel runs; the kernel only reads it. So the model here is that page, as a loader would
- * write it: whole, in the middle of an update, with values that cannot be, or not there at all.
+ * Host test of drivers/board/battery.c. The loader publishes the charger state in a memory page the
+ * kernel only reads; the model is that page: whole, mid-update, with impossible values, or missing.
  *
- *   battery_driver_test SCENARIO      one scenario a process: the driver keeps its state in statics
+ * battery_driver_test SCENARIO: one scenario a process, the driver keeps its state in statics
  */
 #include <time.h>
 #include <unistd.h>
@@ -544,6 +542,14 @@ dark_sleep_summary(void)
 	thread_wakeup(&hakios_display_wake_event);
 	WAIT_FOR(logged("sleep_key: battery: dark"), 1000);
 	CHECK(logged("readings, ma avg -60 range -60..-60, mv 3870 -> 3870, external 0"), "the dark summary: %s", log_text);
+
+	struct hakios_sleep_battery snap;
+	int32_t avg = 0;
+	uint32_t samples = 0;
+	CHECK(hakios_battery_sleep_snapshot(&snap) && snap.valid, "sleep snapshot valid");
+	CHECK(snap.charge_mah > 0 && snap.voltage_mv == 3880, "snap charge=%d mv=%d", snap.charge_mah, snap.voltage_mv);
+	CHECK(hakios_battery_sleep_avg_ma(&avg, &samples) && avg == -60 && samples >= 1,
+	    "avg=%d samples=%u", avg, samples);
 }
 
 static void

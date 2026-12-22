@@ -95,6 +95,14 @@ radio_state(struct hakios_sta_state *state)
 {
 	usleep(state_takes_ms * 1000);
 	state->phase = phase;
+	if (phase == HAKIOS_STA_JOINED) {
+		state->security = joined_with.security;
+		state->bss.ssid_length = joined_with.ssid_length;
+		memcpy(state->bss.ssid, joined_with.ssid, joined_with.ssid_length);
+		memcpy(state->bss.bssid, "\x02\x11\x22\x33\x44\x55", 6);
+		state->bss.frequency = 5180;
+		state->bss.rssi = -42;
+	}
 	state_returned = true;
 }
 
@@ -213,10 +221,15 @@ scan(void)
 	CHECK(!hakios_sta_present() && hakios_sta_ask_scan(&what) != 0, "no radio yet: refused");
 	hakios_sta_attach(&radio);
 	CHECK(hakios_sta_present() && had(HAKIOS_STA_POWER, 1), "the radio is there, and on");
+	CHECK(hakios_sta_heard(2, &bss) && !hakios_sta_heard(3, &bss), "boot scan available on attach");
+	networks = 2;
 	CHECK(hakios_sta_ask_scan(&what) == 0, "a scan asked for");
 	WAIT_FOR(had(HAKIOS_STA_SCAN_DONE, 0), 3000);
 	CHECK(had(HAKIOS_STA_SCAN_DONE, 0) && called("scan "), "done: %s", calls);
-	CHECK(hakios_sta_heard(2, &bss) && memcmp(bss.ssid, "net2", 4) == 0 && !hakios_sta_heard(3, &bss), "three networks, by index");
+	CHECK(hakios_sta_heard(1, &bss) && memcmp(bss.ssid, "net1", 4) == 0 && !hakios_sta_heard(2, &bss), "new scan replaces boot scan");
+	CHECK(hakios_sta_ask_power(false) == 0, "power off");
+	WAIT_FOR(had(HAKIOS_STA_POWER, 0), 3000);
+	CHECK(!hakios_sta_heard(0, &bss), "no stale results after power off");
 }
 
 /* a radio that hears more than the list has room for: the list keeps what fits */
@@ -315,7 +328,6 @@ radio_goes(void)
 	CHECK(!called("scan "), "and nothing reached it: %s", calls);
 }
 
-/* the radio switched off while joined: the link said gone first, then the power; off while not joined: the power alone */
 static void
 off_while_joined(void)
 {
@@ -337,12 +349,38 @@ off_while_joined(void)
 	events_n = 0;
 	CHECK(hakios_sta_ask_power(false) == 0, "and off, not joined");
 	WAIT_FOR(had(HAKIOS_STA_POWER, 0), 3000);
-	CHECK(!had(HAKIOS_STA_LINK, 0), "no link to say gone");
+	CHECK(!had(HAKIOS_STA_LINK, 0), "no idle link notification");
 	for (unsigned i = 0; i < 32; i++) {
 		CHECK(hakios_sta_ask_power(false) == 0, "repeat off");
 	}
 	WAIT_FOR(!hakios_sta_busy(), 3000);
 	CHECK(!called("off off "), "duplicate off requests reached the driver");
+}
+
+/* joined: the signal is said a moment after the join and again while joined; never once the link is left */
+static void
+signal_while_joined(void)
+{
+	struct hakios_sta_join home = network("home");
+
+	hakios_sta_attach(&radio);
+	CHECK(hakios_sta_ask_join(&home) == 0, "asked");
+	WAIT_FOR(had(HAKIOS_STA_LINK, 1), 3000);
+	CHECK(!had(HAKIOS_STA_SIGNAL, 0), "no signal at once");
+	WAIT_FOR(had(HAKIOS_STA_SIGNAL, 0), SIGNAL_FIRST_MS + 2000);
+	CHECK(had(HAKIOS_STA_SIGNAL, 0), "signal after the join");
+	CHECK(signal_at != 0, "signal again later");
+	CHECK(hakios_sta_ask_leave() == 0, "leave");
+	WAIT_FOR(had(HAKIOS_STA_LINK, 0), 3000);
+	WAIT_FOR(!hakios_sta_busy(), 3000);
+	CHECK(signal_at == 0, "no signal once left");
+	events_n = 0;
+	phase = HAKIOS_STA_IDLE;
+	join_error = EIO;
+	CHECK(hakios_sta_ask_join(&home) == 0, "asked again");
+	WAIT_FOR(had(HAKIOS_STA_JOIN_DONE, EIO), 3000);
+	WAIT_FOR(!hakios_sta_busy(), 3000);
+	CHECK(signal_at == 0, "no signal after a failed join");
 }
 
 /* the radio's driver refuses to switch: the power is said as it stays */
@@ -452,6 +490,171 @@ enterprise_pmk(void)
 	CHECK(hakios_sta_ask_pmk(pmk) == ENETDOWN, "no PMK for a radio that is off");
 }
 
+static void
+standing_reattach(void)
+{
+	struct hakios_sta_join home = network("home");
+
+	hakios_sta_attach(&radio);
+	CHECK(hakios_sta_ask_join_standing(&home) == 0, "home, standing");
+	WAIT_FOR(had(HAKIOS_STA_LINK, 1), 3000);
+	hakios_sta_attach(NULL);
+	events_n = 0;
+	hakios_sta_attach(&radio);
+	WAIT_FOR(called("join:home join:home "), 3000);
+	CHECK(strstr(calls, "join:home join:home ") != NULL, "rejoined after radio reattach: %s", calls);
+	CHECK(had(HAKIOS_STA_POWER, 1) && had(HAKIOS_STA_JOIN_DONE, 0) && had(HAKIOS_STA_LINK, 1),
+	    "events sent on reattach rejoin");
+}
+
+static void
+standing_lost_scan_rejoin(void)
+{
+	struct hakios_sta_join net = network("net1");
+	struct hakios_sta_scan what = { 0 };
+
+	hakios_sta_attach(&radio);
+	CHECK(hakios_sta_ask_join_standing(&net) == 0, "net1, standing");
+	WAIT_FOR(had(HAKIOS_STA_LINK, 1), 3000);
+	events_n = 0;
+	hakios_sta_lost(ECONNRESET);
+	CHECK(had(HAKIOS_STA_LINK, ECONNRESET), "lost event sent");
+	CHECK(hakios_sta_ask_scan(&what) == 0, "scan asked");
+	WAIT_FOR(called("join:net1 scan join:net1 "), 3000);
+	CHECK(strstr(calls, "join:net1 scan join:net1 ") != NULL, "rejoined after scan heard net1: %s", calls);
+	CHECK(had(HAKIOS_STA_SCAN_DONE, 0) && had(HAKIOS_STA_JOIN_DONE, 0) && had(HAKIOS_STA_LINK, 1),
+	    "scan and rejoin events sent");
+}
+
+static void
+failed_first_standing(void)
+{
+	struct hakios_sta_join home = network("home");
+
+	hakios_sta_attach(&radio);
+	join_error = EACCES;
+	CHECK(hakios_sta_ask_join_standing(&home) == 0, "first standing join fails");
+	WAIT_FOR(had(HAKIOS_STA_JOIN_DONE, EACCES), 3000);
+	join_error = 0;
+	CHECK(hakios_sta_ask_power(false) == 0, "off");
+	WAIT_FOR(called("off "), 3000);
+	CHECK(hakios_sta_ask_power(true) == 0, "on");
+	WAIT_FOR(called("off on "), 3000);
+	usleep(100 * 1000);
+	CHECK(strcmp(calls, "join:home off on ") == 0, "failed first join not saved as standing: %s", calls);
+}
+
+static void
+leave_keeps_standing(void)
+{
+	struct hakios_sta_join home = network("home");
+
+	hakios_sta_attach(&radio);
+	CHECK(hakios_sta_ask_join_standing(&home) == 0, "home, standing");
+	WAIT_FOR(had(HAKIOS_STA_LINK, 1), 3000);
+	CHECK(hakios_sta_ask_leave() == 0, "leave");
+	WAIT_FOR(called("leave "), 3000);
+	CHECK(hakios_sta_ask_power(false) == 0, "off");
+	WAIT_FOR(called("off "), 3000);
+	CHECK(hakios_sta_ask_power(true) == 0, "on");
+	WAIT_FOR(called("on join:home "), 3000);
+	CHECK(strstr(calls, "leave off on join:home ") != NULL, "standing rejoined after leave and power cycle: %s", calls);
+}
+
+static void
+enterprise_clears_standing(void)
+{
+	struct hakios_sta_join home = network("home"), corp = network("corp");
+
+	corp.security = HAKIOS_STA_WPA2_8021X;
+	corp.passphrase_length = 0;
+	hakios_sta_attach(&radio);
+	CHECK(hakios_sta_ask_join_standing(&home) == 0, "home, standing");
+	WAIT_FOR(had(HAKIOS_STA_LINK, 1), 3000);
+	CHECK(hakios_sta_ask_join(&corp) == 0, "802.1X join");
+	WAIT_FOR(called("join:corp "), 3000);
+	CHECK(hakios_sta_ask_power(false) == 0, "off");
+	WAIT_FOR(called("off "), 3000);
+	CHECK(hakios_sta_ask_power(true) == 0, "on");
+	WAIT_FOR(called("off on "), 3000);
+	usleep(100 * 1000);
+	CHECK(strcmp(calls, "join:home join:corp off on ") == 0, "standing cleared after 802.1X join: %s", calls);
+}
+
+static void
+standing_rejoin_state_and_events(void)
+{
+	struct hakios_sta_join home = network("home");
+	struct hakios_sta_state st;
+
+	hakios_sta_attach(&radio);
+	CHECK(hakios_sta_ask_join_standing(&home) == 0, "home, standing");
+	WAIT_FOR(had(HAKIOS_STA_LINK, 1), 3000);
+	CHECK(hakios_sta_ask_power(false) == 0, "off");
+	WAIT_FOR(had(HAKIOS_STA_POWER, 0), 3000);
+	pthread_mutex_lock(&events_lock);
+	events_n = 0;
+	pthread_mutex_unlock(&events_lock);
+	CHECK(hakios_sta_ask_power(true) == 0, "on");
+	WAIT_FOR(had(HAKIOS_STA_LINK, 1), 3000);
+	pthread_mutex_lock(&events_lock);
+	CHECK(events_n == 3 &&
+	    events[0].event == HAKIOS_STA_POWER && events[0].status == 1 &&
+	    events[1].event == HAKIOS_STA_JOIN_DONE && events[1].status == 0 &&
+	    events[2].event == HAKIOS_STA_LINK && events[2].status == 1,
+	    "power-on standing rejoin events: n=%u", events_n);
+	pthread_mutex_unlock(&events_lock);
+	hakios_sta_state(&st);
+	CHECK(st.phase == HAKIOS_STA_JOINED && st.security == HAKIOS_STA_WPA2_PSK &&
+	    st.bss.ssid_length == 4 && memcmp(st.bss.ssid, "home", 4) == 0 && st.bss.rssi == -42,
+	    "standing rejoin state: phase=%d sec=%d rssi=%d", st.phase, st.security, st.bss.rssi);
+}
+
+/* a join still waiting when a leave, power off or detach comes is answered, so wifid does not wait for it */
+static void
+queued_join_dropped(void)
+{
+	struct hakios_sta_join home = network("home");
+	struct hakios_sta_scan what = { 0 };
+
+	hakios_sta_attach(&radio);
+	scan_takes_ms = 300;
+	CHECK(hakios_sta_ask_scan(&what) == 0, "a long scan");
+	WAIT_FOR(called("scan "), 3000);
+	CHECK(hakios_sta_ask_join(&home) == 0 && hakios_sta_ask_leave() == 0, "a join, then a leave");
+	CHECK(had(HAKIOS_STA_JOIN_DONE, ECANCELED), "the dropped join is over");
+	WAIT_FOR(!hakios_sta_busy(), 3000);
+	CHECK(!called("join:"), "never reached the radio: %s", calls);
+
+	events_n = 0;
+	calls[0] = 0;
+	CHECK(hakios_sta_ask_scan(&what) == 0, "another long scan");
+	WAIT_FOR(called("scan "), 3000);
+	CHECK(hakios_sta_ask_join(&home) == 0 && hakios_sta_ask_power(false) == 0, "a join, then off");
+	CHECK(had(HAKIOS_STA_JOIN_DONE, ECANCELED), "dropped by power off");
+	WAIT_FOR(had(HAKIOS_STA_POWER, 0), 3000);
+	CHECK(hakios_sta_ask_power(true) == 0, "on");
+	WAIT_FOR(had(HAKIOS_STA_POWER, 1), 3000);
+
+	events_n = 0;
+	calls[0] = 0;
+	CHECK(hakios_sta_ask_scan(&what) == 0, "a third long scan");
+	WAIT_FOR(called("scan "), 3000);
+	CHECK(hakios_sta_ask_join(&home) == 0, "a join");
+	hakios_sta_attach(NULL);
+	CHECK(had(HAKIOS_STA_JOIN_DONE, ECANCELED), "dropped when the station goes");
+
+	events_n = 0;
+	hakios_sta_attach(&radio);
+	CHECK(hakios_sta_ask_join(&home) == 0, "a join that runs");
+	WAIT_FOR(had(HAKIOS_STA_LINK, 1), 3000);
+	CHECK(!had(HAKIOS_STA_JOIN_DONE, ECANCELED) && had(HAKIOS_STA_JOIN_DONE, 0), "not dropped once begun");
+	CHECK(hakios_sta_ask_leave() == 0, "leave once joined");
+	WAIT_FOR(had(HAKIOS_STA_LINK, 0), 3000);
+	CHECK(!had(HAKIOS_STA_JOIN_DONE, ECANCELED), "a leave after the join drops nothing");
+	scan_takes_ms = 0;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -460,7 +663,11 @@ main(int argc, char **argv)
 		{ "join_and_leave", join_and_leave }, { "standing_network", standing_network }, { "wrong_passphrase", wrong_passphrase },
 		{ "lost", lost }, { "radio_goes", radio_goes }, { "off_while_joined", off_while_joined }, { "power_refused", power_refused },
 		{ "another_standing_network", another_standing_network }, { "goes_during_a_call", goes_during_a_call }, { "address", address },
-		{ "enterprise_pmk", enterprise_pmk },
+		{ "enterprise_pmk", enterprise_pmk }, { "standing_reattach", standing_reattach },
+		{ "standing_lost_scan_rejoin", standing_lost_scan_rejoin }, { "failed_first_standing", failed_first_standing },
+		{ "leave_keeps_standing", leave_keeps_standing }, { "enterprise_clears_standing", enterprise_clears_standing },
+		{ "standing_rejoin_state_and_events", standing_rejoin_state_and_events },
+		{ "signal_while_joined", signal_while_joined }, { "queued_join_dropped", queued_join_dropped },
 	};
 
 	if (argc < 2) {

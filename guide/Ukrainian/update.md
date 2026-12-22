@@ -1,73 +1,111 @@
-# Оновлення iPadOS без втрати даних
+# 🔄 Оновлення
 
-[← Встановлення](install.md) · [Головна](README.md) · [Видалення та відкат →](uninstall.md)
+[⬅️ На головну](README.md)
 
-Ви можете оновити **HakiOS (iPadOS 18.6.2)** до новішого релізу, зберігши всі встановлені програми, фотографії, файли та налаштування.
+> [!TIP]
+> **Не хочете вводити все руками?** Переведіть планшет у fastboot (власні розділи) або увімкніть в Android (DSU) і запустіть скрипт:
+>
+> ```sh
+> curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/18.6.2-wip/get-hakios.sh | bash
+> ```
 
-> [!IMPORTANT]
-> **Завжди оновлюйте пару файлів з одного й того самого релізу!**
-> Новий `system.img` має використовувати відповідний йому `boot.img` (або `hakios-nabu-twrp.zip`) із того самого релізу [`ipados-18.6.2`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/ipados-18.6.2). Змішування старого ядра з новим образом системи може спричинити збої завантаження.
-
----
-
-## Підготовка файлів
-
-Завантажте оновлені файли з релізу, перевірте SHA-256 і розпакуйте `system.img.zst`:
+Команди призначені для `bash`. Виконуйте блоки по черзі в одному терміналі. Спершу запустіть його:
 
 ```sh
-sha256sum -c SHA256SUMS.txt
-
-# Якщо один файл:
-zstd -d system.img.zst -o system.img
-
-# Якщо розбито на .part00, .part01, ...:
-cat system.img.zst.part* | zstd -d -o system.img
+bash
 ```
 
----
+## 1. Зберіть нову версію
 
-## Оновлення в режимі Dual-Boot (DSU)
+Спершу збережіть важливі файли з iPadOS. У теці `~/hakios` завантажте зміни й повторіть кроки 4, 5, 7, 8 і 9 зі [**`🛠️ Збірки`**](building.md):
 
-### Спосіб 1: Через HakiOS Installer APK (без ПК — рекомендовано)
+```sh
+cd ~/hakios
+git pull
+```
 
-1. Перезавантажтеся в Android (вимкніть планшет через інтерфейс iPadOS і увімкніть знову).
-2. Скопіюйте нові `system.img`, `boot.img` (та оновлений `hakios-installer.apk`, якщо він змінився) на планшет.
-3. Відкрийте **HakiOS Installer** в Android.
-4. Натисніть **Update system (keep data)** *(Оновити систему зі збереженням даних)* і оберіть новий `system.img`.
-   - Установник замінить лише системний образ `system_gsi`, не торкаючись вашого розділу даних `userdata_gsi`.
-5. Оберіть новий `boot.img` і натисніть **Boot HakiOS**.
+## 2. Власні розділи
+
+Програми й дані лишаються. Тримайте **живлення + гучність вниз**, доки не з'явиться fastboot, підключіть планшет і виконайте:
+
+```sh
+cd ~/hakios
+SERIAL=$(fastboot devices | cut -f1)
+B=.hakios/partition-backups/$SERIAL
+REC=~/Downloads/V4-MODDED-TWRP-WINDOWS.img
+SIZE=$(stat -c %s out/system18-ipad.apfs)
+[ ! -f $B/flashed-slot ] || fastboot set_active $(cat $B/slot)
+fastboot boot $REC
+adb wait-for-recovery
+```
+
+Дочекайтеся меню recovery на екрані планшета, потім звільніть розділ даних:
+
+```sh
+adb shell "while umount /sdcard 2>/dev/null; do :; done"
+adb shell umount /data
+sleep 3
+adb shell dmctl delete userdata
+```
+
+Якщо команда каже, що чогось не змонтовано або не знайдено, продовжуйте.
+
+Перевірте назви. Продовжуйте, лише якщо бачите `hakios_system`, і запам'ятайте його номер:
+
+```sh
+adb shell "grep -H PARTNAME /sys/class/block/sda3[1-3]/uevent"
+```
 
 > [!WARNING]
-> **Не натискайте «Install iPadOS»** для оновлення! Кнопка **Install iPadOS** створює DSU наново та стирає наявний розділ даних `userdata_gsi`. Використовуйте саме **Update system (keep data)**.
+> Якщо ви ставили iPadOS замість Android, `hakios_system` — це `sda31`, тож нижче пишіть `sda31` замість `sda32`.
 
-### Спосіб 2: Через ПК (`adb`)
-
-Якщо ви оновлюєте DSU з комп’ютера, передайте прапорець `--update`, щоб оновити `system_gsi` на місці без очищення `userdata_gsi`:
+Образ передається частинами по 1 ГБ:
 
 ```sh
-bash scripts/install-dsu.sh --update ./release-files
-bash scripts/boot.sh boot.img
+split -b 1G -d out/system18-ipad.apfs out/part-
+i=0
+for part in out/part-*; do
+  adb push $part /tmp/part
+  adb shell "dd if=/tmp/part of=/dev/block/sda32 bs=1M seek=$((i*1024)) conv=notrunc,fsync"
+  i=$((i+1))
+done
+adb shell rm /tmp/part
+rm out/part-*
 ```
 
-### Спосіб 3: Якщо у вас прошит постійний `boot` через TWRP (`Vol+`)
+Порівняйте. Обидва рядки мають починатися з однакового довгого числа:
 
-1. Оновіть `system.img` у DSU через **HakiOS Installer** (кнопка **Update system (keep data)**) або `scripts/install-dsu.sh --update`.
-2. Завантажтеся у **TWRP / OrangeFox** та прошийте новий `hakios-nabu-twrp.zip`, обравши **`Vol+` (Dual-Boot)**.
-   - Існуючий бекап Android `boot` у `/data/media/0/hakios-android-boot<slot>-backup.img` **не буде перезаписано** — скрипт виявить його та залишить недоторканим.
-3. Натисніть **Reboot System**.
+```sh
+adb shell "head -c $SIZE /dev/block/sda32 | sha256sum"
+sha256sum out/system18-ipad.apfs
+```
 
----
+Запустіть iPadOS:
 
-## Оновлення в режимі Standalone (`Vol-`)
+```sh
+adb reboot bootloader
+fastboot boot out/hakios.img
+```
 
-2-в-1 інсталятор TWRP вміє автоматично розпізнавати вже встановлений HFS+ розділ даних `userdata` і зберігати ваші дані під час оновлення!
+Якщо ви записували boot-образ у слот, замість останнього блоку виконайте:
 
-1. Покладіть новий розпакований `system.img` та новий `hakios-nabu-twrp.zip` на USB OTG, SD-карту або в `/sdcard/Download/` (якщо доступно з TWRP).
-2. Завантажтеся у **TWRP / OrangeFox** (затисніть **Гучність Вгору + Живлення**).
-3. Натисніть **Install**, оберіть `hakios-nabu-twrp.zip` і підтвердіть прошивку.
-4. Оберіть режим **Standalone (`Vol-`)** і підтвердіть ще раз натисканням **`Vol-`**.
-5. Після прошивки `system.img` у `super` скрипт перевірить `userdata`, знайде наявний том **HFS+** (`H+` за зміщенням 1024) і запитає, що робити з даними:
-   - Натисніть **`Vol+`** — **зберегти існуючі програми, фото та дані iPadOS** *(рекомендовано для оновлення)*.
-   - *(Натискання `Vol-` зітре `userdata` для чистої інсталяції.)*
-6. Скрипт прошьє новий `boot.img`, перевірить SHA-256 і завершить оновлення.
-7. Натисніть **Reboot System**.
+```sh
+adb reboot bootloader
+OTHER=$(cat $B/flashed-slot)
+fastboot flash boot_$OTHER out/hakios.img
+fastboot set_active $OTHER
+fastboot reboot
+```
+
+## 3. Поруч з Android (DSU)
+
+Програми й дані лишаються, якщо новий образ не більший за старий. Планшет має бути увімкнений в Android:
+
+```sh
+bash scripts/install-dsu.sh --update out/system18-ipad.apfs
+```
+
+> [!WARNING]
+> Не повторюйте все встановлення: воно стирає дані iPadOS.
+
+Потім знову зробіть boot-образ, як у кроці 5 [встановлення](install-next-to-android.md), і запустіть `out/hakios.img`, а не `hakios-wipe.img`.

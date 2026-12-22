@@ -1,11 +1,7 @@
 /*
- * GenericARMPE: a minimal platform expert for non-Apple ARMv8 boards.
- *
- * On Apple hardware the platform expert comes from a closed kext
- * (AppleARMPlatform). Without one, IOKit falls through to IOPanicPlatform
- * ("Unable to find driver for this platform"). This class is the least that
- * lets IOKit start on a board described by a loader-built device tree:
- * it publishes the device-tree nodes as nubs and names the machine.
+ * GenericARMPE: a minimal platform expert for non-Apple ARMv8 boards. Without Apple's closed
+ * AppleARMPlatform kext IOKit falls back to IOPanicPlatform. This publishes the loader-built device
+ * tree's nodes as nubs and names the machine.
  */
 extern "C" {
 #include <pexpert/pexpert.h>

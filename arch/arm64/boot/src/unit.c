@@ -1,23 +1,17 @@
 /* Part of the loader (included by loader.c, not compiled alone): this unit's identity, from one seed. */
 /*
- * This unit's identity: what the factory gives each phone and iBoot reads out of it -- the serial number,
- * the logic board's serial number, the chip's unique ID (ECID), the Wi-Fi and Bluetooth addresses, the
- * hash of the boot manifest. MobileGestalt builds the device's identifier (UDID) from them, and waits for
- * ever where one is missing.
+ * This unit's identity, as iBoot reads it from the factory data: serial number, logic board serial,
+ * ECID, Wi-Fi and Bluetooth addresses, boot manifest hash. MobileGestalt builds the UDID from them
+ * and waits forever if one is missing.
  *
- * All of them come from one 64-bit seed, so that a phone keeps its identity from one boot to the next when
- * it is given the same seed (boot argument identity=<16 hex digits>; tools/identity.py makes one and keeps
- * it), and two phones given different seeds never share one. Without a seed the loader takes a random one,
- * and the phone is another device at every boot.
+ * All come from one 64-bit seed (identity=<16 hex digits>; tools/identity.py makes and keeps one),
+ * so a phone keeps its identity across boots and two seeds never collide. Without a seed the loader
+ * picks a random one each boot.
  *
- * Each value has the form a real one has:
- *   serial number   10 characters, digits and capital letters without I and O (the randomised serial
- *                   numbers Apple has given its devices since 2021)
- *   MLB serial      17 characters of the same alphabet
- *   ECID            a 52-bit number, never 0
- *   addresses       6 bytes, unicast and locally administered (bit 1 of the first byte set, bit 0 clear):
- *                   no maker's prefix is claimed
- *   manifest hash   48 bytes, the length of a SHA-384
+ * Formats: serial number 10 characters, digits and capitals without I and O (Apple's randomised
+ * serials since 2021); MLB serial 17 of the same alphabet; ECID a 52-bit number, never 0; addresses
+ * 6 bytes, unicast and locally administered (bit 1 of the first byte set, bit 0 clear); manifest
+ * hash 48 bytes (SHA-384 length).
  */
 #define UNIT_SERIAL_LENGTH      10
 #define UNIT_MLB_LENGTH         17

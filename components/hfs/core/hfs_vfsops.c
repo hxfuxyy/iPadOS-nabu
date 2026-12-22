@@ -1318,10 +1318,16 @@ hfs_check_dirty_volume(struct hfsmount *hfsmp, HFSPlusVolumeHeader *vh,
 		.arg = &disk, .read = hfs_fsck_read, .write = hfs_fsck_write,
 		.flush = hfs_fsck_flush, .expired = hfs_fsck_expired,
 		.fold_compare = hfs_fsck_fold_compare,
+		.stale_attrs = hfsmp->hfs_stale_attrs,
+		.stale_attr_count = &hfsmp->hfs_stale_attr_count,
+		.stale_attr_slots = sizeof(hfsmp->hfs_stale_attrs) / sizeof(hfsmp->hfs_stale_attrs[0]),
 	};
 	int error = hfs_fsck_lite_prepare(&io, vh, disksize,
 	    wipe && FSCK_FORMAT_BLOCK % disk.block_size == 0);
+	if (error)
+		hfsmp->hfs_stale_attr_count = 0;
 	if (!error && (fsck_u32(&vh->attributes) & kHFSVolumeUnmountedMask)) {
+		hfsmp->hfs_stale_attr_count = 0;
 		/* A reformat installed a new primary and alternate header. */
 		error = buf_invalidateblks(disk.vnode, 0, 0, 0);
 	}
@@ -1520,23 +1526,23 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
     uint32_t mount_attr = SWAP_BE32(mount_vh->attributes);
     uint16_t signature = SWAP_BE16(mount_vh->signature);
     uint16_t version = SWAP_BE16(mount_vh->version);
-    int wipe_arg = 0;
-    bool wipe_enabled = !ronly &&
-        PE_parse_boot_argn("hfs_wipe_damaged", &wipe_arg, sizeof(wipe_arg)) && wipe_arg == 1;
-    bool bad_header = !((signature == kHFSPlusSigWord && version == kHFSPlusVersion) ||
-          (signature == kHFSXSigWord && version == kHFSXVersion)) ||
-        (mount_attr & (kHFSVolumeJournaledMask | kHFSContentProtectionMask));
-    if (bad_header && !wipe_enabled) {
-        hfs_say("hfs: expected unprotected, non-journaled HFS+ or HFSX\n");
-        retval = EINVAL;
-        goto error_exit;
-    }
+	int wipe_arg = 0;
+	bool wipe_enabled = !ronly &&
+	    PE_parse_boot_argn("hfs_wipe_damaged", &wipe_arg, sizeof(wipe_arg)) && wipe_arg == 1;
+	bool bad_header = !((signature == kHFSPlusSigWord && version == kHFSPlusVersion) ||
+	      (signature == kHFSXSigWord && version == kHFSXVersion)) ||
+	    (mount_attr & (kHFSVolumeJournaledMask | kHFSContentProtectionMask));
+	if (bad_header && !wipe_enabled) {
+		hfs_say("hfs: expected unprotected, non-journaled HFS+ or HFSX\n");
+		retval = EINVAL;
+		goto error_exit;
+	}
 
 	bool dirty = bad_header || !(mount_attr & kHFSVolumeUnmountedMask);
 	bool wipe = wipe_enabled && dirty;
-	if ((mount_attr & kHFSVolumeInconsistentMask) && !wipe) {
+	if ((mount_attr & kHFSVolumeInconsistentMask) && !wipe && ronly) {
 		int repair = 0;
-		if (!ronly || !PE_parse_boot_argn("hfs_repair", &repair, sizeof(repair)) || repair != 1) {
+		if (!PE_parse_boot_argn("hfs_repair", &repair, sizeof(repair)) || repair != 1) {
 			hfs_say("hfs: refusing inconsistent volume (hfs_repair=1 allows read-only diagnostics)\n");
 			retval = EINVAL;
 			goto error_exit;
@@ -1811,8 +1817,9 @@ hfs_mountfs(struct vnode *devvp, struct mount *mp, struct hfs_mount_args *args,
 		}
 
 		/* Run before opening metadata vnodes or starting the allocator.
-		 * A failed scan leaves init free to mount ramfs over /private/var. */
-		if (!ronly && (bad_header || !(SWAP_BE32(vhp->attributes) & kHFSVolumeUnmountedMask))) {
+		 * A failed scan leaves /private/var unmounted and init halts. */
+		if (!ronly && (bad_header || !(SWAP_BE32(vhp->attributes) & kHFSVolumeUnmountedMask) ||
+		    (SWAP_BE32(vhp->attributes) & kHFSVolumeInconsistentMask))) {
 			if (embeddedOffset) {
 				retval = EROFS;
 				goto error_exit;

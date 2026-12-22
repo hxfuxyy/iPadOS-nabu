@@ -1,14 +1,8 @@
 /*
- * minicrypto: AES (FIPS 197) with ECB, CBC and CTR modes, in the descriptor
- * format the kernel's crypto interface expects (struct ccmode_*).
+ * minicrypto: AES (FIPS 197) in ECB, CBC and CTR modes, in the kernel's struct ccmode_* format.
  *
- * A compact byte-oriented implementation written from the specification; the
- * S-boxes were generated from their definition. It is not constant-time and
- * not fast: it exists so that kernel code which merely needs a block cipher
- * at boot (the TCP stack keys an AES context during initialisation) works.
- * Checked at boot against FIPS-197 / OpenSSL vectors (mc_aes_selftest).
- *
- * Not implemented: XTS, GCM.
+ * Byte-oriented, not constant-time, not fast: enough for boot-time users such as the TCP stack.
+ * Checked at boot against FIPS-197 vectors (mc_aes_selftest). No XTS or GCM.
  */
 #include <corecrypto/ccmode.h>
 #include <corecrypto/ccmode_impl.h>

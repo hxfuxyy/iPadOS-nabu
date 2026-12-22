@@ -26,6 +26,7 @@
 
 /* How much is read out of a file at a time when copying into a uio. */
 
+extern void loader_log_line(const char *line);
 extern integer_t thread_kern_get_pri(thread_t thr);
 extern void thread_runnable_and_run_self(uint64_t *runnable, uint64_t *run);
 
@@ -434,13 +435,11 @@ apfs_iobuf_put(struct apfs_mount *am, uint8_t *buf)
 }
 
 /*
- * read(2) through the page cache, as decmpfs reads a compressed HFS file
- * (decmpfs_read_compressed): what the cache has is copied from it; for the rest the file's
- * pages are taken in a UPL, the ones not valid yet read into it by apfs_read_file -- what
- * pagein does -- and the UPL committed, so that the pages stay: the next read(2) of them
- * finds them, and so does a mapping of the file, which is the same pages.  At least
- * APFS_FILL_ALIGN at a time, aligned to it: a compressed file is kept in 64 KB pieces, and a
- * piece decompressed for a small read would be decompressed again for the next one.
+ * read(2) through the page cache, as decmpfs_read_compressed does for HFS: cached pages are copied;
+ * the rest are taken in a UPL, the invalid ones filled by apfs_read_file (as pagein does), and the
+ * UPL committed so the pages stay for the next read and for mappings. At least APFS_FILL_ALIGN at a
+ * time, aligned, because a 64 KB compressed piece decompressed for a small read would otherwise be
+ * decompressed again for the next.
  */
 #define APFS_FILL_ALIGN         (64 * 1024)
 #define APFS_FILL_MAX           (1024 * 1024)
@@ -690,6 +689,20 @@ apfs_vnop_read(struct vnop_read_args *ap)
 	return error;
 }
 
+static void
+apfs_pagein_log(uint64_t id, off_t offset, size_t size, int error, unsigned retries)
+{
+	static unsigned reports;
+	unsigned n = os_atomic_inc_orig(&reports, relaxed);
+	char line[160];
+
+	if (n >= 8 && (n & (n - 1)) != 0)
+		return;
+	snprintf(line, sizeof(line), "apfs: pagein inode %llu offset %lld bytes %zu error %d retries %u\n",
+	    (unsigned long long)id, (long long)offset, size, error, retries);
+	loader_log_line(line);
+}
+
 /*
  * Page in.  Everything goes through apfs_read_file rather than the cluster layer: a
  * compressed file has no block mapping at all, and a plain one is read out of the extents
@@ -725,6 +738,7 @@ apfs_vnop_pagein(struct vnop_pagein_args *ap)
 		}
 	}
 	if (error) {
+		apfs_pagein_log(APFS_VP(vp)->an_ino.obj_id, offset, ap->a_size, error, 0);
 		if (!(ap->a_flags & UPL_NOCOMMIT)) {
 			ubc_upl_abort_range(upl, upl_offset, (upl_size_t)ap->a_size,
 			    UPL_ABORT_FREE_ON_EMPTY | UPL_ABORT_ERROR);
@@ -758,17 +772,23 @@ apfs_vnop_pagein(struct vnop_pagein_args *ap)
 			lp->pagein_calls++;
 			lp->pagein_bytes += ap->a_size;
 		}
-		error = apfs_read_file(&am->am_vol, &ino, &APFS_VP(vp)->an_cf, (uint64_t)at,
-		    dst, want, &got);
-		apfs_unlock(am);
+		unsigned retries = 0;
+		for (;;) {
+			error = apfs_read_file(&am->am_vol, &ino, &APFS_VP(vp)->an_cf, (uint64_t)at,
+			    dst, want, &got);
+			apfs_unlock(am);
+			if ((error != EIO && error != ENOMEM) || retries == 2)
+				break;
+			retries++;
+			apfs_lock(am);
+		}
 		os_atomic_dec(&am->am_nx.requests, relaxed);
-		if (error) {
+		if (!error && got == 0)
+			error = EIO;
+		if (error || retries)
+			apfs_pagein_log(ino.obj_id, at, want, error, retries);
+		if (error)
 			break;
-		}
-		if (got == 0) {
-			bzero(dst, (size_t)(end - at));
-			break;
-		}
 		at += got;
 
 		if ((uint64_t)at >= size && at < end) {
@@ -1097,16 +1117,9 @@ apfs_vnop_mnomap(__unused struct vnop_mnomap_args *ap)
 }
 
 /*
- * The last reference to this file has gone.  Give back what was worked out about how its
- * contents are stored -- the table of compressed pieces and, above all, the 64 KB of the
- * piece last decompressed.
- *
- * It used to be kept until the vnode was reclaimed, which is later: VFS holds on to
- * vnodes it may want again, up to desiredvnodes of them (1024 here), so up to 64 MB of
- * pieces nobody was reading.  Here each file gives it back as soon as it is closed, and
- * the cache still covers what it is for: the reads of one file, one after another.
- * (This was first suspected of resetting the phone on long walks; it was not -- memory
- * stayed flat throughout -- see board/apfs_check.c for what was.)
+ * The last reference to this file is gone: free the compressed piece table and the 64 KB of the
+ * last decompressed piece. Keeping them until reclaim held up to 64 MB for vnodes VFS caches
+ * (desiredvnodes, 1024 here); the cache still covers its purpose, consecutive reads of one file.
  */
 static int
 apfs_vnop_inactive(struct vnop_inactive_args *ap)

@@ -1,13 +1,11 @@
 /*
- * The command database: the list the boot loader leaves in memory of what RPMh can switch -- supply
- * rails, clocks, bus clock managers -- each with its name, its address for RPMh and some data of
- * its own (a rail's levels, a bus clock manager's unit). Every driver that asks RPMh for something
- * looks its resource up here by name; this is that lookup once.
+ * The command database: the boot loader's in-memory list of what RPMh controls (rails, clocks, bus
+ * clock managers), each with name, RPMh address and its own data (a rail's levels, a BCM's unit).
+ * This is the one shared lookup by name.
  *
- * Where the database is comes from the SoC file's rpmh { } (hakios_board()->rpmh.cmd_db and
- * cmd_db_size). The driver maps it -- it is memory, not registers: mapped so that reads of any size
- * and alignment are allowed -- and hands the mapping and its size to the functions here, which
- * never read outside it whatever the database says of itself.
+ * Its location comes from the SoC file's rpmh { } (hakios_board()->rpmh.cmd_db and cmd_db_size).
+ * The driver maps it as memory (any size and alignment of read allowed) and passes the mapping and
+ * size here; nothing reads outside it whatever the database claims.
  *
  * Layout: Linux drivers/soc/qcom/cmd-db.c.
  */

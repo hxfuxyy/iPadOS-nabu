@@ -1,16 +1,12 @@
 /*
- * apfs: reading an Apple File System volume from the kernel.
+ * apfs: reading an APFS volume from the kernel.
  *
- * The format itself is in apfs_lib.{h,c}, which knows nothing of vnodes and is checked
- * against real images on the build machine (tools/apfs/run-tests.sh).  This is the layer
- * between that and VFS: a mount, a vnode per object, and the vnode operations.
+ * The format is in apfs_lib.{h,c}, which knows nothing of vnodes and is checked against real images
+ * on the build machine (tools/apfs/run-tests.sh). This file is the VFS layer: a mount, a vnode per
+ * object, the vnode operations. Read only.
  *
- * Read only.  Nothing here writes to the device.
- *
- * apfs_lib keeps a cache of metadata blocks and hands out pointers into it, and its
- * cursors are plain structures with no locking of their own, so every call into it is
- * made with am_lock held.  That makes the whole volume one lock wide, which is enough for
- * a read-only root: the work under the lock is a few block reads, usually from the cache.
+ * apfs_lib hands out pointers into its block cache and its cursors have no locking, so every call
+ * into it holds am_lock: one lock per volume, enough for a read-only root.
  */
 
 #ifndef _MISCFS_APFS_APFS_H_
@@ -190,10 +186,8 @@ struct apfs_node {
 	 */
 	struct apfs_cfile  an_cf;
 	/*
-	 * The inode record as it was when the vnode was made.  Nothing on this volume can
-	 * change -- the mount is read only and there is no writer anywhere -- so there is
-	 * nothing to invalidate, and a read no longer walks the tree for the record and the
-	 * decmpfs header on every call.
+	 * The inode record as of vnode creation. The mount is read only, so nothing can change it and
+	 * reads skip walking the tree for the record and decmpfs header.
 	 */
 	struct apfs_inode  an_ino;
 	/*

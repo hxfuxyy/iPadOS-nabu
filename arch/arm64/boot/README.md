@@ -28,7 +28,8 @@ as when it was one file.
 | `src/xnu.h` | The kernel's own structures the loader fills in or reads. |
 | `src/base.c` | The loader's globals, memory and strings. |
 | `src/console.c` | What the loader says, on the screen and into its log; the caches. |
-| `src/logstore.c` | The log kept across runs: a raw write to a partition (phone only). |
+| `src/ramlog.h` | Persistent RAM boot/panic log layout and serialization shared with XNU. |
+| `src/logstore.c` | The log kept across runs: persistent RAM ring and `/pram` recovery with `logdump` fallback (`fastboot oem lastlog`, `fastboot oem lastpanic`, `/chosen/lastlog-pa`, `/chosen/lastpanic-pa`). |
 | `src/devicetree.c` | The writer of the Apple-format device tree. |
 | `src/platform.h` | `struct platform`: what the loader needs to know of a machine; includes the generated `platforms.h`. |
 | `src/return.c` | The reset, the way back from the kernel, the jump into it. |
@@ -49,16 +50,21 @@ as when it was one file.
 | `src/watchdog.c` | The hypervisor's watchdog. |
 | `src/exception.c` | A fault of the loader into the log instead of onto the screen. |
 | `src/payload.c` | The payload: kernel, images and boot arguments, found and taken apart. |
+| `src/esp_payload.c` | Fallback when `loader.efi` is started directly without a payload in RAM: locates and loads `hakios.xnup` (and optional `cmdline.txt`) from its own volume or ESP. |
 | `src/nvram.c` | The NVRAM image the kernel is given. |
 | `src/unit.c` | This unit's identity: serial number, MLB serial, ECID, the Wi-Fi and Bluetooth addresses, the boot manifest's hash, all from one seed (`identity=` among the boot arguments, which `tools/identity.py` keeps per phone; a random one without it). |
 | `src/window.c` | The kernel's memory: the firmware's map and the block chosen from it. |
 | `src/pac.c` | Pointer authentication of the kernel image: keys, and the image's pointers signed. |
 | `src/run.c` | The kernel loaded, given its device tree and boot arguments, and run. |
-| `src/usb.c` | The USB command channel: a small server of the fastboot protocol. |
+| `src/usb.c` | The USB command channel: a small server of the fastboot protocol. Fastboot alone at start; the MTP interface is added once the system's MTP daemon attaches. |
+| `src/mtp.c` | The MTP interface's bulk streams, carried to `hakios-mtp` in the system through shared memory. |
 | `src/dsu_write.c` | The system image written through its extents, and nowhere else. |
 | `src/dsu.c` | The Darwin system image as an Android DSU image ("oem dsu"). |
 | `src/download.c` | Where a download over USB goes, and how much of it fits. |
 | `src/commands.c` | The commands taken over USB. |
+| `src/smb5.c` | The PM8150B charger over SPMI, without the firmware: charging switched on, charger type detection (APSD), 5 V input up to 3 A, AICL reruns. |
+| `src/offmode.c` | The charging screen selected from the boot menu: battery level, speed indicator, charger type and currents, estimated mAh. |
+| `src/bootmenu.c` | The Volume Up startup window and boot menu: HakiOS, data reset, charging, fastboot, power off, and Android when the other slot holds it. |
 
 `workbench/loader_test.c` runs the parts that are plain C (`base.c`, `devicetree.c`, `nvram.c`,
 `payload.c`, `unit.c`) on the host, and `workbench/loader_window_test.c`, `loader_download_test.c`, `loader_dsu_test.c` and
@@ -81,16 +87,19 @@ The loader matches the UEFI framebuffer to Nabu's board entry. It gives the name
 
 ## What it writes to the phone's storage
 
-On a phone as it comes: nothing. The loader has three places where it writes, and each exists only
-if you made it:
+The loader writes to the following locations under the conditions shown.
 
 | Where | When | The code |
 | --- | --- | --- |
-| A partition named `logdump` | After a run, its log and the kernel's, so that a run that ends in a reset leaves something. A phone without such a partition keeps the log in RAM only. | `src/logstore.c` |
+| A partition named `logdump` | While the kernel runs, its log and the loader's, every 10 s for two minutes and every 30 s after; and after a run. A run that ends in a hang or a reset leaves its log, which the next start keeps for `fastboot oem lastlog` and the system. The dedicated HakiOS GPT backend and devices without this partition keep logs in RAM. | `src/logstore.c`, `src/othercore.c` |
+| The data volume's primary HFS+ header | Only when it is lost or damaged and the alternate header is sane: the alternate is copied over it, marked dirty so that fsck-lite checks the volume before the mount. | `src/dsu_hfs_format.c` |
+| The whole data volume's metadata | On first-boot provisioning of an unformatted volume or after **RESET DATA** is confirmed in the boot menu. | `src/dsu_hfs_format.c` |
+| The A/B slot attributes in the GPT | Only after **ANDROID** is chosen in the boot menu: the slot holding Android becomes active. | `src/ab_slot.c` |
 | The Darwin system image stored as an Android DSU image (`system_gsi`) | Only on `fastboot oem dsu patch OFFSET` followed by a download: into the image's own extents, read back. | `src/dsu_write.c` |
+| The selected HFS+ data volume | With `ufs_write=1` and a validated data offer, inside the volume bounds. | `src/ufs_poll.c`, `src/dsu_write.c` |
 | The port's own partition `darwin` | Only for a kernel started with `ufs_write=1`, only past what the build wrote there, and only if the partition's GPT entry is in every field the one the board file's `storage { }` gives. A board without `storage { }` has no such partition. | `src/ufs_poll.c`, `src/own_partition.c` |
 
-The boot image uses the Android DSU and its own data volume on Nabu. The quick start leaves the partition table alone.
+On Nabu the loader checks the [dedicated GPT pair, standalone storage, and Android DSU](../../../Documentation/dsudata.md) in that order.
 
 ## Embedded boot with USB diagnostics
 
@@ -100,7 +109,7 @@ Without it, an embedded kernel runs once and the loader resets when it returns.
 run the embedded kernel immediately, then enter the resident command loop after
 return/failure. `src/start.c` implements this policy. Run on another CPU
 (`bootcpu=7` on nabu) so the loader can poll USB and service storage concurrently.
-This mode keeps logs in RAM even if a `logdump` partition exists.
+With the system running on another core the loader still writes its periodic snapshots to `logdump`.
 
 `darwin/tools/mk-hakios-img.py` builds nabu's complete image from existing local
 inputs; [nabu's startup instructions](../../../devices/nabu/README.md#how-it-starts)

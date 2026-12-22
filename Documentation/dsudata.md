@@ -1,4 +1,29 @@
-# DSU data volume
+# System and data storage
+
+With the packaged `ufs=2` boot arguments, the loader checks these backends in order on every boot.
+
+1. **Dedicated GPT partitions.** LUN0 must have one `hakios_system` and one `hakios_data`,
+   with exact, case-sensitive names and non-overlapping 4096-byte GPT geometry.
+   Stream the raw APFS system image into `hakios_system`. Its container must fit inside the partition.
+   Allocate 8 MiB to 1 TiB for `hakios_data`. The loader logs `storage: hakios partitions system ...`
+   when it selects this pair. A partial pair, invalid geometry, or a missing or oversized APFS container
+   causes the loader to log the reason and continue detection.
+2. **Standalone.** If the loader reads an APFS `NXSB` header from the start of `super`, it uses that
+   partition for the system and `userdata` for HFS+. The log shows `storage: standalone super system ...`.
+   The [TWRP standalone procedure](twrp-flashing.md#mode-2-standalone-ipados-vol--full-storage-no-dsu)
+   writes this layout and replaces Android.
+3. **DSU.** The loader uses the existing Android LP metadata discovery and logs `storage: DSU system ...`
+   on success. An incomplete dedicated pair with Android's usual `super` layout falls back here.
+
+All three backends present the system as `/dev/ufs_dsu` and available data as `/dev/ufs_dsudata`
+(and `/dev/rufs_dsudata` for raw access). On the two GPT-backed paths, writable data requires
+`ufs_write=1` and first-boot HFS+ provisioning requires `hfs=1`, both packaged defaults.
+The loader can provision a volume without an HFS+ signature and preserves an existing healthy volume.
+On the dedicated path HakiOS storage writes are confined to `hakios_data`, including provisioning.
+The loader keeps boot logs in RAM on this path. The two GPT-backed paths are selected independently of
+`dsudata` and `dsudata_id`.
+
+## DSU data volume
 
 Android's DSU installation creates two dynamic partitions in `userdata`: `system_gsi`, which holds the iPadOS
 system image, and `userdata_gsi`, sized in HakiOS Installer. HakiOS keeps its `/private/var` on `userdata_gsi`
@@ -14,7 +39,7 @@ The loader owns the storage controller. The kernel reaches the data partition th
 | `dsudata=auto ufs_write=1 hfs=1` (packaged default) | The loader validates the active DSU's map, prepares an HFS+ volume on `userdata_gsi` if needed, and allows writes inside it. Init mounts it on `/private/var`. |
 | `dsudata=1` | Exposes `userdata_gsi` read-only as `/dev/ufs_dsudata` and `/dev/rufs_dsudata`. |
 | `dsudata=1 ufs_write=1 dsudata_id=HASH` | As above, writable only if `HASH` matches the SHA-256 identity of the active slot's LP metadata. |
-| `dsudata` absent or `0` | No data device; `/private/var` stays in RAM. |
+| `dsudata` absent or `0` | No data device; init has no `/private/var` and halts. |
 
 `darwin/tools/mk-hakios-img.py` adds the packaged defaults to `hakios.img`. To compute the identity for the
 explicit mode, export the active slot's metadata from rooted Android and hash it:

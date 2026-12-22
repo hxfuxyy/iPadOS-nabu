@@ -624,6 +624,24 @@ credits_and_mac(void)
 	assert(memcmp(mac, same, 6) == 0 && memcmp(mac, different, 6) != 0);
 }
 
+static void
+sta_power_save_wire(void)
+{
+	uint8_t vparam[WCN3990_STA_VDEV_SET_PARAM_SIZE];
+	wcn3990_sta_vdev_set_param(vparam, WCN3990_VDEV_PARAM_LISTEN_INTERVAL, WCN3990_STA_LISTEN_INTERVAL_DARK);
+	assert(wcn3990_le32(vparam) == ((uint32_t)WMI_TAG_STA_VDEV_SET_PARAM << 16 | 12u));
+	assert(wcn3990_le32(vparam + 4) == WCN3990_SCAN_VDEV);
+	assert(wcn3990_le32(vparam + 8) == WCN3990_VDEV_PARAM_LISTEN_INTERVAL);
+	assert(wcn3990_le32(vparam + 12) == WCN3990_STA_LISTEN_INTERVAL_DARK);
+
+	uint8_t psparam[WCN3990_STA_PS_PARAM_SIZE];
+	wcn3990_sta_ps_param(psparam, WCN3990_STA_PS_PARAM_INACTIVITY_TIME, WCN3990_STA_PS_INACTIVITY_DARK_MS);
+	assert(wcn3990_le32(psparam) == ((uint32_t)WMI_TAG_STA_PS_PARAM << 16 | 12u));
+	assert(wcn3990_le32(psparam + 4) == WCN3990_SCAN_VDEV);
+	assert(wcn3990_le32(psparam + 8) == WCN3990_STA_PS_PARAM_INACTIVITY_TIME);
+	assert(wcn3990_le32(psparam + 12) == WCN3990_STA_PS_INACTIVITY_DARK_MS);
+}
+
 int
 main(void)
 {
@@ -637,6 +655,7 @@ main(void)
 	join_preparation();
 	bss_parse();
 	credits_and_mac();
+	sta_power_save_wire();
 	puts("WCN3990 scan wire tests passed");
 	return 0;
 }

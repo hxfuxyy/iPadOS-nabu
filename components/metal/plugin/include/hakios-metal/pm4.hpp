@@ -30,6 +30,7 @@ constexpr uint32_t kType4 = 0x40000000u;
 constexpr uint32_t kType7 = 0x70000000u;
 constexpr uint32_t kMaxType4Count = 0x7e;
 constexpr uint32_t kMaxType7Count = 0x3fff;
+constexpr uint32_t kMaxIbWords = 0xfffffu;
 
 constexpr uint32_t type4(uint32_t reg, uint32_t count) {
     return kType4 | count | oddParity(count) << 7 | (reg & 0x3ffffu) << 8 | oddParity(reg) << 27;

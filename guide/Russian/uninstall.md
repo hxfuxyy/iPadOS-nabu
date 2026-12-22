@@ -1,75 +1,135 @@
-[`⬅️ На главную`](README.md) &nbsp; [`🚀 Установка`](install.md) &nbsp; [`🔄 Обновление`](update.md) &nbsp; [`🛠️ FAQ`](troubleshooting.md)
+# 🗑️ Удаление
 
-# Удаление HakiOS и возврат на Android
+[⬅️ На главную](README.md)
 
-Способ возврата зависит от того, в каком режиме был установлен HakiOS (**Dual-Boot DSU** или **Standalone**) и прошивался ли постоянный `boot`.
+## Временно обратно в Android
 
----
+Выключите iPadOS её ползунком и снова включите планшет: запустится Android. Если iPadOS зависла, держите **питание** около 10 секунд. Если вы ставили iPadOS вместо Android, его вернёт только восстановление ниже.
 
-## 1. Временный возврат в Android (из Dual-Boot APK / `fastboot boot`)
+## Установлено рядом с Android (DSU)
 
-Если вы запускаете HakiOS через **HakiOS Installer APK** (одноразовый A/B) или через `fastboot boot`:
+> [!WARNING]
+> Это удаляет все данные iPadOS.
 
-- **С планшета:** выключите iPadOS обычным способом через меню выключения. Система корректно сбросит кэш диска и выключится примерно за 15 секунд; при следующем включении планшет загрузится напрямую в Android.
-- **С компьютера по USB:**
-  ```sh
-  bash scripts/logs.sh --reboot
-  ```
-- **При зависании:** зажмите кнопку **Питание на ~10 секунд** для принудительной перезагрузки — ранний UEFI уже восстановил слот Android при запуске, поэтому планшет безопасно вернётся в Android.
-
----
-
-## 2. Полное удаление iPadOS из Dual-Boot (DSU)
-
-Чтобы освободить всю память, занятую DSU-образом и данными iPadOS:
-
-1. Загрузитесь в **Android**.
-2. Откройте **HakiOS Installer**.
-3. Нажмите **Удалить iPadOS** (*Remove iPadOS*) и подтвердите действие.
-
-Приложение полностью удалит DSU-разделы (`system_gsi` и `userdata_gsi`) через `gsi_tool wipe` и очистит временные файлы. После этого при желании можно удалить само приложение **HakiOS Installer**.
-
----
-
-## 3. Возврат Android `boot` после постоянной прошивки в Dual-Boot
-
-Если вы прошивали `boot.img` на постоянной основе через **TWRP / OrangeFox (`Vol+`)** или `fastboot flash boot_a`:
-
-### Способ A — Восстановление в один тап через `hakios-restore-android-twrp.zip` (без ПК)
-
-При первой прошивке `hakios-nabu-twrp.zip` в режиме Dual-Boot установщик автоматически сохранил резервную копию вашего оригинального Android `boot` в `/data/media/0/hakios-android-boot<слот>-backup.img`.
-
-1. Перезагрузитесь в **TWRP / OrangeFox** (удерживайте **Громкость вверх + Питание**) и при запросе расшифруйте `/data`.
-2. Нажмите **Install**, выберите `hakios-restore-android-twrp.zip` и проведите ползунок для прошивки.
-3. Скрипт проверит модель `nabu`, сверит SHA-256 резервной копии, восстановит Android `boot` в активный слот и проверит записанные байты.
-4. Нажмите **Reboot System** — планшет загрузится в Android. После этого вы можете удалить DSU в **HakiOS Installer** (см. пункт 2 выше).
-
-### Способ B — Восстановление через `fastboot` (с ПК)
-
-1. Переведите планшет в режим fastboot (удерживайте **Громкость вниз + Питание**).
-2. Прошейте ваш стоковый или пропатченный Magisk Android `boot.img`:
+В Android:
 
 ```sh
-fastboot getvar current-slot
-fastboot flash boot_a android-boot.img   # укажите boot_b, если current-slot равен b
+adb shell "su -c 'gsi_tool wipe'"
+```
+
+## Установлено на своих разделах или вместо Android
+
+> [!CAUTION]
+> Это удаляет все данные iPadOS и все данные в Android.
+
+Команды рассчитаны на `bash`. Выполняйте блоки по очереди в одном терминале. Сначала запустите его:
+
+```sh
+bash
+```
+
+Нужна копия разделов, сделанная при установке. Держите **питание + громкость вниз**, пока не появится fastboot, подключите планшет и выполните:
+
+```sh
+cd ~/hakios
+SERIAL=$(fastboot devices | cut -f1)
+B=.hakios/partition-backups/$SERIAL
+REC=~/Downloads/V4-MODDED-TWRP-WINDOWS.img
+```
+
+Остальное сделает скрипт:
+
+```sh
+bash scripts/hakios-restore.sh --serial $SERIAL --backup $B --recovery $REC
+```
+
+<details>
+<summary><b>Руками, команда за командой</b></summary>
+
+```sh
+[ ! -f $B/flashed-slot ] || fastboot set_active $(cat $B/slot)
+fastboot boot $REC
+adb wait-for-recovery
+```
+
+Дождитесь меню recovery на экране планшета, затем освободите раздел данных:
+
+```sh
+adb shell "while umount /sdcard 2>/dev/null; do :; done"
+adb shell umount /data
+sleep 3
+adb shell dmctl delete userdata
+```
+
+Если команда говорит, что что-то не смонтировано или не найдено, продолжайте.
+
+Верните исходную таблицу разделов:
+
+```sh
+SECTORS=$(( $(adb shell blockdev --getsize64 /dev/block/sda) / 4096 ))
+dd if=$B/backup.gpt of=/tmp/gpt-end bs=4096 skip=3 count=3
+dd if=$B/primary.gpt of=/tmp/gpt-start bs=4096 count=4
+adb push /tmp/gpt-end /tmp/gpt-start /tmp/
+adb shell "dd if=/tmp/gpt-end of=/dev/block/sda bs=4096 seek=$((SECTORS-3)) conv=notrunc,fsync"
+adb shell "dd if=/tmp/gpt-start of=/dev/block/sda bs=4096 seek=0 conv=notrunc,fsync"
+```
+
+Проверьте. Должно появиться `OK`:
+
+```sh
+mkdir -p .hakios/check
+adb exec-out "dd if=/dev/block/sda bs=4096 count=6 2>/dev/null" > .hakios/check/primary.gpt
+adb exec-out "dd if=/dev/block/sda bs=4096 skip=$((SECTORS-6)) count=6 2>/dev/null" > .hakios/check/backup.gpt
+python3 tools/nabu-gpt.py compare $B/primary.gpt --backup $B/backup.gpt .hakios/check/primary.gpt --current-backup .hakios/check/backup.gpt --exact && echo OK
+```
+
+> [!WARNING]
+> Если `OK` не появилось, не перезагружайте планшет. Спросите в [Telegram](https://t.me/ipadosnabu).
+
+Ещё раз запустите recovery, освободите раздел данных и отформатируйте его для Android:
+
+```sh
+adb reboot bootloader
+[ ! -f $B/flashed-slot ] || fastboot set_active $(cat $B/slot)
+fastboot boot $REC
+adb wait-for-recovery
+```
+
+Дождитесь меню recovery на экране планшета, затем освободите раздел данных:
+
+```sh
+adb shell "while umount /sdcard 2>/dev/null; do :; done"
+adb shell umount /data
+sleep 3
+adb shell dmctl delete userdata
+```
+
+```sh
+adb shell make_f2fs -f -O encrypt,quota,verity /dev/block/sda31
+rm -f $B/prepared-*
+```
+
+Если вы записывали boot-образ iPadOS в слот, верните туда исходный:
+
+```sh
+adb reboot bootloader
+OTHER=$(cat $B/flashed-slot)
+fastboot flash boot_$OTHER $B/boot_$OTHER.bin
+fastboot set_active $(cat $B/slot)
+rm $B/flashed-slot
 fastboot reboot
 ```
 
----
+Иначе просто перезагрузите планшет:
 
-## 4. Возврат на Android из режима Standalone (`Vol-`)
+```sh
+adb reboot
+```
 
-> [!WARNING]
-> В режиме **Standalone** раздел `super` перезаписан образом iPadOS, а раздел `userdata` отформатирован в HFS+. Для возврата на Android потребуется полная перепрошивка Android ROM (все данные iPadOS будут удалены).
+Android запустится с начальной настройкой.
 
-Выберите подходящий вариант:
+</details>
 
-- **Официальная прошивка MIUI / HyperOS (рекомендуется):**
-  1. Скачайте официальную **Fastboot-прошивку** для Xiaomi Pad 5 (`nabu`).
-  2. Переведите планшет в режим fastboot (**Громкость вниз + Питание**).
-  3. Прошейте планшет через **MiFlash** (выбрав *clean all*, **не** *clean all and lock*, если хотите оставить загрузчик разблокированным) либо запустите скрипт `flash_all.sh` (Linux/macOS) / `flash_all.bat` (Windows) из папки с прошивкой.
+## Устанавливали раньше через TWRP ZIP?
 
-- **Кастомная прошивка Android (LineageOS, PixelOS и др.):**
-  1. Загрузитесь в **TWRP / OrangeFox** (**Громкость вверх + Питание**).
-  2. Выполните **Wipe → Format Data** (введите `yes`), чтобы переразметить `userdata` обратно в `ext4`/`f2fs`.
-  3. Прошейте ZIP-архив вашей Android-прошивки (и при необходимости стоковый/кастомный `boot.img`), затем перезагрузитесь в систему.
+Смотрите [прошивку через TWRP / OrangeFox](../../Documentation/twrp-flashing.md#restoring-android-cleanly) (на английском).

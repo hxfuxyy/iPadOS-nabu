@@ -129,9 +129,8 @@ typedef struct efi_gop {
 } efi_gop;
 
 /*
- * Qualcomm's open ChargerEx protocol.  The protocol is implemented by the
- * stock ChargerExDxe of a phone's UEFI image (it was found in one) and is safe to use for
- * read-only charger/battery queries while boot services remain resident.
+ * Qualcomm's open ChargerEx protocol, implemented by the stock ChargerExDxe. Safe for read-only
+ * charger and battery queries while boot services stay resident.
  */
 typedef struct {
 	uint64_t revision;
@@ -143,11 +142,10 @@ typedef struct {
 } efi_charger_ex;
 
 /*
- * The first public entries of Xiaomi's Qualcomm charger protocol.  Its GUID,
- * revision and function layout are taken from the QcomChargerDxeLA.efi and
- * QcomChargerApp.efi shipped in this repository.  get_charging_action is used
- * only as a status read: the loader never calls take_action and therefore does
- * not change current/voltage limits or bypass the firmware's JEITA checks.
+ * The first public entries of Xiaomi's Qualcomm charger protocol (GUID, revision and layout from
+ * the QcomChargerDxeLA.efi and QcomChargerApp.efi in this repository). get_charging_action is used
+ * only as a status read: the loader never calls take_action, so current and voltage limits and the
+ * firmware's JEITA checks are untouched.
  */
 typedef struct {
 	uint64_t revision;
@@ -266,6 +264,46 @@ typedef struct efi_mem_cardinfo {
 #define QCOM_CHARGER_EX_GUID     { 0x6edc8a6d, 0x2663, 0x43cd, { 0x90, 0xff, 0x46, 0x21, 0xff, 0xd1, 0x0d, 0xf5 } }
 #define QCOM_CHARGER_GUID        { 0x21bfb78b, 0x02ea, 0x4ab7, { 0x99, 0x40, 0xb5, 0x8a, 0x2a, 0xd6, 0x58, 0x29 } }
 #define QCOM_MEM_CARDINFO_GUID   { 0x85c1f7d2, 0xbce6, 0x4f31, { 0x8f, 0x4d, 0xd3, 0x7e, 0x03, 0xd0, 0x5e, 0xaa } }
+
+typedef struct {
+	uint32_t revision;
+	efi_handle parent_handle;
+	efi_system_table *system_table;
+	efi_handle device_handle;
+	void *file_path;
+	void *reserved;
+	uint32_t load_options_size;
+	void *load_options;
+	void *image_base;
+	uint64_t image_size;
+	int image_code_type;
+	int image_data_type;
+	void *unload;
+} efi_loaded_image;
+
+typedef struct efi_file {
+	uint64_t revision;
+	efi_status (EFIAPI *open)(struct efi_file *self, struct efi_file **new_handle,
+	    const char16 *file_name, uint64_t open_mode, uint64_t attributes);
+	efi_status (EFIAPI *close)(struct efi_file *self);
+	void *del;
+	efi_status (EFIAPI *read)(struct efi_file *self, uint64_t *buffer_size, void *buffer);
+	void *write;
+	efi_status (EFIAPI *get_position)(struct efi_file *self, uint64_t *position);
+	efi_status (EFIAPI *set_position)(struct efi_file *self, uint64_t position);
+	efi_status (EFIAPI *get_info)(struct efi_file *self, const efi_guid *info_type,
+	    uint64_t *buffer_size, void *buffer);
+} efi_file;
+
+typedef struct efi_simple_fs {
+	uint64_t revision;
+	efi_status (EFIAPI *open_volume)(struct efi_simple_fs *self, efi_file **root);
+} efi_simple_fs;
+
+#define EFI_FILE_MODE_READ       0x0000000000000001ULL
+#define EFI_LOADED_IMAGE_GUID    { 0x5b1b31a1, 0x9562, 0x11d2, { 0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } }
+#define EFI_SIMPLE_FS_GUID       { 0x964e5b22, 0x6459, 0x11d2, { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } }
+#define EFI_FILE_INFO_GUID       { 0x09576e92, 0x6d3f, 0x11d2, { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } }
 
 /* The firmware's random number generator (UEFI 2.4 and later, where the firmware has one). */
 typedef struct efi_rng {

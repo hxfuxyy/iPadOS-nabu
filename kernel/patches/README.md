@@ -78,7 +78,7 @@ a comment beside it in the code. This page is the map.
 ## 0007-vfs: file systems
 
 - The root on a RAM disk of 4 GB or more (`memdev.c`), read in place by the APFS implementation.
-- `apfs` and `ramfs` registered (`vfs_conf.c`); `/dev/console` readable by every daemon.
+- `apfs` registered (`vfs_conf.c`); `/dev/console` readable by every daemon.
 - `ATTR_CMN_FULLPATH` listed as valid on every volume: without it Darwin 27 registers no application.
 - Process 1 may bind-mount without an entitlement.
 - Diagnostics: `trace_open=NAME,...` and `trace_attr=NAME` log the paths and attributes a process asks

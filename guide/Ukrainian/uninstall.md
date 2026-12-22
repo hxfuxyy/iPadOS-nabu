@@ -1,74 +1,135 @@
-# Видалення HakiOS та повернення на Android
+# 🗑️ Видалення
 
-[← Оновлення](update.md) · [Головна](README.md) · [Вирішення проблем →](troubleshooting.md)
+[⬅️ На головну](README.md)
 
-Порядок дій залежить від того, яким способом ви встановлювали HakiOS.
+## Тимчасово назад в Android
 
----
+Вимкніть iPadOS її повзунком і знову увімкніть планшет: запуститься Android. Якщо iPadOS зависла, тримайте **живлення** приблизно 10 секунд. Якщо ви ставили iPadOS замість Android, його поверне лише відновлення нижче.
 
-## 1. Повернення в Android із Dual-Boot (одноразовий запуск APK або `fastboot boot`)
-
-Якщо ви запускали HakiOS через **HakiOS Installer APK** або `fastboot boot`, ваш Android залишився повністю недоторканим:
-
-- **З інтерфейсу iPadOS:** просто вимкніть планшет стандартним повзунком вимкнення iPadOS. HakiOS коректно синхронізує файлову систему, вимкне планшет за ~15 секунд, і наступне увімкнення завантажить Android.
-- **З комп’ютера (по USB):**
-  ```sh
-  bash scripts/logs.sh --reboot
-  ```
-- **Якщо планшет завис:** затисніть кнопку **Живлення на ~10 секунд** для примусового перезавантаження — завантажувач UEFI вже повернув активний слот Android на старті, тому планшет одразу завантажиться в Android.
-
-### Повне видалення файлів iPadOS (DSU) в Android
-
-Щоб звільнити пам’ять, яку займають `system_gsi` та `userdata_gsi`:
-
-1. Завантажтеся в Android.
-2. Відкрийте **HakiOS Installer**.
-3. Натисніть **Remove iPadOS** *(Видалити iPadOS)*.
-
-Програма повністю видалить системний образ DSU та розділ даних iPadOS і поверне весь простір Android.
-
----
-
-## 2. Повернення в Android із Dual-Boot TWRP (`Vol+`) — через `hakios-restore-android-twrp.zip`
-
-Якщо ви прошивали `hakios-nabu-twrp.zip` у режимі **Dual-Boot (`Vol+`)**, інсталятор автоматично створив резервну копію вашого Android `boot` за шляхом `/data/media/0/hakios-android-boot<slot>-backup.img`.
-
-### Варіант A: Відновлення в 1 дотик у TWRP / OrangeFox (без ПК)
-
-1. Перезавантажтеся у **TWRP / OrangeFox** (затисніть **Гучність Вгору + Живлення**) та розшифруйте `/data`, якщо рекавері запросить PIN/пароль.
-2. Натисніть **Install**, оберіть **`hakios-restore-android-twrp.zip`** і зробіть свайп для підтвердження.
-   - Скрипт перевірить, що це `nabu`, звірить SHA-256 резервної копії, відновить оригінальний `boot<slot>` і виконає перевірку записаних даних.
-3. Натисніть **Reboot System** — планшет завантажиться в Android.
-4. За бажанням відкрийте **HakiOS Installer** в Android і натисніть **Remove iPadOS**, щоб видалити DSU і звільнити місце.
-
-### Варіант B: Відновлення через `fastboot` (з ПК)
-
-Якщо у вас немає `hakios-restore-android-twrp.zip` або ви прошивали `boot_a` вручну через `fastboot`:
-
-1. Переведіть планшет у режим **Fastboot** (затисніть **Гучність Вниз + Живлення**).
-2. Дізнайтеся поточний активний слот і прошийте ваш стоковий або Magisk-патчений `boot.img` від Android:
-   ```sh
-   fastboot getvar current-slot
-   fastboot flash boot_a android-boot.img   # використовуйте boot_b, якщо current-slot = b
-   fastboot reboot
-   ```
-
----
-
-## 3. Повернення на Android із режиму Standalone (`Vol-`)
+## Встановлено поруч з Android (DSU)
 
 > [!WARNING]
-> У режимі **Standalone** розділ `super` перезаписано образом iPadOS, а `userdata` відформатовано в HFS+. Тому для повернення на Android необхідно прошити Android ROM заново.
+> Це видаляє всі дані iPadOS.
 
-### Варіант A: Стокова прошивка MIUI / HyperOS (через Fastboot)
+В Android:
 
-1. Завантажте офіційну **Fastboot-прошивку** для **Xiaomi Pad 5 (`nabu`)**.
-2. Переведіть планшет у режим **Fastboot** (затисніть **Гучність Вниз + Живлення**).
-3. Прошийте її за допомогою **MiFlash** (на Windows, обравши **clean all** — **НЕ обирайте clean all and lock**, якщо хочете залишити завантажувач розблокованим!) або запустіть скрипт `flash_all.sh` / `flash_all.bat` із теки прошивки.
+```sh
+adb shell "su -c 'gsi_tool wipe'"
+```
 
-### Варіант B: Кастомний Android ROM (LineageOS тощо) через TWRP / OrangeFox
+## Встановлено на власних розділах або замість Android
 
-1. Завантажтеся у **TWRP / OrangeFox** (затисніть **Гучність Вгору + Живлення**).
-2. Перейдіть у **Wipe → Format Data**, введіть `yes` і підтвердіть (це поверне `userdata` з HFS+ назад у `ext4`/`f2fs`).
-3. Прошийте ZIP вашого Android ROM та відповідний Android `boot.img`.
-4. Натисніть **Reboot System**.
+> [!CAUTION]
+> Це видаляє всі дані iPadOS і всі дані в Android.
+
+Команди призначені для `bash`. Виконуйте блоки по черзі в одному терміналі. Спершу запустіть його:
+
+```sh
+bash
+```
+
+Потрібна копія розділів, зроблена під час встановлення. Тримайте **живлення + гучність вниз**, доки не з'явиться fastboot, підключіть планшет і виконайте:
+
+```sh
+cd ~/hakios
+SERIAL=$(fastboot devices | cut -f1)
+B=.hakios/partition-backups/$SERIAL
+REC=~/Downloads/V4-MODDED-TWRP-WINDOWS.img
+```
+
+Решту зробить скрипт:
+
+```sh
+bash scripts/hakios-restore.sh --serial $SERIAL --backup $B --recovery $REC
+```
+
+<details>
+<summary><b>Руками, команда за командою</b></summary>
+
+```sh
+[ ! -f $B/flashed-slot ] || fastboot set_active $(cat $B/slot)
+fastboot boot $REC
+adb wait-for-recovery
+```
+
+Дочекайтеся меню recovery на екрані планшета, потім звільніть розділ даних:
+
+```sh
+adb shell "while umount /sdcard 2>/dev/null; do :; done"
+adb shell umount /data
+sleep 3
+adb shell dmctl delete userdata
+```
+
+Якщо команда каже, що чогось не змонтовано або не знайдено, продовжуйте.
+
+Поверніть початкову таблицю розділів:
+
+```sh
+SECTORS=$(( $(adb shell blockdev --getsize64 /dev/block/sda) / 4096 ))
+dd if=$B/backup.gpt of=/tmp/gpt-end bs=4096 skip=3 count=3
+dd if=$B/primary.gpt of=/tmp/gpt-start bs=4096 count=4
+adb push /tmp/gpt-end /tmp/gpt-start /tmp/
+adb shell "dd if=/tmp/gpt-end of=/dev/block/sda bs=4096 seek=$((SECTORS-3)) conv=notrunc,fsync"
+adb shell "dd if=/tmp/gpt-start of=/dev/block/sda bs=4096 seek=0 conv=notrunc,fsync"
+```
+
+Перевірте. Має з'явитися `OK`:
+
+```sh
+mkdir -p .hakios/check
+adb exec-out "dd if=/dev/block/sda bs=4096 count=6 2>/dev/null" > .hakios/check/primary.gpt
+adb exec-out "dd if=/dev/block/sda bs=4096 skip=$((SECTORS-6)) count=6 2>/dev/null" > .hakios/check/backup.gpt
+python3 tools/nabu-gpt.py compare $B/primary.gpt --backup $B/backup.gpt .hakios/check/primary.gpt --current-backup .hakios/check/backup.gpt --exact && echo OK
+```
+
+> [!WARNING]
+> Якщо `OK` не з'явилося, не перезавантажуйте планшет. Запитайте в [Telegram](https://t.me/ipadosnabu).
+
+Ще раз запустіть recovery, звільніть розділ даних і відформатуйте його для Android:
+
+```sh
+adb reboot bootloader
+[ ! -f $B/flashed-slot ] || fastboot set_active $(cat $B/slot)
+fastboot boot $REC
+adb wait-for-recovery
+```
+
+Дочекайтеся меню recovery на екрані планшета, потім звільніть розділ даних:
+
+```sh
+adb shell "while umount /sdcard 2>/dev/null; do :; done"
+adb shell umount /data
+sleep 3
+adb shell dmctl delete userdata
+```
+
+```sh
+adb shell make_f2fs -f -O encrypt,quota,verity /dev/block/sda31
+rm -f $B/prepared-*
+```
+
+Якщо ви записували boot-образ iPadOS у слот, поверніть туди початковий:
+
+```sh
+adb reboot bootloader
+OTHER=$(cat $B/flashed-slot)
+fastboot flash boot_$OTHER $B/boot_$OTHER.bin
+fastboot set_active $(cat $B/slot)
+rm $B/flashed-slot
+fastboot reboot
+```
+
+Інакше просто перезавантажте планшет:
+
+```sh
+adb reboot
+```
+
+Android запуститься з початковим налаштуванням.
+
+</details>
+
+## Встановлювали раніше через TWRP ZIP?
+
+Дивіться [прошивку через TWRP / OrangeFox](../../Documentation/twrp-flashing.md#restoring-android-cleanly) (англійською).

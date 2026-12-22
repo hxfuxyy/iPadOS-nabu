@@ -3,7 +3,6 @@
 ## Using HakiOS
 
 - [Booting HakiOS on Nabu](booting-nabu.md): install, boot, and how the boot chain works
-- [Flashing via TWRP / OrangeFox](twrp-flashing.md): brick-safe flashable ZIP, local ZIP builder, and 1-tap Android restore
 - [Building from source](building.md)
 - [Build workflows](build-workflows.md): GitHub Actions and release assets
 - [UEFI inputs](../arch/arm64/boot/uefi/README.md)

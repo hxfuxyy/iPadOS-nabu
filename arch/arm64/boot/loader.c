@@ -27,7 +27,9 @@
 #include "src/xnu.h"
 #include "src/base.c"
 #include "src/console.c"
+#include "src/ramlog.h"
 #include "src/logstore.c"
+#include "src/identity.c"
 #include "src/devicetree.c"
 #include "src/platform.h"
 #include "src/return.c"
@@ -48,10 +50,12 @@
 #include "src/dsu_hfs_format.c"
 #include "src/ufs_service.c"      /* ufs=2, the service itself: the storage's units and partitions listed, the kernel's requests answered */
 #include "src/charger_start.c"
+#include "src/usb_worker.c"
 #include "src/othercore_start.c"
 #include "src/watchdog.c"
 #include "src/exception.c"
 #include "src/payload.c"
+#include "src/esp_payload.c"
 #include "src/nvram.c"
 #include "src/unit.c"
 #include "src/android_identity.c"
@@ -59,13 +63,20 @@
 #include "src/pac.c"
 #include "src/pull.c"             /* pull=1: resident USB export mailbox and buffer */
 #include "src/usb.c"
+#include "src/usbhost_handoff.c"
+#include "src/mtp.c"              /* the MTP interface's bulk streams, served by XNU's MTP daemon */
 #include "src/usbnet.c"           /* usbnet=1: resident Ethernet rings and USB commands */
 #include "src/run.c"
 
 #include "src/dsu.c"
 #include "src/download.c"
 #include "src/pull_command.c"
+#include "src/log_command.c"
 #include "src/commands.c"
+#include "src/smb5.c"             /* the charger's currents while the system is off */
+#include "src/panel_light.c"      /* the LCD's light while the system is off */
+#include "src/offmode.c"
+#include "src/bootmenu.c"          /* the menu when HakiOS starts */
 #include "src/start.c"
 
 efi_status EFIAPI
@@ -73,20 +84,24 @@ efi_main(efi_handle image, efi_system_table *st)
 {
 	static const efi_guid gop_guid = EFI_GOP_GUID;
 	struct payload_info pi;
+	int preloaded = (payload_at != PAYLOAD_BASE);
+	charger_live_poll = !preloaded;
 
 	ST = st;
 	BS = st->bs;
 	IMAGE = image;
+	screen_quiet = 1;
 
 	BS->set_watchdog_timer(0, 0, 0, NULL);
 	print("== XNULOADER v3 ==\n");
 	print("CurrentEL=%x MIDR=%x MMFR0=%x CNTFRQ=%d image=%x\n", READ_SYSREG(CurrentEL) >> 2, READ_SYSREG(MIDR_EL1),
 	    READ_SYSREG(ID_AA64MMFR0_EL1), READ_SYSREG(CNTFRQ_EL0), (uint64_t)(uintptr_t)&__ImageBase);
 
-	{
+	if (!preloaded) {
 		struct ab_slot_result ab_res;
 		enum ab_slot_status ab_st = ab_slot_restore_if_oneshot(BS, &ab_res);
 
+		boot_ab_restored = ab_st == AB_SLOT_RESTORED;
 		if (ab_st == AB_SLOT_RESTORED) {
 			print("ab_slot: restored slot %s (deactivated %s, boot_lun=%d)\n",
 			    ab_res.restored_slot == 0 ? "_a" : "_b",
@@ -98,6 +113,7 @@ efi_main(efi_handle image, efi_system_table *st)
 	PLAT = NULL;
 	if (EFI_ERROR(BS->locate_protocol(&gop_guid, NULL, (void **)&GOP)) || GOP == NULL ||
 	    GOP->mode == NULL || GOP->mode->info == NULL || GOP->mode->fb_base == 0) {
+		screen_quiet = 0;
 		print("Nabu display is unavailable\n");
 		return EFI_ERROR_BIT | 3;
 	}
@@ -112,16 +128,21 @@ efi_main(efi_handle image, efi_system_table *st)
 		}
 	}
 	if (PLAT == NULL || !str_eq(PLAT->name, "nabu")) {
+		screen_quiet = 0;
 		print("Unsupported framebuffer at %x\n", SCREEN.base);
 		return EFI_ERROR_BIT | 3;
 	}
+	int menu_requested = boot_menu_requested();
+	screen_quiet = 0;
 	print("display %d x %d at %x\n", (uint64_t)SCREEN.width, (uint64_t)SCREEN.height, SCREEN.base);
 	print("platform %s\n", PLAT->name);
 	if (str_eq(PLAT->name, "nabu")) {
-		nabu_read_serial();
+		nabu_read_serial(preloaded);
 	}
 
-	if (PLAT->payload_area != 0 && PLAT->payload_area != PAYLOAD_BASE) {
+	if (preloaded) {
+		print("payload preloaded at %x\n", payload_at);
+	} else if (PLAT->payload_area != 0 && PLAT->payload_area != PAYLOAD_BASE) {
 		uint64_t at = PLAT->payload_area;
 		efi_status s = BS->allocate_pages(AllocateAddress, EfiLoaderData, PAYLOAD_MAX_SIZE >> 12, &at);
 
@@ -149,8 +170,11 @@ efi_main(efi_handle image, efi_system_table *st)
 	wdt_arm();
 
 	int have_payload = parse_payload(&pi, 0);
+	if (!have_payload && !preloaded && esp_load_payload()) {
+		have_payload = parse_payload(&pi, 0);
+	}
 	if (have_payload) {
-		start_payload(&pi);
+		start_payload(&pi, menu_requested);
 	}
 	reboot();
 	return 0;

@@ -1,5 +1,4 @@
 /*
- * Empty on purpose.  libdeflate's x86 code is not taken into the kernel tree (the kernel is
- * arm64); tools/apfs/build-tool.sh finds this file instead, and the host tool runs the same
- * portable decoder as the kernel.
+ * Empty on purpose: the host tool uses libdeflate's portable decoder, as the kernel does
+ * (tools/apfs/build-tool.sh).
  */

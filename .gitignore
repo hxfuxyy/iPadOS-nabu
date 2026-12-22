@@ -25,7 +25,8 @@ darwin/userland/obj27/
 
 /components/tweaks/jb/
 
-/firmware/
+/firmware/*
+!/firmware/nabu/
 
 /logs/
 /resident.img
@@ -41,3 +42,15 @@ darwin/userland/obj27/
 *.log
 *.part
 /arch/arm64/boot/Mu-Silicium/
+/build-work
+/.hakios/
+/.hakios-home/
+/out/
+/.task.md
+/.agent-report.md
+/.agent-notes.md
+/tools/android/hakios-installer/build/
+/tools/android/hakios-installer/out/
+/.agent-notes.md.new
+
+!/firmware/nabu/**

@@ -38,12 +38,11 @@ void secondary_cpu_entry(void);
 volatile uint64_t secondary_probe[8] __attribute__((aligned(64)));
 
 /*
- * Where the kernel has the firmware start its other processors (/chosen/hakios,secondary-entry):
- * under Qualcomm's hypervisor the kernel's own writes to the pointer-authentication key registers
- * do not take, and a core started straight into the kernel would run with whatever keys it had
- * (and fault at the kernel's first signed pointer). So, as for the kernel's first core
- * (other_cpu_entry), the keys are put in place here, with the MMU and caches still off, before
- * going on to the kernel's reset vector. x0 (the CPU_ON context) = that vector's physical address.
+ * Where the kernel has the firmware start its other cores (/chosen/hakios,secondary-entry). Under
+ * Qualcomm's hypervisor the kernel's own writes to the pointer-authentication key registers do not
+ * take, so a core started straight into the kernel would fault at the first signed pointer. As for
+ * the first core (other_cpu_entry), the keys are set here with the MMU and caches off, then this
+ * jumps to the kernel's reset vector. x0 (the CPU_ON context) = that vector's physical address.
  */
 __asm__ (
         ".text\n"
@@ -144,11 +143,9 @@ __asm__ (
         "  msr sctlr_el1, x9\n"
         "  isb\n"
         /*
-         * The pointer-authentication keys and TCR, before the kernel: under Qualcomm's hypervisor the
-         * kernel's own writes to the key registers do not take -- what a core holds is what was written
-         * to it first. So the first write is the real key, every key (an earlier probe here wrote a zero
-         * IB key first, and that core then authenticated with zero while every other core used the real
-         * one). secondary_cpu_entry does the same for the kernel's other cores.
+         * The pointer-authentication keys and TCR, before the kernel. Under Qualcomm's hypervisor
+         * only the first write to a key register takes, so the first write must be the real key,
+         * for every key. secondary_cpu_entry does the same for the kernel's other cores.
          */
         "  .arch_extension pauth\n"
         "  ldr x11, [x0, #16]\n"
@@ -233,6 +230,30 @@ __asm__ (
 static uint64_t smc_call(uint64_t id, uint64_t a1, uint64_t a2, uint64_t *r1, uint64_t *r2);
 static uint64_t smc_x3;
 static const struct platform *PLAT;
+
+/* A call of the firmware's power interface, the way this platform makes them. */
+static int64_t
+psci_call(uint64_t function, uint64_t a1, uint64_t a2, uint64_t a3)
+{
+	int64_t status;
+
+	if (PLAT->psci_hvc) {
+		register uint64_t x0 __asm__("x0") = function;
+		register uint64_t x1 __asm__("x1") = a1;
+		register uint64_t x2 __asm__("x2") = a2;
+		register uint64_t x3 __asm__("x3") = a3;
+
+		__asm__ volatile ("hvc #0" : "+r" (x0), "+r" (x1), "+r" (x2), "+r" (x3)
+                        : : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17");
+		status = (int64_t)x0;
+	} else {
+		smc_x3 = a3;
+		status = (int64_t)smc_call(function, a1, a2, NULL, NULL);
+		smc_x3 = 0;
+	}
+	return status;
+}
+
 static void clean_dcache(uint64_t start, uint64_t end);
 static void flush_dcache(uint64_t start, uint64_t end);
 
@@ -315,19 +336,12 @@ static const char *sound_data;
 static uint64_t sound_len;
 #define KERNEL_LIVE_MAGIC2      0x324556494c554e58ULL
 #define KERNEL_LIVE_MAGIC       0x214556494c554e58ULL
-#define OTHER_CPU_NOT_STARTED   1000
-#define OTHER_CPU_HUNG          1001
 #define START_SECONDS           5
 #define SILENCE_SECONDS         50
 #define NOTE_SECONDS            24
 
 static void wdt_pet(void);
 static int wdt_armed;
-/*
- * Dead-man switch: the watchdog is only fed while the host has spoken within HOST_SILENCE_SECONDS.
- * A loader the host can no longer reach (its USB wedged, or the loader itself stuck) lets the
- * watchdog reset the phone, which then comes back up in Android on its own.
- */
 #define HOST_SILENCE_SECONDS    180
 static uint64_t host_last_cmd;
 
@@ -347,87 +361,23 @@ seconds_since(uint64_t then)
 	return (READ_SYSREG(CNTVCT_EL0) - then) / READ_SYSREG(CNTFRQ_EL0);
 }
 
-/* Reverse a stretch of memory in place. */
-static void
-reverse(char *p, uint64_t n)
-{
-	for (uint64_t i = 0; i < n / 2; i++) {
-		char c = p[i];
-
-		p[i] = p[n - 1 - i];
-		p[n - 1 - i] = c;
-	}
-}
-
-/*
- * The log of a kernel that did not come back to hand it over: put its two parts in order
- * (the ring's oldest character first) and say where it is and how long.
- */
-static void
-log_of_hung_kernel(const struct kernel_live *live, uint64_t slide)
-{
-	char *log = (char *)(live->log + slide);
-	uint32_t len, ring_at;
-
-	loader_ctx[CTX_LOG_PA] = loader_ctx[CTX_LOG_LEN] = 0;
-	len = *(volatile uint32_t *)(live->log_len + slide);
-	ring_at = *(volatile uint32_t *)(live->log_ring_at + slide);
-	if (*(volatile uint8_t *)(live->log_wrapped + slide) && ring_at < live->log_ring) {
-		reverse(log + live->log_head, ring_at);
-		reverse(log + live->log_head + ring_at, live->log_ring - ring_at);
-		reverse(log + live->log_head, live->log_ring);
-		len = (uint32_t)(live->log_head + live->log_ring);
-	}
-	if (len <= live->log_head + live->log_ring) {
-		loader_ctx[CTX_LOG_PA] = (uint64_t)(uintptr_t)log;
-		loader_ctx[CTX_LOG_LEN] = len;
-	}
-}
-
 /*
  * The log of a kernel that is alive and is merely being asked how it is doing ("oem log" during
  * a run): a copy in the right order after the loader's own log, with nothing moved under the
  * kernel's feet.
  */
+#include "live_log.c"
+
 static void
-compose_live_log(const struct kernel_live *live, uint64_t slide)
+log_snapshot(const struct kernel_live *live, uint64_t slide)
 {
-	static const char sep[] = "\n== KERNEL LOG (the kernel is still running) ==\n";
-	const char *log = (const char *)(live->log + slide);
-	uint32_t len = *(volatile uint32_t *)(live->log_len + slide);
-	uint32_t ring_at = *(volatile uint32_t *)(live->log_ring_at + slide);
-	int wrapped = *(volatile uint8_t *)(live->log_wrapped + slide);
-	uint64_t n, room = sizeof(out_buf) - 8192;
+	efi_block_io *bio = log_partition();
 
-	{
-		static int secondary_probe_said;
-
-		flush_dcache((uint64_t)(uintptr_t)secondary_probe, (uint64_t)(uintptr_t)secondary_probe + sizeof(secondary_probe));
-		if (!secondary_probe_said && secondary_probe[7] == 0x5ec0) {
-			secondary_probe_said = 1;
-			print("secondary probe: pacib %x ib %x cpacr %x | after fp: cpacr %x pacib %x ib %x | rewritten: pacib %x\n",
-			    secondary_probe[0], secondary_probe[1], secondary_probe[2], secondary_probe[3], secondary_probe[4],
-			    secondary_probe[5], secondary_probe[6]);
-		}
-	}
-	compose_logs(NULL, 0);
-	n = staged_len;
-#define PUT(from, size) do { \
-	uint64_t take = (size); \
-	if (n + take > room) { \
-	        take = room - n; \
-	} \
-	memcpy(out_buf + n, (from), take); \
-	n += take; \
-} while (0)
-	PUT(sep, sizeof(sep) - 1);
-	if (!wrapped || ring_at >= live->log_ring) {
-		PUT(log, len <= live->log_head + live->log_ring ? len : live->log_head + live->log_ring);
-	} else {
-		PUT(log, live->log_head);
-		PUT(log + live->log_head + ring_at, live->log_ring - ring_at);
-		PUT(log + live->log_head, ring_at);
-	}
-#undef PUT
-	staged_len = n;
+	if (bio == NULL || !hc_list_is_uefis()) return;
+	static char snapshot[HK_RAMLOG_SIZE];
+	uint64_t size = compose_live_log_into(live, slide, snapshot, sizeof(snapshot));
+	uint64_t len = logdump_prepare_data(snapshot, size, bio->media->block_size, bio->media->last_block);
+	if (!len) return;
+	clean_dcache((uint64_t)(uintptr_t)logdump_buf, (uint64_t)(uintptr_t)logdump_buf + len);
+	(void)bio->write_blocks(bio, bio->media->media_id, 0, len, logdump_buf);
 }

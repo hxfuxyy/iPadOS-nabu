@@ -30,6 +30,7 @@
 #define AB_PRIORITY_MAX          3u
 #define AB_PRIORITY_FALLBACK     2u
 #define AB_TRIES_MAX             7u
+#define AB_SLOT_KEEP             4
 #define AB_BOOT_LUN_A            1u
 #define AB_BOOT_LUN_B            2u
 #define AB_MEM_CARDINFO_MIN_REV  0x00010002ULL
@@ -109,5 +110,10 @@ ab_attr_pack(uint64_t base, uint32_t priority, uint32_t active, uint32_t tries,
 uint32_t ab_slot_crc32(const uint8_t *buf, size_t len);
 enum ab_slot_status ab_slot_restore_on_io(const struct ab_slot_io *io, struct ab_slot_result *out);
 enum ab_slot_status ab_slot_restore_if_oneshot(efi_boot_services *bs, struct ab_slot_result *out);
+enum ab_slot_status ab_slot_switch_on_io(const struct ab_slot_io *io, int slot, struct ab_slot_result *out);
+enum ab_slot_status ab_slot_switch(efi_boot_services *bs, int slot, struct ab_slot_result *out);
+enum ab_slot_status ab_slot_keep_on_io(const struct ab_slot_io *io, int slot, struct ab_slot_result *out);
+enum ab_slot_status ab_slot_keep(efi_boot_services *bs, int slot, struct ab_slot_result *out);
+int ab_slot_active(efi_boot_services *bs);
 
 #endif

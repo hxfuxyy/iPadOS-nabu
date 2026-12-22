@@ -1,3 +1,5 @@
+#include "ufs_storage.c"
+
 /* Part of the loader (included by loader.c, not compiled alone): ufs=2, the service itself: the storage's units and partitions listed, the kernel's requests answered. */
 static void
 block_start(void)
@@ -15,9 +17,11 @@ block_start(void)
 		uint8_t lun;
 	} units[BLOCK_MAX_UNITS];
 	uint64_t nunits = 0;
+	uint64_t gpt_ends[BLOCK_MAX_PARTS];
 
 	memset(&block_shared, 0, sizeof(block_shared));
 	block_tables();
+	block_lun0_unit = 0xffff;
 
 	if (!EFI_ERROR(BS->locate_handle_buffer(ByProtocol, &blk_guid, NULL, &count, &handles))) {
 		for (uint64_t i = 0; i < count && nunits < BLOCK_MAX_UNITS; i++) {
@@ -33,6 +37,9 @@ block_start(void)
 			units[nunits].path = dp;
 			units[nunits].path_bytes = device_path_bytes(dp);
 			units[nunits].lun = device_path_print(nunits, dp);
+			if (block_path_is_lun0((const uint8_t *)dp, units[nunits].path_bytes)) {
+				block_lun0_unit = (uint16_t)nunits;
+			}
 			nunits++;
 		}
 	}
@@ -55,6 +62,7 @@ block_start(void)
 		bp->block_size = bio->media->block_size;
 		bp->blocks = bio->media->last_block + 1;
 		bp->start_lba = info->start_lba;
+		gpt_ends[block_shared.parts] = info->end_lba;
 		bp->unit = 0xffff;
 		bp->lun = 0xff;
 
@@ -95,73 +103,9 @@ block_start(void)
 		block_bios[block_shared.parts++] = units[u].bio;
 	}
 
-	{
-		efi_block_io *sys = NULL, *data = NULL;
+	block_publish_storage(gpt_ends);
 
-		block_dsu_part = -1;
-		block_data_writable = 0;
-		int standalone = 0, found = 0, offer_data = block_data_requested;
-		if (block_shared.parts < BLOCK_MAX_PARTS) {
-			standalone = dsu_find_standalone(&sys, &data);
-			if (standalone) {
-				found = 1;
-				offer_data = block_data_requested && data != NULL;
-			} else if (block_data_auto) {
-				found = offer_data = dsu_find_active(&data);
-				if (!found) {
-					print("dsudata: live gsid installation could not be validated; writes disabled\n");
-					found = dsu_find(&data);
-				}
-				sys = data;
-			} else {
-				found = offer_data ? dsu_find(&data) : dsu_find_legacy(&data);
-				sys = data;
-			}
-		}
-		if (found && sys && sys->media->block_size == 4096) {
-			struct loader_block_part *bp = &block_shared.part[block_shared.parts];
-
-			memset(bp, 0, sizeof(*bp));
-			bp->name[0] = 'd', bp->name[1] = 's', bp->name[2] = 'u';
-			bp->block_size = 4096;
-			bp->blocks = dsu_bytes / 4096;
-			bp->unit = 0xffff;
-			bp->lun = 0xff;
-			bp->flags = BLOCK_PART_DSU;
-			block_dsu_part = (int)block_shared.parts;
-			block_bios[block_shared.parts++] = sys;
-			print("ufs: dsu: the DSU image as partition %d, %d blocks of 4096 in %d extents\n",
-			    (uint64_t)block_dsu_part, bp->blocks, (uint64_t)dsu_extents);
-			if (offer_data && data && data->media->block_size == 4096 &&
-			    dsu_maps.data.n && block_shared.parts < BLOCK_MAX_PARTS) {
-				bp = &block_shared.part[block_shared.parts];
-				memset(bp, 0, sizeof(*bp));
-				memcpy(bp->name, "dsudata", 8);
-				bp->block_size = 4096;
-				bp->blocks = dsu_maps.data.bytes / 4096;
-				bp->unit = 0xffff;
-				bp->lun = 0xff;
-				bp->flags = BLOCK_PART_DSUDATA;
-				block_data_part = (int)block_shared.parts;
-				block_bios[block_shared.parts++] = data;
-				block_shared.data_part_plus_one = (uint32_t)block_data_part + 1;
-				block_data_writable = block_write_requested && !data->media->read_only &&
-				    (standalone || block_data_auto || dsu_identity_matches(block_data_identity));
-				if (block_data_writable && (standalone || block_data_auto) && block_hfs_requested &&
-				    !dsu_hfs_prepare(data)) {
-					print("dsudata: HFS+ preparation failed; writes disabled\n");
-					block_data_writable = 0;
-				}
-				block_shared.data_writable = block_data_writable;
-				print("dsudata: %d bytes, writable=%d (mode %s)\n",
-				      dsu_maps.data.bytes, (uint64_t)block_shared.data_writable,
-				      standalone ? "standalone" : block_data_auto ? "auto" : "explicit identity");
-			}
-
-		}
-	}
-
-	if (!block_data_requested && hc_known && hc_list_is_uefis() && hc_rd(HC_UTRLDBR) == 0 && (hc_rd(HC_HCE) & 1)) {
+	if (!block_shared.storage_backend && !block_data_requested && hc_known && hc_list_is_uefis() && hc_rd(HC_UTRLDBR) == 0 && (hc_rd(HC_HCE) & 1)) {
 		memset(hc_area, 0, sizeof(hc_area));
 		flush_dcache((uint64_t)(uintptr_t)hc_area, (uint64_t)(uintptr_t)hc_area + sizeof(hc_area));
 		block_shared.native.hc_pa = HC_PA;
@@ -186,10 +130,10 @@ block_start(void)
 		block_shared.write_first = BLOCK_WRITE_FIRST;
 	}
 	block_shared.magic = BLOCK_MAGIC;
-	block_shared.version = block_data_requested ? BLOCK_VERSION_DATA : BLOCK_VERSION;
+	block_shared.version = block_shared.storage_backend || block_data_requested ? BLOCK_VERSION_DATA : BLOCK_VERSION;
 	block_shared.size = sizeof(block_shared);
 	block_shared.buffer_size = BLOCK_BUFFER_SIZE;
-	block_shared.buffer_pa = (uint64_t)(uintptr_t)block_buffer;
+	block_shared.buffer_pa = (uint64_t)(uintptr_t)block_dma_buffer;
 	clean_dcache((uint64_t)(uintptr_t)&block_shared, (uint64_t)(uintptr_t)&block_shared + sizeof(block_shared));
 	block_enabled = 1;
 	print("ufs: block service: %d partitions and %d units, page %x, buffer %x of %d KB\n",
@@ -198,16 +142,13 @@ block_start(void)
 }
 
 /*
- * Whether the storage could have more than one request in flight (ufs_probe=1): Block I/O 2
- * on the partitions, and whether its reads come back before they are done.  Eight 4 KB
- * reads at places 64 MB apart in "darwin", one after another through Block I/O and then all
- * eight at once through Block I/O 2, each into its own part of the buffer.  Before the kernel
- * runs (the UEFI timer still ticks), and only to say what there is.
+ * Probe whether the storage can have several requests in flight (ufs_probe=1): eight 4 KB reads 64
+ * MB apart in "darwin", first one by one through Block I/O, then all at once through Block I/O 2.
+ * Runs before the kernel, report only.
  *
- * What it says on this phone: Block I/O 2 is there and the calls come back at once (eight in
- * 160 us, none done), but the eight are done only after 61.5 ms, against 1.0 ms one at a time
- * through Block I/O -- Qualcomm's driver finishes them from the UEFI timer, which besides does
- * not tick on core 0 while the kernel runs.  So one request at a time, synchronously.
+ * On this phone Block I/O 2 calls return at once (eight in 160 us) but complete only after 61.5 ms,
+ * against 1.0 ms one at a time: Qualcomm's driver completes them from the UEFI timer, which does
+ * not tick on core 0 while the kernel runs. So: one synchronous request at a time.
  */
 static void
 block_io2_probe(efi_handle h, efi_block_io *bio)

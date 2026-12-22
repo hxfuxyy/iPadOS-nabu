@@ -1,11 +1,9 @@
 /*
- * The backlight driver itself (drivers/board/backlight.c),
- * run as a host program: the kernel's interfaces are workbench/fakekernel, the registers a model of the
- * hardware's (a Qualcomm DSI controller 2.5 and the display's clocks, as Linux's SDE driver and the phones'
- * device trees describe them). workbench/run.sh builds it for the host and for aarch64, the second run
- * under qemu-aarch64 (so the driver's arm64 code runs, its barriers included).
+ * Host test of drivers/board/backlight.c on workbench/fakekernel, with a model of the Qualcomm DSI
+ * 2.5 controller and display clocks (per Linux's SDE driver). Built for the host and for aarch64
+ * under qemu-aarch64.
  *
- *   backlight_driver_test SCENARIO      one scenario a process: the driver keeps its state in statics
+ * backlight_driver_test SCENARIO: one scenario a process, the driver keeps its state in statics
  */
 #include <pthread.h>
 #include <time.h>
@@ -656,6 +654,25 @@ soft_power(void)
 	CHECK(m.accesses == 0, "no hardware");
 }
 
+static void
+audio_sessions_overlap(void)
+{
+	CHECK(!hakios_audio_busy(), "initially idle");
+	hakios_audio_session(0, true);
+	hakios_audio_session(1, true);
+	hakios_audio_session(2, true);
+	hakios_audio_session(0, false);
+	CHECK(hakios_audio_busy(), "USB remains active after speaker stop");
+	hakios_audio_session(1, false);
+	CHECK(hakios_audio_busy(), "microphone remains active after both outputs stop");
+	hakios_audio_session(2, false);
+	CHECK(!hakios_audio_busy(), "all sessions stopped");
+	hakios_audio_activity();
+	CHECK(hakios_audio_busy(), "PCM or Bluetooth activity holds sleep off");
+	__atomic_store_n(&audio_until, mach_absolute_time(), __ATOMIC_RELEASE);
+	CHECK(!hakios_audio_busy(), "expired activity releases sleep hold");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -665,7 +682,7 @@ main(int argc, char **argv)
 		{ "controller_off", controller_off }, { "panel_of_the_other_mode", panel_of_the_other_mode }, { "video_panel", video_panel }, { "look_only", look_only },
 		{ "off_by_default", off_by_default }, { "display_unpowered", display_unpowered },
 		{ "deaf_controller", deaf_controller }, { "soft_unknown_board", soft_unknown_board }, { "asked_just_before_it_sleeps", asked_just_before_it_sleeps }, { "automatic", automatic_brightness },
-		{ "display_power", display_power }, { "soft_power", soft_power },
+		{ "audio_sessions_overlap", audio_sessions_overlap }, { "display_power", display_power }, { "soft_power", soft_power },
 		{ "backend_from_boot_arg", backend_from_boot_arg }, { "incomplete_profile", incomplete_profile }, { "no_range", no_range },
 		{ "least_significant_first", least_significant_first },
 	};

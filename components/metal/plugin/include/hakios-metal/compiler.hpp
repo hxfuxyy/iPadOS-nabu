@@ -75,6 +75,9 @@ struct CompiledProgram {
 };
 
 bool hasCompiler();
+void stageStats(uint64_t* hits, uint64_t* misses, uint64_t* missUs);
+void stageMemoryHit();
+uint64_t stageSharedCacheHits();
 
 struct FunctionConstant {
     uint32_t index;
@@ -95,7 +98,7 @@ std::string stageCacheFileName(const void* bitcode, size_t size, const FunctionC
 void stageCacheBuildOverride(const char* build);
 std::unique_ptr<CompiledStage> stageCacheLookup(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase,
                                                 const KnownBuffer* known);
-constexpr size_t kMaxSpecialisations = 256;
+constexpr size_t kMaxSpecialisations = 1024;
 constexpr size_t kMaxSpecialisationBytes = 256;
 struct SpecialisationIndex {
     std::vector<uint8_t> fold;

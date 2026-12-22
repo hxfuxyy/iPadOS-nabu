@@ -25,6 +25,7 @@ extern vm_offset_t io_map(vm_map_offset_t, vm_size_t, unsigned int, vm_prot_t, b
 #include "display_power.h"
 #include "log.h"
 #include "time.h"
+#include "thermal_core.h"
 
 static const struct adreno_board_profile *gpu_profile;
 #define A640 (gpu_profile != NULL && gpu_profile->a640)
@@ -38,10 +39,9 @@ static char last_write[96] = "nothing written";
 static bool quiet;
 
 /*
- * The kernel's log reaches the loader when a run is over, and a run that ends in a reset
- * without a word leaves none. The loader also reads a log of the kernel's from another core
- * while it runs (loader_return.c; bench keeps it with BENCH_FOLLOW): every line said here goes there
- * as well, before the next register is touched.
+ * The kernel log reaches the loader only when a run ends, and a silent reset leaves none. The
+ * loader also reads the log from another core during the run (loader_return.c; bench keeps it with
+ * BENCH_FOLLOW), so every line here is logged before the next register is touched.
  */
 
 HAKIOS_DEFINE_SAY(true)
@@ -528,13 +528,11 @@ step_clocks(void)
 }
 
 /*
- * Whether a clock runs is not always to be had from its control register: the one of the register
- * bus inside the GPU block, gpu_cc_ahb, reads 0 on this phone before and after its enable bit is
- * written (Linux, for which it has "no bit to check", writes the bit and waits 10 us). The SoC can
- * measure instead: a clock controller can put any of its clocks on a debug output, and the global
- * controller counts what it is given there against the crystal. The vendor's kernel shows the
- * result as "clk_measure"; registers, selections and procedure are its debugcc-yupik.c and
- * clk-debug.c (mainline Linux has no counterpart).
+ * A clock's control register does not always show whether it runs: gpu_cc_ahb reads 0 on this phone
+ * before and after its enable bit is written (Linux, with "no bit to check", writes it and waits 10
+ * us). Instead the clock is routed to a debug output and the global controller counts it against
+ * the crystal, as the vendor kernel's "clk_measure" does (debugcc-yupik.c, clk-debug.c; mainline
+ * Linux has no counterpart).
  */
 #define GCC_DEBUG_MUX           0x62000
 #define GCC_DEBUG_MUX_GPUCC     (gpu_profile ? gpu_profile->gcc_debug_gpucc : 0x146)
@@ -1083,8 +1081,11 @@ struct gpu_space {
 		uint64_t *table;
 		bool changed;
 	} tables[SPACE_TABLES];
+	uint64_t *last_l2_entry, *last_l2_table;
 	uint64_t *last_entry, *last_table;
 	uint32_t last_changed;
+	bool any_changed;
+	uint32_t dirty_first, dirty_last;
 };
 
 static uint64_t *
@@ -1113,15 +1114,34 @@ space_new_table(struct gpu_space *space)
 /* The table an entry of a higher table leads to; made if the entry is empty. */
 /* An entry of one of the tables has been written: that table is to go out to memory. */
 static void
+space_mark_dirty(struct gpu_space *space, uint32_t idx)
+{
+	space->tables[idx].changed = true;
+	if (!space->any_changed) {
+		space->any_changed = true;
+		space->dirty_first = idx;
+		space->dirty_last = idx;
+	} else {
+		if (idx < space->dirty_first) {
+			space->dirty_first = idx;
+		}
+		if (idx > space->dirty_last) {
+			space->dirty_last = idx;
+		}
+	}
+}
+
+static void
 space_changed(struct gpu_space *space, const uint64_t *entry)
 {
-	if ((uintptr_t)entry - (uintptr_t)space->tables[space->last_changed].table < 4096) {
-		space->tables[space->last_changed].changed = true;
+	if (space->last_changed < space->table_count &&
+	    (uintptr_t)entry - (uintptr_t)space->tables[space->last_changed].table < 4096) {
+		space_mark_dirty(space, space->last_changed);
 		return;
 	}
 	for (uint32_t i = space->table_count; i-- > 0;) {
 		if ((uintptr_t)entry - (uintptr_t)space->tables[i].table < 4096) {
-			space->tables[i].changed = true;
+			space_mark_dirty(space, i);
 			space->last_changed = i;
 			return;
 		}
@@ -1132,12 +1152,16 @@ space_changed(struct gpu_space *space, const uint64_t *entry)
 static void
 space_commit(struct gpu_space *space)
 {
-	for (uint32_t i = 0; i < space->table_count; i++) {
+	if (!space->any_changed) {
+		return;
+	}
+	for (uint32_t i = space->dirty_first; i <= space->dirty_last && i < space->table_count; i++) {
 		if (space->tables[i].changed) {
 			to_memory((vm_offset_t)space->tables[i].table, 4096);
 			space->tables[i].changed = false;
 		}
 	}
+	space->any_changed = false;
 }
 
 static uint64_t *
@@ -1170,8 +1194,16 @@ space_map(struct gpu_space *space, uint64_t address, uint64_t phys, uint64_t att
 	if (address >> 39 || (space->root == NULL && (space->root = space_new_table(space)) == NULL)) {
 		return false;
 	}
-	level2 = space_next(space, &space->root[address >> 30 & 0x1ff]);
+	uint64_t *l1_entry = &space->root[address >> 30 & 0x1ff];
+	if (space->last_l2_entry == l1_entry) {
+		level2 = space->last_l2_table;
+	} else {
+		level2 = space_next(space, l1_entry);
+		space->last_l2_entry = l1_entry;
+		space->last_l2_table = level2;
+	}
 	if (level2 == NULL) {
+		space->last_l2_entry = NULL;
 		return false;
 	}
 	if (space->last_entry == &level2[address >> 21 & 0x1ff]) {
@@ -1336,16 +1368,13 @@ space_off(struct gpu_space *space, uint32_t match)
 /* ---- step 11: TrustZone -------------------------------------------------------------------------------- */
 
 /*
- * The 3D core comes out of reset in "secure" mode, and on a phone only TrustZone lets it out: it
- * does when handed the vendor's signed zap shader to authenticate (a6xx_gpu.c: a6xx_hw_init;
- * qcom_scm.c: qcom_scm_pas_*; the GPU is image 13). Whether it will do that for this kernel
- * decides whether there can be a GPU at all. Questions that pass no memory show whether it
- * listens: the one Linux asks before anything else (is the call "is this call available"
- * available), whether the calls that authenticate an image are, and which images it says it
- * "supports". The last is asked of the GPU's and, for comparison, of images this phone is known
- * to start that way (dt: qcom,pas-id of the audio, modem and video firmware): no GPU driver asks
- * it, Linux's or the vendor's, so what the answer for the GPU means is not known beforehand.
- * A call is an SMC, which the hypervisor passes on; convention: qcom_scm-smc.c.
+ * The 3D core leaves reset in secure mode, and only TrustZone releases it, after authenticating the
+ * vendor's signed zap shader (a6xx_gpu.c: a6xx_hw_init; qcom_scm.c: qcom_scm_pas_*; the GPU is
+ * image 13). Memory-less queries show whether TrustZone listens: whether "is this call available"
+ * is available, whether the authentication calls are, and which images it "supports", asked for the
+ * GPU and, for comparison, for images this phone does start that way (dt: qcom,pas-id of audio,
+ * modem and video). No GPU driver asks the last one, so the GPU's answer is not known in advance.
+ * Calls are SMCs passed on by the hypervisor (qcom_scm-smc.c).
  */
 #define PAS_GPU                 13
 
@@ -1474,10 +1503,9 @@ step_trustzone(void)
 /* ---- step 12: the zap shader's signature ----------------------------------------------------------------- */
 
 /*
- * A file of the small image that travels with the kernel -- userland/build.sh puts what is in
- * fw-gpu/ into its directory fw/ -- found in the memory of the RAM disk itself: at this point of
- * the start that image is the root if there is no system image, and not mounted at all if there
- * is one (it is /dev/md1 then; see userland/src/stage0.c).
+ * A file of the small image that travels with the kernel (userland/build.sh puts fw-gpu/ into its
+ * fw/), found in the RAM disk's memory: at this point that image is the root if there is no system
+ * image, and not mounted at all if there is (it is /dev/md1 then; see userland/src/stage0.c).
  */
 static bool image_asked_quietly;
 
@@ -1502,16 +1530,14 @@ image_file(const char *directory, const char *name, uint64_t *size)
 }
 
 /*
- * The first of the three calls with which Linux has a zap shader loaded (mdt_loader.c:
- * qcom_mdt_pas_init, qcom_scm.c: qcom_scm_pas_init_image): TrustZone is given the image's header --
- * the ELF header and the block of hashes and certificates, which is all of the file a660_zap.mdt
- * -- and checks the signature. Nothing of the GPU is involved, so it can be asked now. The other
- * two (where the image will be, and "authenticate and start") need the 3D core powered.
+ * The first of Linux's three zap shader loading calls (mdt_loader.c: qcom_mdt_pas_init; qcom_scm.c:
+ * qcom_scm_pas_init_image): TrustZone gets the image header (ELF header plus the hash and
+ * certificate block, all of a660_zap.mdt) and checks the signature. It needs nothing of the GPU, so
+ * it can be asked now; the other two need the 3D core powered.
  *
- * The header goes in memory of ours, page-aligned and in one piece. Qualcomm's note at that
- * call says that for these calls the hypervisor itself arranges TrustZone's access to the memory
- * ("creates SHM bridges on behalf of Linux"), and that TrustZone protects the memory while it
- * works: so it is not touched again here, and never freed.
+ * The header is in our memory, page-aligned and contiguous. Per Qualcomm, the hypervisor arranges
+ * TrustZone's access to it ("creates SHM bridges on behalf of Linux") and TrustZone protects it, so
+ * it is never touched again or freed.
  */
 /* The zap shader's header in a page of ours, as TrustZone wants it; where that page is in physical memory. */
 static bool
@@ -3465,15 +3491,12 @@ stale_stop(void)
 }
 
 /*
- * The GPU block's bus interface is told to let what is under way finish and to start nothing
- * more (Linux's a6xx_bus_clear_pending_transactions). (Without it, a core whose SMMU context is
- * taken away under a draw leaves the SMMU waiting for good, and the CX half cannot be switched
- * off any more: only a restart of the phone gets the GPU back.)
- * `for_good`: the 3D core may be in the middle of a frame and nobody will tell it to stop (a
- * panic; a core that does not come to rest): its own side is halted too, and all of it stays
- * halted, so that nothing of it reaches memory after this, whatever becomes of its tables.
- * Otherwise the halt is lifted again at once, as Linux does: the GMU reaches its memory through
- * the same interface, and one that cannot read its messages does not answer "slumber".
+ * Tell the GPU block's bus interface to finish what is in flight and start nothing new (Linux's
+ * a6xx_bus_clear_pending_transactions). Without it, a core whose SMMU context disappears mid-draw
+ * leaves the SMMU stuck and CX cannot be switched off until the phone restarts. `for_good`: the 3D
+ * core may be mid-frame and will not be stopped (a panic; a core that does not settle), so its side
+ * is halted too and stays halted. Otherwise the halt is lifted at once, as Linux does: the GMU uses
+ * the same interface and could not answer "slumber" without it.
  */
 static void
 core_bus_halt(bool for_good)
@@ -3671,7 +3694,13 @@ static uint32_t gpu_timed_by[7];
 static uint32_t gpu_exact = 0;          /* boot-arg gpu_exact=1: wait to be idle before noting submission time */
 static uint32_t gpu_recover;            /* boot-arg gpu_recover=1: a core that has stopped answering is reset and given work again */
 static bool gpu_dcvs_boost_needed;
+static bool gpu_dcvs_touched;
 static uint64_t gpu_dcvs_deadline;
+static uint64_t gpu_dcvs_busy;
+static uint64_t gpu_dcvs_peak;
+static uint64_t gpu_dcvs_window_at;
+static uint32_t gpu_dcvs_level;
+static uint32_t gpu_dcvs_down_windows;
 #define GPU_DCVS_IDLE_MS        3000
 
 static uint32_t gpu_recoveries;
@@ -3739,10 +3768,9 @@ static uint64_t gpu_va_lost;
 static uint32_t gpu_va_refused;
 
 /*
- * How many addresses a buffer of so many bytes takes. Both ends of the allocator use this, so
- * the guard is part of the allocation and not a hole left between two: a buffer given back
- * returns its guard with it and the free list coalesces exactly as it did without the arg.
- * A hole per live buffer would instead fill the 1024 entries and start losing addresses.
+ * How many addresses a buffer of so many bytes takes. Both ends of the allocator use this, so the
+ * guard belongs to the allocation: a freed buffer returns its guard and the free list coalesces as
+ * before. A separate hole per live buffer would fill the 1024 entries.
  */
 static uint64_t
 gpu_address_span(uint64_t size)
@@ -4077,6 +4105,10 @@ gpu_times(void)
 			}
 			gpu_timed_by[by]++;
 			gpu_ticks += ticks;
+			gpu_dcvs_busy += ticks;
+			if (ticks > gpu_dcvs_peak) {
+				gpu_dcvs_peak = ticks;
+			}
 			gpu_timed_count++;
 		}
 	}
@@ -4111,18 +4143,75 @@ gpu_dcvs_vote(uint32_t level)
 	}
 }
 
+static uint32_t
+gpu_dcvs_ceiling(void)
+{
+	uint32_t top = gpu_profile->speed_count - 1, most = 0;
+#ifdef HAKIOS_MMIO_TEST
+	uint32_t step = hakios_thermal_step != NULL ? hakios_thermal_step(&most) : 0;
+#else
+	uint32_t step = hakios_thermal_step(&most);
+#endif
+	const uint32_t spared = most / 2;
+	if (step <= spared || most == 0) {
+		return top;
+	}
+	uint32_t down = ((step - spared) * (top - 1) + (most - spared) - 1) / (most - spared);
+	return down >= top - 1 ? 1 : top - down;
+}
+
+static void
+gpu_dcvs_retune(void)
+{
+	uint64_t now = mach_absolute_time(), elapsed_ns;
+	uint32_t speeds_khz[7];
+	bool reset = false;
+
+	if (gpu_dcvs_window_at == 0) {
+		gpu_times();
+		gpu_dcvs_window_at = now;
+		gpu_dcvs_busy = 0;
+		gpu_dcvs_peak = 0;
+		gpu_dcvs_down_windows = 0;
+		return;
+	}
+	absolutetime_to_nanoseconds(now - gpu_dcvs_window_at, &elapsed_ns);
+	const uint32_t ceiling = gpu_dcvs_ceiling();
+	if (elapsed_ns < ADRENO_DCVS_WINDOW_NS && gpu_dcvs_level == ceiling) {
+		return;
+	}
+	gpu_times();
+	for (uint32_t i = 0; i < gpu_profile->speed_count; i++) {
+		speeds_khz[i] = gpu_profile->speeds[i].khz;
+	}
+	uint32_t level = adreno_dcvs_next_level(gpu_dcvs_level, ceiling, speeds_khz,
+	    elapsed_ns, gpu_dcvs_busy, gpu_dcvs_peak, &gpu_dcvs_down_windows, &reset);
+	if (reset) {
+		gpu_dcvs_window_at = now;
+		gpu_dcvs_busy = 0;
+		gpu_dcvs_peak = 0;
+	}
+	if (level != gpu_dcvs_level) {
+		gpu_dcvs_level = level;
+		gpu_dcvs_vote(level);
+	}
+}
+
 /* Tell the callout when to check again, or return zero when it can go away. */
 uint64_t
 hakios_gpu_dcvs_idle(void)
 {
-	if (!gpu_kept || !gpu_dcvs) {
-		return 0;
-	}
-	if (gpu_dcvs_boost_needed) {
-		gpu_dcvs_vote(core_level);
-		__atomic_store_n(&gpu_dcvs_boost_needed, false, __ATOMIC_RELEASE);
+	if (__atomic_exchange_n(&gpu_dcvs_touched, false, __ATOMIC_ACQ_REL) && gpu_kept && gpu_dcvs && gpu_dcvs_boost_needed) {
+		gpu_dcvs_level = gpu_dcvs_ceiling();
+		gpu_dcvs_vote(gpu_dcvs_level);
+		gpu_dcvs_window_at = 0;
+		gpu_dcvs_down_windows = 0;
+		gpu_dcvs_boost_needed = false;
 		clock_interval_to_deadline(GPU_DCVS_IDLE_MS, NSEC_PER_MSEC, &gpu_dcvs_deadline);
 		return gpu_dcvs_deadline;
+	}
+	if (!gpu_kept || !gpu_dcvs || gpu_dcvs_boost_needed) {
+		return 0;
 	}
 	if (mach_absolute_time() < gpu_dcvs_deadline) {
 		return gpu_dcvs_deadline;
@@ -4132,19 +4221,34 @@ hakios_gpu_dcvs_idle(void)
 		return gpu_dcvs_deadline;
 	}
 
+	gpu_dcvs_boost_needed = true;
 	gpu_dcvs_vote(1);
-	if (gpu_dcvs) {
-		__atomic_store_n(&gpu_dcvs_boost_needed, true, __ATOMIC_RELEASE);
-	}
 	return 0;
 }
 
+void hakios_gpu_dcvs_wake(void);
 void
 hakios_gpu_dcvs_wake(void)
 {
-	if (__atomic_load_n(&gpu_dcvs_boost_needed, __ATOMIC_ACQUIRE)) {
+	if (gpu_dcvs && gpu_dcvs_boost_needed) {
+		__atomic_store_n(&gpu_dcvs_touched, true, __ATOMIC_RELEASE);
 		HakiosGPUWakeIdle();
 	}
+}
+
+void hakios_gpu_dcvs_park_dark(void);
+void
+hakios_gpu_dcvs_park_dark(void)
+{
+	if (!gpu_kept || !gpu_dcvs || gpu_dcvs_boost_needed) {
+		return;
+	}
+	if (!hakios_gpu_done(gpu_fence) || (rd(gpu.base + RBBM_STATUS) & ~1u)) {
+		return;
+	}
+	gpu_dcvs_boost_needed = true;
+	gpu_dcvs_level = 1;
+	gpu_dcvs_vote(1);
 }
 
 uint64_t
@@ -4188,12 +4292,18 @@ hakios_gpu_submit_as(const uint64_t *addresses, const uint32_t *words, uint32_t 
 	bool rearm = gpu_dcvs_boost_needed;
 	if (rearm) {
 		if (gpu_dcvs) {
-			gpu_dcvs_vote(core_level);
+			gpu_dcvs_level = gpu_dcvs_ceiling();
+			gpu_dcvs_vote(gpu_dcvs_level);
+			gpu_dcvs_window_at = 0;
+			gpu_dcvs_down_windows = 0;
 		}
-		__atomic_store_n(&gpu_dcvs_boost_needed, false, __ATOMIC_RELEASE);
+		gpu_dcvs_boost_needed = false;
 	}
 	if (gpu_dcvs) {
 		clock_interval_to_deadline(GPU_DCVS_IDLE_MS, NSEC_PER_MSEC, &gpu_dcvs_deadline);
+		if (!rearm) {
+			gpu_dcvs_retune();
+		}
 	}
 	gpu_times();
 	if (++gpu_fence == 0) {
@@ -4421,24 +4531,20 @@ hakios_adreno_minute(void)
 /* ---- beside the steps: what the firmware left the display doing (boot-arg display_probe=1) ---------------- */
 
 /*
- * The panel is a DSI video panel (dt: qcom,mdss_dsi_m20_36_02_0a_dsc_vid: 1080 x 2400 at 120
- * frames a second, 2432 lines with the porches; or at 60 with a longer vertical front porch):
- * the display controller sends it the framebuffer over and over at the rate of its timing
- * registers, which nobody has touched since the firmware. This reads them. Each read is behind
- * a check that what it reads has its clock: the bus clock of the display's clock controller (by
- * GCC, which answers always; the firmware leaves it off, Linux keeps it on always, and so it is
- * turned on here: one write), in that controller the display block's power switch and the bus
- * clock of its registers (the firmware set the panel going and took that clock away again; it
- * is turned on here: the other write, and the last), then the timing of the interface the panel
- * hangs on (Linux's dpu_hw_intf.c has the registers' meaning) and its two counters, read twice a
- * known time apart: how many frames a second the panel is really sent. Neither clock is turned
- * off again. Every access is announced and waited for (adreno_pause), as in the newest step.
+ * The panel is a DSI video panel (dt: qcom,mdss_dsi_m20_36_02_0a_dsc_vid: 1080 x 2400 at 120 fps,
+ * 2432 lines with porches; or 60 fps with a longer vertical front porch). The display controller
+ * scans out the framebuffer at the rate of timing registers untouched since the firmware; this
+ * reads them. Each read first checks its clock: the display clock controller's bus clock in GCC
+ * (the firmware leaves it off, Linux keeps it on; turned on here, one write), then the display
+ * block's power switch and register bus clock in that controller (turned on here, the second and
+ * last write), then the interface timing (dpu_hw_intf.c) and its two counters, read twice a known
+ * time apart. Neither clock is turned off again. Every access is announced and waited for
+ * (adreno_pause).
  *
- * Seen: 476 clocks a line (360 of them picture: the panel takes it compressed three to one),
- * 2432 lines a frame of which 2400 are shown, and 119.93 frames a second: the panel runs in
- * its 120 Hz mode, whatever is put into the framebuffer 60 times a second. The two counters
- * count although the register that enables them reads 0; the line counter goes from 0 to 2431,
- * 429 lines in 1.47 ms. (The first clock is found off again by the next kernel.)
+ * Seen: 476 clocks a line (360 of picture, 3:1 DSC), 2432 lines a frame (2400 shown), 119.93 fps:
+ * the panel runs at 120 Hz whatever the framebuffer rate. The counters count although their enable
+ * register reads 0; the line counter runs 0 to 2431, 429 lines in 1.47 ms. The next kernel finds
+ * the first clock off again.
  */
 static struct block dispcc = { "dispcc", 0, 0x4000 };
 static struct block disp_intf;
@@ -4878,6 +4984,7 @@ hakios_adreno_init(void)
 			if (A640) {
 				PE_parse_boot_argn("adreno_clock_sample", &gpu_clock_sample, sizeof(gpu_clock_sample));
 				if (core_level <= 1) gpu_dcvs = 0;
+				gpu_dcvs_level = core_level;
 				clock_interval_to_deadline(GPU_DCVS_IDLE_MS, NSEC_PER_MSEC, &gpu_dcvs_deadline);
 			}
 			lck_mtx_lock(&measure_lock);

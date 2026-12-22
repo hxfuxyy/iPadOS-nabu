@@ -521,19 +521,17 @@ out:
 /* ---- RPMh: the DSP's two rails, asked for while it boots ------------------------------------------------ */
 
 /*
- * The audio DSP's logic and memories run from LPASS's own rails, LCX and LMX (dt: vdd_cx and
- * vdd_mx of qcom,lpass@3700000 are PM7325 L5 and L4 "level" regulators, RPMh resources lcx.lvl and
- * lmx.lvl), which the boot loader leaves at retention (16). Linux and Android ask for level 384
- * while the DSP boots, until it says it has asked for its own (bit 2, "proxy-unvote"); without it
- * the DSP rang once and left "SFR Init: wdog or kernel error suspected." in its last words.
+ * The audio DSP runs from LPASS's own rails LCX and LMX (dt: vdd_cx and vdd_mx of
+ * qcom,lpass@3700000: PM7325 L5 and L4 level regulators, RPMh lcx.lvl and lmx.lvl), which the boot
+ * loader leaves at retention (16). Linux and Android vote level 384 while the DSP boots, until it
+ * reports its own vote (bit 2, "proxy-unvote"); without it the DSP died with "SFR Init: wdog or
+ * kernel error suspected."
  *
  * A request goes to RPMh through the application processor's sequencer (dt: rsc@18200000, DRV 2,
- * qcom,tcs-offset 0xd00, qcom,tcs-config: TCSs 0 and 1 are for requests made at once), as Linux's
- * rpmh-rsc.c writes one: the command's message id, address and value into a TCS that is idle, the
- * command enabled and marked to be waited for, the TCS put in "active" mode and triggered, and its
- * bit in the status of completions looked for. A rail asked for by level is asked by position in
- * the list of its levels that the boot loader's command database keeps (cmd-db.c), the first
- * position at or above the level wanted.
+ * qcom,tcs-offset 0xd00; TCSs 0 and 1 are for active requests), written as Linux's rpmh-rsc.c does:
+ * message id, address and value into an idle TCS, command enabled and marked wait-for-completion,
+ * TCS set active and triggered, then its completion bit polled. A level rail is asked by position
+ * in its level list from the command database (cmd-db.c): the first at or above the wanted level.
  */
 #define CMD_DB_PHYS             (hakios_board()->rpmh.cmd_db)
 #define CMD_DB_SIZE             (hakios_board()->rpmh.cmd_db_size)
@@ -1340,12 +1338,11 @@ step_our_item(void)
 /* ---- step 7: the DSP, started ---------------------------------------------------------------------- */
 
 /*
- * Android's kernel (this phone, dmesg): the image loaded at 8.92 s, "brought out of reset" at
- * 9.10, "error ready" 40 ms later; the audio services' protection domain up at 9.39.
- * Here (runs 085341 and later): the DSP's SMP2P item appears 17 ms after TrustZone returns, with
- * a ring of its SMP2P and GLINK doorbells; at 41 ms "slave-kernel" says 6, up and asking for its
- * own power, and our request for the rails is given back; at 2.2 s it adds "sleepstate_see".
- * Asked to stop, it acknowledges within 25 ms (0x10e), and it starts again in the same session.
+ * Android (this phone, dmesg): image loaded at 8.92 s, out of reset at 9.10, "error ready" 40 ms
+ * later, audio protection domain up at 9.39. Here: the DSP's SMP2P item appears 17 ms after
+ * TrustZone returns; at 41 ms "slave-kernel" reads 6 (up, voting for itself) and our rail vote is
+ * released; at 2.2 s it adds "sleepstate_see". Asked to stop it acknowledges within 25 ms (0x10e)
+ * and restarts in the same session.
  */
 static bool
 step_start(void)
@@ -2690,8 +2687,8 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
 	bzero(&last, sizeof(last));
 	dsp_words(&last);
 	while (link_wanted) {
-		if (!active && hakios_display_dark()) {
-			hakios_display_sleep_ms(50);
+		if (!active && hakios_audio_idle_dark()) {
+			hakios_audio_idle_sleep_ms(1000);
 		} else {
 			sleep_us(1000);
 		}

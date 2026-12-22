@@ -26,9 +26,8 @@
 #include <unistd.h>
 
 /*
- * Both places a package may put a tweak: the one ElleKit uses now, and the one Cydia Substrate used,
- * which is a symbolic link to it on a phone -- but a package unpacked on this machine can leave it a
- * real directory, and some packages still write there. Looking in both costs nothing.
+ * Search both the ElleKit tweak directory and the old Substrate one: the latter can be a real
+ * directory when a package was unpacked on the host.
  */
 static const char *const tweak_dirs[] = {
 	"/var/jb/usr/lib/TweakInject",

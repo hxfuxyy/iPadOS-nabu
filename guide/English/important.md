@@ -1,81 +1,37 @@
-# 📖 IMPORTANT: Read First
+# 📖 Read this first
 
-[⬅️ Back to README](../../README.md) · [📊 Project Status](status.md) · [📥 Installation](install.md)
+[⬅️ Home](../../README.md)
 
-Read this page before downloading or flashing anything. It takes two minutes and prevents the most common mistakes.
+## 1. Check your tablet
 
-> [!WARNING]
-> **Xiaomi Pad 5 (`nabu`) ONLY.** Xiaomi Pad 5 Pro (`elish`), Xiaomi Pad 5 Pro 5G (`enuma`), and Xiaomi Pad 6 (`pipa`) are **not supported**.
-
----
-
-## 1. Verify Your Device Is `nabu`
-
-Make sure your tablet is the **Xiaomi Pad 5 (`nabu`, Snapdragon 860 / SM8150)** before proceeding:
+Only the **Xiaomi Pad 5 (`nabu`)** will do. Turn it on in Android, connect it to the PC and run:
 
 ```sh
 adb shell getprop ro.product.device
 ```
 
-The output **must** be:
+It has to answer `nabu`. If it says anything else, stop here.
 
-```text
-nabu
-```
+## 2. Know what gets erased
 
-If it prints `elish`, `enuma`, or anything else, **stop here**. Both HakiOS Installer APK and the TWRP flasher check the device codename automatically and refuse to run on non-`nabu` tablets.
+- Unlocking the bootloader erases the tablet.
+- **Next to Android** keeps Android and your data.
+- **On its own partitions** erases the data in Android once.
+- **Instead of Android** erases everything.
 
----
+## 3. Know what does not work
 
-## 2. Requirements
+There is no Apple Account, App Store, iCloud, iMessage or notifications from Apple. Apps are installed with Sileo and TrollStore. See the [full list](status.md).
 
-| Requirement | Details |
-|---|---|
-| **Device** | Xiaomi Pad 5 (**`nabu`**) |
-| **Bootloader** | Unlocked bootloader |
-| **Android / Recovery** | **Dual-Boot (APK):** Rooted Android 11+ (**Magisk**) with DSU support<br>**TWRP / OrangeFox:** Custom recovery installed for `nabu` (required for the 2-in-1 flasher or Standalone mode) |
-| **Free Storage** | **Dual-Boot (DSU):** ~3.2 GiB for `system.img` + your chosen iPadOS data size (16 GiB default; at least 5 GiB remains free for Android)<br>**Standalone:** Uses the entire `super` + `userdata` partitions |
-| **PC Tools *(optional)*** | [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) (`adb` & `fastboot`), `zstd`, and `sha256sum` for checksum verification, decompressing `system.img.zst`, or USB booting/logging |
+## 4. Keep these in mind
 
-> [!CAUTION]
-> **Back up your data first.**
-> - Unlocking the bootloader wipes your tablet.
-> - Replacing an existing DSU erases its iPadOS data unless you use **Update system (keep data)**.
-> - Flashing in **Standalone mode** erases Android and formats `userdata` as HFS+.
+- Turn iPadOS off with its own slider. Cutting the power often can damage your data.
+- Keep the backup folder the script makes. It brings the original partitions back.
+- If the tablet hangs, hold **Power + Volume Down** until fastboot appears.
+- Do not follow video guides.
 
----
+## Which version?
 
-## 3. Which Version Should I Choose? (`18.6.2` vs `27.2`)
+This is iPadOS 18.6.2: the classic design, lighter on the graphics chip. For the newest design see [iPadOS 27.2](https://github.com/hxfuxyy/iPadOS-nabu/tree/27.2).
 
-| | **`18.6.2`** *(this branch)* | **[`27.2`](https://github.com/hxfuxyy/iPadOS-nabu/tree/27.2)** *(default branch)* |
-|---|---|---|
-| **iPadOS Build** | iPadOS 18.6.2 (`22G100`) | iPadOS 27.2 (`24B119`) |
-| **UI & Visuals** | Classic iPadOS 18 UI (lighter GPU load) | Latest UI with Liquid Glass |
-| **120 Hz Performance** | Lower compositor overhead, cooler sustained 120 Hz | Smooth 120 Hz Metal |
-| **Apps & Tweaks** | Broadest iOS 18 TrollStore & ElleKit compatibility | Newer SDK ecosystem |
-| **Release** | [`ipados-18.6.2`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/ipados-18.6.2) | [`latest`](https://github.com/hxfuxyy/iPadOS-nabu/releases/tag/latest) |
-
-Both branches share the same Xiaomi Pad 5 (`nabu`) XNU kernel drivers, Adreno 640 Metal stack, 120 Hz direct DPU scanout, and HakiOS Installer APK.
-
----
-
-## 4. Dual-Boot (DSU) vs. Standalone (`super` + `userdata`)
-
-HakiOS supports two storage layouts. Pick the one that fits how you want to use your tablet:
-
-| | **Dual-Boot (DSU)** *(Recommended)* | **Standalone iPadOS** |
-|---|---|---|
-| **Keeps Android?** | **Yes** — Android stays intact | **No** — replaces Android |
-| **Storage Layout** | Android DSU container (`system_gsi` + `userdata_gsi`) | Dedicated `super` (`system.img`) + full-size HFS+ `userdata` |
-| **How to Install** | **HakiOS Installer APK** (no PC), **TWRP `Vol+`**, or PC `adb`/`fastboot` | **2-in-1 TWRP / OrangeFox ZIP (`Vol-`)** |
-| **How to Switch Back** | Shut down from iPadOS UI (one-shot APK) or flash `hakios-restore-android-twrp.zip` (TWRP) | Reflash stock MIUI/HyperOS fastboot ROM or a custom Android ROM |
-| **Best For** | Everyday dual-boot, safe testing, keeping Android apps | Dedicated iPadOS tablet with maximum internal storage |
-
----
-
-## Next Step
-
-Check what works on your hardware, then head straight to installation:
-
-- [**`📊 Check Project Status & Hardware`**](status.md)
-- [**`📥 Proceed to Installation`**](install.md)
+[**`📥 Go to installation`**](install.md)

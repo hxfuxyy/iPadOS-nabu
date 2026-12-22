@@ -1,111 +1,50 @@
 /*
  * Writing into APFS: the contents of an existing file, in place.
  *
- * The driver beside this file reads APFS and does not write it, and that one fact shapes the
- * whole port: /private/var has to be a filesystem in memory, remade empty at every boot, and
- * what is to outlive a boot has to be packed into an archive and put somewhere that is not a
- * filesystem at all (userland/src/var_store.c).  This file is the first step out of that, and
- * it is a deliberately small one.
+ * A real APFS change is a transaction: new copies of everything from the changed record up to the
+ * container superblock, written to free space, then one new container superblock in the checkpoint
+ * descriptor ring with a higher transaction id. For one record that means, bottom up:
  *
- * What a write has to touch, and in what order
- * -------------------------------------------
- * APFS never overwrites a structure it has published.  A change is a transaction: fresh copies
- * of everything from the changed record up to the container superblock, written into free
- * space, and then one block -- a new container superblock in the checkpoint descriptor ring,
- * with a transaction identifier one larger -- that makes all of them live at once.  For a
- * single record of a single file that is, from the bottom up:
+ *   1. the file's data blocks (not in any tree; this file writes these)
+ *   2. the file-system tree leaf and every node above it (new blocks)
+ *   3. new object map entries keyed (oid, xid), and the object map's own path to its root
+ *   4. the extent-reference tree, if the physical extents changed
+ *   5. a new volume superblock and its entry in the container's object map
+ *   6. the space manager: chunk bitmaps, chunk-info blocks, totals, free queues
+ *   7. the space manager and reaper copied into the checkpoint data ring, plus a checkpoint map
+ *   8. the container superblock last, in the next descriptor ring block
  *
- *   1. the data blocks of the file                     (not in any tree; this file writes these)
- *   2. the leaf of the file-system tree holding the record, and every node above it to the root
- *      (apfs_btree_node_phys, virtual objects: a new block each)
- *   3. a new entry per new node in the volume's object map, keyed (oid, xid)  (apfs_omap_*)
- *      -- which is itself a B-tree of physical nodes, so its own path to the root as well
- *   4. the extent-reference tree, if the set of physical extents changed  (apfs_j_phys_ext_val)
- *   5. a new copy of the volume superblock, and an entry for it in the container's object map
- *      (apfs_superblock, apfs_omap_phys at nx_omap_oid)
- *   6. the space manager, for every block allocated and freed above: the chunk bitmaps
- *      (APFS_OBJECT_TYPE_SPACEMAN_BITMAP) in the internal pool, the chunk-info blocks that
- *      count their free blocks, the totals in the space manager itself, and the two free
- *      queues that hold freed blocks until no older checkpoint can want them
- *   7. the ephemeral objects -- the space manager and the reaper -- copied into the checkpoint
- *      data ring, and a checkpoint map (apfs_checkpoint_map_phys) in the descriptor ring that
- *      says where in the ring each of them landed
- *   8. the container superblock (apfs_nx_superblock) last, into the next block of the
- *      descriptor ring, with nx_next_xid raised and its Fletcher-64 covering the lot
+ * Step 8 is the commit: apfs_nx_open() takes the valid superblock with the largest xid. This driver
+ * does not model the space manager, checkpoint data ring, checkpoint map, snapshot tree or
+ * sealed-volume integrity metadata, and has no notion of allocation or transactions.
  *
- * Step 8 is the commit, and it is a commit because of how the reader finds the container:
- * apfs_nx_open() scans the whole descriptor ring and takes the superblock with the largest
- * transaction identifier that passes its checksum, passing over without a word anything that
- * does not (apfs_lib.c).  So up to and including a torn step 8 the previous checkpoint is still
- * the live one and nothing of steps 1-7 is reachable; after an intact step 8 all of it is.
- * That is the whole of APFS's crash safety and it is cheap -- but only if every one of steps
- * 1-7 went to blocks that the previous checkpoint does not use, which is what the space
- * manager is for, and the space manager is the part of APFS this driver does not model at all.
+ * So this file only replaces bytes inside an existing file without changing its length, extents or
+ * any structure. Only blocks that both the file's extent records and the extent-reference tree
+ * assign to that file are written. A power failure leaves every structure and checksum intact; at
+ * worst the written file holds a mix of old and new contents, which the caller detects (two slots
+ * and a checksum written last, as in var_store.c).
  *
- * What the reader here already understands, and what it does not
- * -------------------------------------------------------------
- * Understood: the object header and its Fletcher-64; the descriptor ring and picking the live
- * superblock out of it; both object maps, looked up by (oid, xid); B-tree nodes of every shape
- * the volumes use (virtual and physical children, fixed and variable key/value sizes, sealed
- * nodes with hashes); the file-system tree's records -- inodes, directory records, attributes,
- * data streams, file extents; the separate extent tree of a sealed volume; holes; and the
- * contents of compressed files.
+ * Refused, each checked on the volume before any byte goes out:
  *
- * Not modelled, not even as a structure definition: the space manager and every part of it
- * (chunk bitmaps, chunk-info blocks and their blocks, the internal pool and its ring of bitmap
- * copies, the free queues) -- the word appears in apfs_format.h twice, both times as an object
- * type constant; the checkpoint data ring; the checkpoint map, which the header says outright
- * is skipped because only the space manager needs it; the snapshot metadata tree; the integrity
- * metadata and per-file hashes of a sealed volume.  Also absent is any notion of a dirty object,
- * an allocation, or a transaction: nothing in apfs_lib.c holds a block to be written later.
- *
- * So the smallest change to one metadata record needs the space manager, the checkpoint rings
- * and a transaction, which is most of a writable APFS.  That is the honest cost, and it is why
- * this file does something else.
- *
- * What this file does
- * -------------------
- * It replaces bytes inside a file that already exists, without changing its length, its extents
- * or any other structure.  Nothing in steps 2-8 above happens, because nothing in them has
- * anything to say about the bytes in a data block: the only blocks written are blocks that the
- * file's own extent records, and the extent-reference tree, both say belong to that one file.
- *
- * It is therefore safe against a power failure in the strong sense, and not by being atomic:
- * every structure of the container is exactly as it was, so the volume mounts, every tree and
- * every checksum still checks, and every other file is byte for byte what it was.  The one
- * thing a failure can leave behind is a mixture of the old and the new contents of the file
- * being written -- which is a loss the caller is in a position to notice and handle, as
- * var_store.c already does for the raw blocks it writes today: two slots, and a checksum
- * written last.
- *
- * What it refuses, and why.  Every one of these is read off the volume before a byte goes out:
- *
- *   the device cannot write                 dev.write is NULL, as it is at every mount
- *   a sealed volume                         its integrity metadata holds a hash of each file's
- *                                           contents, and we do not update them
- *   a volume with snapshots                 a snapshot refers to these very blocks
- *   no extent-reference tree                then nothing can say the blocks are not shared
+ *   the device cannot write       dev.write is NULL, as at every mount
+ *   a sealed volume               its integrity metadata hashes each file's contents
+ *   a volume with snapshots       a snapshot may refer to these blocks
+ *   no extent-reference tree      nothing can show the blocks are not shared
  *   not a regular file, or no data stream
- *   a compressed file                       its bytes are in an attribute or a resource fork,
- *                                           and its decmpfs header states the size
- *   past the end of the file                a write that grows a file changes its records
- *   a hole in the range                     filling one means allocating, which means step 6
- *   an extent whose extent-reference record does not begin at the same block, does not cover
- *       the whole extent, is not owned by this stream, or has more than one reference
- *                                           -- a clone, a snapshot or a tree we misread
- *   a block outside the container, or inside block zero, the checkpoint rings or the container's
- *       object map                          -- the bound that holds even if a tree was misread
+ *   a compressed file             its bytes are in an attribute or resource fork
+ *   past the end of the file      growing a file changes its records
+ *   a hole in the range           filling it means allocating (step 6)
+ *   an extent whose extent-reference record does not start at the same block, does not cover it
+ *                                 all, is not owned by this stream, or has more than one reference
+ *   a block outside the container, or in block zero, the checkpoint rings or the container's
+ *                                 object map (holds even if a tree was misread)
  *
- * The bounds are deliberately three deep, after the fashion of the writes into the phone's
- * flash (bsd/dev/board/ufs.c): the file's own extents say which blocks are its contents, the
- * extent-reference tree says the same blocks are that stream's and nobody else's, and a plain
- * range check refuses anything near the container's own structures whatever the trees said.
- * Then every block is read back and compared before the next one goes out.
+ * Three independent bounds, as for the phone's flash writes (bsd/dev/board/ufs.c): the file's
+ * extents, the extent-reference tree, and a plain range check. Every block is read back and
+ * compared before the next.
  *
- * What is left out that a filesystem would do: the file's modification time is not touched (a
- * stale mtime is a lie, but not damage, and setting it is a transaction), and in the kernel the
- * pages of the file in the unified buffer cache would have to be invalidated by the caller --
- * there is no caller in the kernel yet, which is why that is not done here.
+ * Not done: the modification time is not updated (that needs a transaction), and a kernel caller
+ * would have to invalidate the file's UBC pages itself; there is no kernel caller yet.
  */
 
 #include "apfs_write.h"
@@ -235,10 +174,9 @@ extent_is_ours(struct apfs_btree *er, uint64_t stream_id, uint64_t phys, uint64_
 /* ------------------------------------------------------------------ the write */
 
 /*
- * One block out and read back again.  A device that says a write went through and then hands
- * back something else is the one failure no amount of checking above can catch, so every block
- * is compared before the next goes out -- the same bargain the writes into the phone's flash
- * make (bsd/dev/board/ufs.c).
+ * One block out and read back. A device that acknowledges a write and returns something else is the
+ * one failure no check above can catch, so every block is compared before the next goes out (as the
+ * flash writes in bsd/dev/board/ufs.c do).
  */
 static int
 block_out(struct apfs_nx *nx, uint64_t block, const uint8_t *data, uint8_t *scratch)

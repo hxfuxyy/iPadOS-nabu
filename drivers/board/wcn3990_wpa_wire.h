@@ -36,6 +36,8 @@ enum wcn3990_m3_status {
 	WCN3990_M3_IGNORE = 0,
 	WCN3990_M3_OK = 1,
 	WCN3990_M3_BAD_MIC = -1,
+	WCN3990_M3_BAD_KEY_DATA = -2,
+	WCN3990_M3_BAD_RSN = -3,
 };
 
 struct wcn3990_igtk {
@@ -51,6 +53,8 @@ struct wcn3990_rsn {
 	unsigned ie_length;
 	uint8_t ap_ie[257];
 	unsigned ap_ie_length;
+	uint8_t m3_ie[257];
+	unsigned m3_ie_length;
 	uint8_t group_cipher;
 	uint8_t pairwise_cipher;
 	uint8_t akm;
@@ -782,10 +786,46 @@ wcn3990_wpa_build_m2(uint8_t out[WCN3990_EAPOL_M2_LENGTH], const uint8_t station
 	memcpy(body + 77, mic, 16);
 }
 
+static inline bool
+wcn3990_rsn_ie_equal(const struct wcn3990_rsn *rsn)
+{
+	return rsn->m3_ie_length == rsn->ap_ie_length && memcmp(rsn->m3_ie, rsn->ap_ie, rsn->ap_ie_length) == 0;
+}
+
+static inline bool
+wcn3990_rsn_policy(const uint8_t *ie, unsigned *suites_end, uint16_t *pmf)
+{
+	unsigned end = 2u + ie[1], at = 8;
+	for (unsigned list = 0; list < 2; list++) {
+		if (end < at + 2u) {
+			return false;
+		}
+		unsigned count = wcn3990_le16(ie + at);
+		at += 2u;
+		if (count == 0 || count * 4u > end - at) {
+			return false;
+		}
+		at += count * 4u;
+	}
+	*suites_end = at;
+	*pmf = end >= at + 2u ? wcn3990_le16(ie + at) & (WCN3990_RSN_CAP_MFPR | WCN3990_RSN_CAP_MFPC) : 0;
+	return true;
+}
+
+/* The version, every cipher and key management suite and the management frame protection bits agree. */
+static inline bool
+wcn3990_rsn_same_policy(const uint8_t *a, const uint8_t *b)
+{
+	unsigned a_end, b_end;
+	uint16_t a_pmf, b_pmf;
+	return wcn3990_rsn_policy(a, &a_end, &a_pmf) && wcn3990_rsn_policy(b, &b_end, &b_pmf) &&
+	    a_end == b_end && a_pmf == b_pmf && memcmp(a + 2, b + 2, a_end - 2u) == 0;
+}
+
 static inline enum wcn3990_m3_status
 wcn3990_wpa_parse_m3_rsn(const uint8_t *frame, unsigned len, const uint8_t station[6], const uint8_t bssid[6],
     const uint8_t min_replay[8], const uint8_t expected_anonce[32], const uint8_t ptk[48],
-    const struct wcn3990_rsn *rsn, uint8_t replay3[8], uint8_t gtk[32], unsigned *gtk_len_out,
+    struct wcn3990_rsn *rsn, uint8_t replay3[8], uint8_t gtk[32], unsigned *gtk_len_out,
     uint8_t *gtk_id_out, uint8_t rsc[8], struct wcn3990_igtk *igtk_out)
 {
 	if (igtk_out != NULL) {
@@ -819,9 +859,10 @@ wcn3990_wpa_parse_m3_rsn(const uint8_t *frame, unsigned len, const uint8_t stati
 	uint8_t unwrapped[WCN3990_EAPOL_MAX];
 	unsigned plain_len = 0;
 	if (!wcn3990_aes128_unwrap(ptk + 16, body + 95, kd_len, unwrapped, &plain_len)) {
-		return WCN3990_M3_BAD_MIC;
+		return WCN3990_M3_BAD_KEY_DATA;
 	}
 
+	rsn->m3_ie_length = 0;
 	unsigned expect_gtk = rsn->group_cipher == WCN3990_CIPHER_TKIP ? 32u : 16u;
 	bool got_gtk = false, got_igtk = false;
 	const uint8_t *p = unwrapped;
@@ -849,10 +890,13 @@ wcn3990_wpa_parse_m3_rsn(const uint8_t *frame, unsigned len, const uint8_t stati
 				igtk_out->present = true;
 			}
 			got_igtk = true;
-		} else if (id == 48u && rsn->ap_ie_length != 0 &&
-		    (2u + ie_len != rsn->ap_ie_length || memcmp(p, rsn->ap_ie, rsn->ap_ie_length) != 0)) {
-			memset(unwrapped, 0, sizeof(unwrapped));
-			return WCN3990_M3_BAD_MIC;
+		} else if (id == 48u && rsn->ap_ie_length != 0 && rsn->m3_ie_length == 0) {
+			rsn->m3_ie_length = 2u + ie_len;
+			memcpy(rsn->m3_ie, p, rsn->m3_ie_length);
+			if (!wcn3990_rsn_ie_equal(rsn) && (rsn->pmf || !wcn3990_rsn_same_policy(rsn->m3_ie, rsn->ap_ie))) {
+				memset(unwrapped, 0, sizeof(unwrapped));
+				return WCN3990_M3_BAD_RSN;
+			}
 		}
 		p += 2u + ie_len;
 		left -= 2u + ie_len;
@@ -869,7 +913,7 @@ wcn3990_wpa_parse_m3_rsn(const uint8_t *frame, unsigned len, const uint8_t stati
 static inline enum wcn3990_m3_status
 wcn3990_wpa_parse_m3(const uint8_t *frame, unsigned len, const uint8_t station[6], const uint8_t bssid[6],
     const uint8_t min_replay[8], const uint8_t expected_anonce[32], const uint8_t ptk[48],
-    const struct wcn3990_rsn *rsn, uint8_t replay3[8], uint8_t gtk[32], unsigned *gtk_len_out,
+    struct wcn3990_rsn *rsn, uint8_t replay3[8], uint8_t gtk[32], unsigned *gtk_len_out,
     uint8_t *gtk_id_out, uint8_t rsc[8])
 {
 	return wcn3990_wpa_parse_m3_rsn(frame, len, station, bssid, min_replay, expected_anonce, ptk, rsn,

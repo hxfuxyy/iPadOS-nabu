@@ -1,26 +1,18 @@
 /*
- * Reading the Apple File System: the part that knows the format and nothing about vnodes.
+ * Reading APFS: the part that knows the format and nothing about vnodes.
  *
- * The same file is built into the kernel and, by tools/apfs/build-tool.sh, into a program
- * on the build machine (tools/apfs/apfs-tool.c) that runs it against a real image and
- * compares the result with tools/apfs/apfs.py, which is itself checked against 7-Zip.
- * Nothing goes into the kernel that has not agreed with the image on the computer first.
+ * The same file is built into the kernel and, by tools/apfs/build-tool.sh, into
+ * tools/apfs/apfs-tool.c on the build machine, which runs it on real images and compares with
+ * tools/apfs/apfs.py (itself checked against 7-Zip). The layout is in apfs_format.h.
  *
- * The layout being read is in apfs_format.h, written from Apple's reference.
+ * The byte source is the caller's (struct apfs_dev): a block device in the kernel, an image file in
+ * the tool. Every structure is checked before use (Fletcher-64, offsets and lengths inside nodes,
+ * record lengths), so a damaged or hostile image gives EIO, never a wild pointer. Read only.
  *
- * Where the bytes come from is the caller's business (struct apfs_dev): in the kernel a
- * block device, in the tool a raw image.  Every structure is checked before it is used --
- * a block's Fletcher-64, every offset and length inside a B-tree node, every record's
- * length against the fields read out of it -- so a damaged or hostile image comes back as
- * EIO and never as a wild pointer.
- *
- * Read only, and nothing here ever writes to the device.
- *
- * What is read: unencrypted volumes, sealed or not; the live tree only (no snapshots);
- * inodes, directories, symbolic links, hard links, extended attributes (embedded and in
- * their own data stream), file extents and holes, and files the operating system
- * compressed (decmpfs: zlib and stored, in the attribute or in the resource fork).
- * What is not: encryption, snapshots, Fusion, and writing of any kind.
+ * Supported: unencrypted volumes, sealed or not; the live tree (no snapshots); inodes, directories,
+ * symlinks, hard links, xattrs (embedded and streamed), extents and holes, decmpfs (zlib and
+ * stored, in the attribute or resource fork). Not supported: encryption, snapshots, Fusion,
+ * writing.
  */
 
 #ifndef _MISCFS_APFS_APFS_LIB_H_
@@ -70,11 +62,10 @@ apfs_ticks(void)
 #endif
 
 /*
- * How many blocks of metadata to keep (8 MB at 4096 bytes a block).  64 was plenty from a
- * disk in memory; from the phone's flash a block not kept is a random 4 KB read of 113 us.
- * A walk of the whole root volume read 123940 blocks with 64 kept, 83841 with 512, 63789
- * with 2048 and 61831 with 8192.  Found through a hash of the address, the one to give up
- * picked by a clock hand (a block used since the hand last passed gets another round).
+ * Metadata blocks to keep (8 MB at 4096 bytes a block). From the phone's flash a missed block is a
+ * random 4 KB read of 113 us; a whole-root walk read 123940 blocks with 64 kept, 83841 with 512,
+ * 63789 with 2048, 61831 with 8192. Looked up by address hash; eviction by clock hand (a block used
+ * since the hand last passed gets another round).
  */
 #define APFS_CACHE_BLOCKS 2048
 #define APFS_CACHE_HASH   4096
@@ -86,19 +77,15 @@ apfs_ticks(void)
 #define APFS_RA_PIECES 7
 
 /*
- * The device.  read() must fill the whole buffer or return an error; offsets and lengths
- * are always whole blocks of the container.
+ * The device. read() fills the whole buffer or fails; offsets and lengths are whole container
+ * blocks.
  *
- * read_data() is the same for the contents of files, which are read once and not kept:
- * straight into the caller's memory, past any cache, and called without the caller's lock
- * -- so it must be safe on several threads at once and touch nothing apfs_lib keeps.
- * NULL: read() is used for those too (still without the lock, so read() must then be safe
- * that way as well).
+ * read_data() is the same for file contents, read once and not cached: straight into the caller's
+ * memory, called without the caller's lock, so it must be thread-safe and touch nothing apfs_lib
+ * keeps. NULL: read() is used, still without the lock.
  *
- * write() is for apfs_write.c and nothing else: whole blocks, and only ever blocks that
- * hold the contents of one file (apfs_write_in_place).  A device that leaves it NULL -- as
- * every mount of this driver does -- cannot be written to at all, which is what it was
- * before this field existed.
+ * write() is for apfs_write.c only: whole blocks of one file's contents (apfs_write_in_place).
+ * NULL, as on every mount of this driver, means the device cannot be written.
  */
 struct apfs_dev {
 	void     *ctx;
@@ -213,13 +200,12 @@ struct apfs_nx {
 	uint32_t          fetches;
 	uint8_t          *cluster;
 	/*
-	 * With a caller's lock (unlock/relock set), a block of metadata missing from the cache is
-	 * read with the lock let go of -- other threads go on meanwhile -- into memory of its own,
-	 * and put in afterwards (unless somebody else put it in first). So that nobody ever reads
-	 * a cached block's memory while it is given to another block, a block that leaves the
-	 * cache leaves its memory behind on `retired`, tagged with `epoch`, and the cache slot
-	 * gets new memory; the caller frees what no operation still running can be looking at
-	 * (apfs_nx_reclaim, with the oldest epoch any of its operations began at).
+	 * With a caller's lock (unlock/relock set), a metadata block missing from the cache is read with
+	 * the lock released into memory of its own and inserted afterwards (unless someone inserted it
+	 * first). So nobody reads a cached block's memory after it is reused, an evicted block's memory
+	 * goes on `retired` tagged with `epoch`, and the slot gets new memory; the caller frees what no
+	 * running operation can still see (apfs_nx_reclaim, with the oldest epoch any of its operations
+	 * began at).
 	 */
 	uint64_t          lookups_hashed, lookups_scanned;
 	uint64_t          epoch;
@@ -270,12 +256,10 @@ struct apfs_nx {
 	void             *parallel_ctx;
 	uint32_t          parallel_max;
 	/*
-	 * Reads in flight on the container, kept by the caller with the lock held.  The
-	 * threads nx->parallel brings are shared out among them, parallel_max / requests
-	 * each: with four, all of them to a request that is alone, two each to two, none
-	 * from three up -- the processors are busy already, and on the phone four readers
-	 * came out 7% slower with helpers than without.  0 (the program on the build
-	 * machine) counts as alone.
+	 * Reads in flight on the container, counted by the caller under the lock. Helper threads from
+	 * nx->parallel are split parallel_max / requests each: with four, all to a lone request, two each
+	 * to two, none from three up (on the phone four readers were 7% slower with helpers). 0 (the host
+	 * program) counts as alone.
 	 */
 	uint32_t          requests;
 	uint64_t          batch_calls, batch_pieces;
@@ -293,13 +277,10 @@ struct apfs_vol {
 	uint64_t          fs_flags;
 	uint16_t          role;
 	/*
-	 * Whether directory-entry keys carry a hash of the name.  Apple's reference
-	 * describes both shapes of the key but never says which a volume uses; the hash it
-	 * defines (CRC-32C of the name decomposed and widened) is only of use for looking
-	 * a name up without regard to case or normalization, and the Darwin 16.5 volume, which
-	 * is normalization-insensitive, does carry it.  So: hashed when either of those two
-	 * features is on.  A wrong guess does not go unnoticed -- the name length would not
-	 * fit the key and the record is refused.
+	 * Whether directory-entry keys carry a name hash. Apple's reference describes both key shapes but
+	 * not which a volume uses; the hash only helps case- or normalization-insensitive lookup, and the
+	 * Darwin 16.5 volume (normalization-insensitive) has it. So: hashed when either feature is on. A
+	 * wrong guess is caught: the name length would not fit the key and the record is refused.
 	 */
 	bool              hashed_names;
 	/*
@@ -309,13 +290,11 @@ struct apfs_vol {
 	struct apfs_btree fext;
 	bool              has_fext;
 	/*
-	 * The extent-reference tree: which stream owns a run of physical blocks and how many
-	 * references there are to it.  The read path has no use for it -- a file's own extent
-	 * records say where its bytes are -- but it is the only place that says whether those
-	 * blocks are shared with a clone, so apfs_write.c will not write a block without it.
-	 * Only the identifier is kept here, and the tree is opened into the caller's own memory
-	 * (apfs_extentref_open): a whole struct apfs_btree more in every mount would put
-	 * struct apfs_mount over the 16 KB a mount is allowed (apfs_vfsops.c).
+	 * The extent-reference tree: which stream owns a run of physical blocks and how many references it
+	 * has. The read path does not need it, but it is the only record of sharing with a clone, so
+	 * apfs_write.c will not write a block without it. Only the id is kept here; the tree is opened
+	 * into the caller's memory (apfs_extentref_open), since a full struct apfs_btree would push struct
+	 * apfs_mount past its 16 KB limit (apfs_vfsops.c).
 	 */
 	apfs_oid_t        extentref_oid;
 	uint64_t          num_snapshots;
@@ -399,20 +378,13 @@ struct apfs_xattr {
 #define APFS_NO_PIECE ((uint64_t)~0ULL)
 
 /*
- * How a file's contents are stored, and what has been worked out about it so far.
+ * How a file's contents are stored, and what has been found out so far.
  *
- * A compressed file's bytes are cut into 64 KB pieces, each its own zlib stream, with a
- * table in the resource fork saying where each piece is.  Reaching that table costs
- * several walks of the file-system tree -- the attribute record, the fork's header, the
- * table entry -- and a piece has to be decompressed whole however few of its bytes are
- * wanted.  A reader that comes back for the next page would pay all of that again, which
- * is what made paging a mapped file slow.
- *
- * So this holds what has been found: the fork's stream, the whole table, and the last
- * piece decompressed.  One of these belongs to whoever is reading the file -- the driver
- * keeps one per vnode -- and it is handed to apfs_read_file() on every call.
- * apfs_cfile_fini() gives back what it holds.  Passing NULL instead works and is correct,
- * and is the slow way.
+ * A compressed file is in 64 KB zlib pieces with a table in the resource fork. Reaching the table
+ * costs several tree walks, and a piece must be decompressed whole, so paging through a mapped file
+ * was slow. This holds the fork's stream, the whole table and the last decompressed piece. The
+ * driver keeps one per vnode and passes it to apfs_read_file() on every call; apfs_cfile_fini()
+ * frees it. NULL works too, slowly.
  */
 struct apfs_cfile {
 	bool      ready;
@@ -437,12 +409,10 @@ struct apfs_cfile {
 	size_t    held_cap;
 
 	/*
-	 * Read-ahead.  A reader with threads to spare (alone on the volume, or one of two)
-	 * that asks for the piece right after the one its last read ended on is taken to be
-	 * reading the file through: the pieces
-	 * after it are decompressed in the same batch, on the other threads, into ra_data,
-	 * and its next reads are copies out of that.  All of it happens inside the request
-	 * that asked; ra_filling keeps everyone else off ra_data while the lock is let go of.
+	 * Read-ahead. A reader with threads to spare (alone, or one of two) that asks for the piece right
+	 * after its last read is taken to be reading sequentially: the next pieces are decompressed in the
+	 * same batch on the other threads into ra_data, and its next reads copy from there. All inside the
+	 * asking request; ra_filling keeps others off ra_data while the lock is released.
 	 */
 	uint64_t  ra_expect;
 	uint64_t  ra_first;

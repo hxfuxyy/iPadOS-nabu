@@ -3,7 +3,7 @@
 phone's ARMv8.2 cores: every arm64e Mach-O goes through pacstrip, the dyld shared cache is the one
 pacstrip rewrote (darwin26/dyld-strip).
 
-usage: [IOS=DIR] [WALLPAPER=COLOUR|default|os] [METAL=1] mkimage26.py [--min | --prune] [--metal] OUT.apfs      (IOS: the unpacked IPSW, default ios27 beside the
+usage: [IOS=DIR] [WALLPAPER=COLOUR|default|os] [METAL=1] mkimage26.py [--min | --prune] [--metal] OUT.apfs      (IOS: the unpacked IPSW, default ios18 beside the
                                                               repository; darwin/tools/unpack.sh)
 
   JB=1    require Procursus + Sileo + TrollStore; JB=0 disables; JB=DIR selects a prefix
@@ -41,7 +41,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
-I = os.environ.get('IOS') or os.environ.get('DARWIN_FW') or os.path.join(os.path.dirname(REPO), 'ios27')
+I = os.environ.get('IOS') or os.environ.get('DARWIN_FW') or os.path.join(os.path.dirname(REPO), 'ios18')
 ROOT = I + '/rootfs'
 CACHE = I + '/dyld-strip'
 OBJ = os.environ.get('OBJ') or I + '/obj'

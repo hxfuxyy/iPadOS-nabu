@@ -9,7 +9,7 @@ static unsigned heard_n;
 static struct hakios_sta_state state = { .phase = HAKIOS_STA_IDLE };
 static struct hakios_sta_join asked_join;
 static struct hakios_sta_scan asked_scan;
-static unsigned joins, scans;
+static unsigned joins, standing_joins, scans;
 
 static bool station_present = true;
 bool hakios_board_has(uint32_t feature __unused) { return false; }
@@ -48,6 +48,15 @@ hakios_sta_ask_join(const struct hakios_sta_join *what)
 {
 	asked_join = *what;
 	joins++;
+	return 0;
+}
+
+int
+hakios_sta_ask_join_standing(const struct hakios_sta_join *what)
+{
+	asked_join = *what;
+	joins++;
+	standing_joins++;
 	return 0;
 }
 
@@ -96,12 +105,32 @@ printed_has(const char *text)
 #include <sys/board/input.h>
 #include <sys/board/net.h>
 static uint8_t event_payload[0x21c];
+static uint32_t event_codes[32];
+static unsigned event_code_count;
+static uint8_t link_payload[32];
+static unsigned link_payload_len;
+static uint8_t rssi_payload[0x250];
+static unsigned rssi_payload_len, rssi_events;
 
 static int
 test_post(struct kev_msg *message)
 {
+	if (event_code_count < sizeof(event_codes) / sizeof(event_codes[0])) {
+		event_codes[event_code_count++] = message->event_code;
+	}
 	if (message->dv[1].data_length == sizeof(event_payload)) {
 		memcpy(event_payload, message->dv[1].data_ptr, sizeof(event_payload));
+	}
+	if (message->event_code == 39) {
+		rssi_events++;
+		rssi_payload_len = (unsigned)message->dv[1].data_length;
+		if (rssi_payload_len == sizeof(rssi_payload)) {
+			memcpy(rssi_payload, message->dv[1].data_ptr, sizeof(rssi_payload));
+		}
+	}
+	if (message->event_code == 4 && message->dv[1].data_length <= sizeof(link_payload)) {
+		link_payload_len = (unsigned)message->dv[1].data_length;
+		memcpy(link_payload, message->dv[1].data_ptr, link_payload_len);
 	}
 	return kev_post_msg(message);
 }
@@ -314,14 +343,26 @@ join(void)
 	assoc.ssid_length = 33;
 	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == EINVAL, "a name of 33 bytes");
 	assoc.ssid_length = 0;
+	event_code_count = 0;
+	memset(event_payload, 0, sizeof(event_payload));
 	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == EINVAL, "no name");
+	struct apple80211_assoc_done refused;
+	memcpy(&refused, event_payload, sizeof(refused));
+	CHECK(event_code_count == 1 && event_codes[0] == EVENT_ASSOC_DONE && refused.result == 2 &&
+	    refused.result_available == 1, "a refused join is answered with a failed association: %u events, result %u",
+	    event_code_count, refused.result);
+	CHECK(request(false, 21, NULL, 0, &answered) == 0 && answered.req_val == 2, "and the join result says so");
 	assoc.ssid_length = 4;
 	CHECK(request(true, 20, &assoc, offsetof(struct apple80211_assoc, rest) - 1, NULL) == EINVAL, "a request cut short");
 	assoc.key_cipher = CIPHER_PMK;
 	assoc.key_length = 32;
 	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == 0 && asked_join.passphrase_length == 0 &&
 	    asked_join.security == HAKIOS_STA_WPA2_PSK, "the key itself");
-	CHECK(joins == 5, "nothing refused reached the station (five taken): %u", joins);
+	assoc.key_cipher = CIPHER_PMKSA;
+	assoc.key_length = 32;
+	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == 0 && asked_join.passphrase_length == 0 &&
+	    asked_join.security == HAKIOS_STA_WPA2_PSK, "the cached PMKSA key");
+	CHECK(joins == 6 && standing_joins == 6, "nothing refused reached the station (six standing): %u/%u", joins, standing_joins);
 
 	static const struct { int status; int32_t result; } outcomes[] = { { 0, 1 }, { EAUTH, 21 }, { ETIMEDOUT, 9 }, { EIO, 2 } };
 	for (unsigned i = 0; i < 4; i++) {
@@ -383,6 +424,16 @@ ipados27_scan_buffers(void)
 		uint8_t tail[2280 - sizeof(struct apple80211_scan_result)];
 	} response;
 
+	{
+		struct {
+			uint32_t version;
+			int32_t min, max, threshold;
+		} bounds = { 0 };
+
+		CHECK(request(false, 106, &bounds, sizeof(bounds), NULL) == 0, "RSSI bounds returned");
+		CHECK(bounds.min == -100 && bounds.max == 0 && bounds.threshold == -80,
+		    "a network of -80 dBm or better may be joined: %d", bounds.threshold);
+	}
 	scan.request.scan_type = 2;
 	scan.request.channel_count = 2;
 	scan.request.channels[0] = (struct apple80211_channel){ 1, 1, CHANNEL_2GHZ };
@@ -400,7 +451,24 @@ ipados27_scan_buffers(void)
 	CHECK(response.result.ssid_length == 6 && memcmp(response.result.ssid, "round9", 6) == 0 &&
 	    response.result.channel.channel == 36 && response.result.rssi == -55 && response.result.elements_length == 6,
 	    "SSID, channel, RSSI and IEs in the common result prefix");
-	CHECK(untouched(response.tail, 0, sizeof(response.tail)), "bytes beyond the returned prefix preserved");
+	{
+		const unsigned at = 0x8d0 - sizeof(struct apple80211_scan_result);
+		uint64_t heard_at, now = mach_continuous_time();
+
+		memcpy(&heard_at, response.tail + at, sizeof(heard_at));
+		CHECK(heard_at <= now && now - heard_at < NSEC_PER_SEC, "a network just heard is dated now: %llu of %llu",
+		    (unsigned long long)heard_at, (unsigned long long)now);
+		CHECK(untouched(response.tail, 0, at) && untouched(response.tail, at + sizeof(heard_at), sizeof(response.tail)),
+		    "bytes around the time preserved");
+
+		heard[0].age_ms = 3000;
+		hakios_apple80211_event(HAKIOS_STA_SCAN_DONE, 0);
+		response.result.elements_length = 2048;
+		CHECK(request(false, 11, &response, sizeof(response), NULL) == 0, "a network from the cache returned");
+		memcpy(&heard_at, response.tail + at, sizeof(heard_at));
+		now = mach_continuous_time();
+		CHECK(now - heard_at >= 3 * NSEC_PER_SEC && now - heard_at < 4 * NSEC_PER_SEC, "a cached network keeps its age");
+	}
 	CHECK(request(false, 11, &response, sizeof(response), NULL) == EIO, "iPadOS 27 end of results");
 }
 
@@ -475,7 +543,8 @@ power_and_state(void)
 {
 	struct { uint32_t version, radios, state[4]; } power = { 1, 1, { 1 } };
 	static const struct { enum hakios_sta_phase phase; int32_t state; } states[] = {
-		{ HAKIOS_STA_IDLE, 0 }, { HAKIOS_STA_SCANNING, 1 }, { HAKIOS_STA_JOINING, 2 }, { HAKIOS_STA_JOINED, 4 },
+		{ HAKIOS_STA_OFF, 0 }, { HAKIOS_STA_IDLE, 0 }, { HAKIOS_STA_SCANNING, 1 },
+		{ HAKIOS_STA_JOINING, 2 }, { HAKIOS_STA_JOINED, 4 },
 	};
 	struct apple80211req answered;
 	uint8_t address[6];
@@ -485,10 +554,28 @@ power_and_state(void)
 	CHECK(request(true, 19, &power, sizeof(power), NULL) == 0 && power_asked == 0, "off");
 	power_asked = -1;
 	CHECK(request(true, 19, &power, sizeof(power) - 1, NULL) == EINVAL && power_asked == -1, "a request cut short");
-	for (unsigned i = 0; i < 4; i++) {
+	for (unsigned i = 0; i < sizeof(states) / sizeof(states[0]); i++) {
 		state.phase = states[i].phase;
 		CHECK(request(false, 13, NULL, 0, &answered) == 0 && answered.req_val == states[i].state, "phase %u: %d", i,
 		    answered.req_val);
+		CHECK(request(false, 50, NULL, 0, &answered) ==
+		    (states[i].phase == HAKIOS_STA_JOINED ? 0 : ENXIO), "association status phase %u", i);
+		if (states[i].phase == HAKIOS_STA_JOINED) {
+			CHECK(answered.req_val == 0, "associated scalar status");
+		} else {
+			uint8_t idle[sizeof(struct apple80211_scan_result)];
+			static const int getters[] = { 1, 2, 4, 8, 9, 16, 17, 32, 57, 66, 103 };
+			for (unsigned j = 0; j < sizeof(getters) / sizeof(getters[0]); j++) {
+				memset(idle, FILL, sizeof(idle));
+				CHECK(request(false, getters[j], idle, sizeof(idle), NULL) == ENXIO &&
+				    untouched(idle, 0, sizeof(idle)), "idle getter %d phase %u", getters[j], i);
+			}
+		}
+		uint32_t state_data[2] = { FILL, FILL };
+
+		CHECK(request(false, 13, state_data, sizeof(state_data), &answered) == 0 &&
+		    state_data[0] == 1 && state_data[1] == (uint32_t)states[i].state &&
+		    answered.req_val == states[i].state, "versioned phase %u: %u/%u", i, state_data[0], state_data[1]);
 	}
 	memcpy(state.bss.bssid, "\x02\x11\x22\x33\x44\x55", 6);
 	CHECK(request(false, 9, address, sizeof(address), NULL) == 0 && memcmp(address, state.bss.bssid, 6) == 0, "the address");
@@ -572,8 +659,10 @@ enterprise(void)
 	CHECK(printed_has("802.1X join asked (authentication 0x1/0x4)"), "said: %s", printed);
 	assoc.auth_upper = AUTH_UPPER_SHA256_8021X;
 	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == 0 && asked_join.security == HAKIOS_STA_WPA2_8021X, "SHA256 802.1X");
+	CHECK(standing_joins == 0, "802.1X joins are not standing: %u", standing_joins);
 	assoc.auth_upper = 0;
 	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == 0 && asked_join.security == HAKIOS_STA_OPEN, "open stays open");
+	CHECK(standing_joins == 1, "open join is standing: %u", standing_joins);
 
 	union {
 		struct apple80211_assoc27 prefix;
@@ -635,6 +724,205 @@ no_station(void)
 	    "power query reports that there is no station");
 }
 
+static void
+link_status_and_metrics(void)
+{
+	struct { uint32_t version, radios, unit; int32_t each[4], all, each_ext[4], all_ext; } rssi_noise;
+	struct { uint32_t version, radios; uint32_t rate[4]; } rate;
+	struct { uint32_t version, phy_mode, active_phy_mode; } phy;
+	struct { uint32_t version, unit; int32_t power; } txpower;
+	struct { uint32_t version, index; } mcs;
+	struct { uint32_t version; uint8_t map[16]; } mcs_set;
+	struct { uint32_t version; uint16_t count, unused; struct { uint32_t version, rate, flags; } rates[15]; } rate_set;
+	uint8_t caps[13];
+	struct apple80211_scan_result current;
+	struct apple80211_link_changed link;
+	struct apple80211req answered;
+
+	memset(caps, FILL, sizeof(caps));
+	CHECK(request(false, 12, caps, sizeof(caps), NULL) == 0 &&
+	    caps[0] == ((1u << 2) | (1u << 3) | (1u << 6)) && caps[1] == ((1u << 1) | (1u << 2) | (1u << 6)) &&
+	    caps[2] == ((1u << 1) | (1u << 3)) && caps[12] == 0, "card capabilities");
+	CHECK(request(false, 5, NULL, 0, &answered) == 0 && answered.req_val == 0, "powersave");
+	CHECK(request(false, 6, NULL, 0, &answered) == 0 && answered.req_val == 0, "protmode");
+	CHECK(request(false, 7, &txpower, sizeof(txpower), NULL) == 0 &&
+	    txpower.version == 1 && txpower.unit == 0 && txpower.power == 20, "txpower");
+	CHECK(request(false, 28, NULL, 0, &answered) == 0 && answered.req_val == 0, "locale");
+	CHECK(request(false, 96, NULL, 0, &answered) == 0 && answered.req_val == 0, "wow enabled");
+
+	state.phase = HAKIOS_STA_IDLE;
+	CHECK(request(false, 13, NULL, 0, &answered) == 0 && answered.req_val == 0, "idle state");
+	CHECK(request(false, 14, &phy, sizeof(phy), NULL) == 0 &&
+	    phy.phy_mode == PHY_MODE_SUPPORTED && phy.active_phy_mode == 0, "idle phy mode");
+	CHECK(request(false, 50, NULL, 0, &answered) == ENXIO, "idle assoc status");
+	CHECK(request(false, 16, &rssi_noise, sizeof(rssi_noise), NULL) == ENXIO, "idle rssi");
+	CHECK(request(false, 17, &rssi_noise, sizeof(rssi_noise), NULL) == ENXIO, "idle noise");
+	CHECK(request(false, 8, &rate, sizeof(rate), NULL) == ENXIO, "idle rate");
+	CHECK(request(false, 32, &rate_set, sizeof(rate_set), NULL) == ENXIO, "idle rate set");
+	CHECK(request(false, 57, &mcs, sizeof(mcs), NULL) == ENXIO, "idle mcs");
+	CHECK(request(false, 66, &mcs_set, sizeof(mcs_set), NULL) == ENXIO, "idle mcs index set");
+
+	state.phase = HAKIOS_STA_JOINED;
+	state.security = HAKIOS_STA_WPA2_PSK;
+	state.bss = network("home", false);
+	state.bss.elements[6] = 191;
+	state.bss.elements[7] = 12;
+	state.bss.elements_length = 20;
+
+	event_code_count = 0;
+	link_payload_len = 0;
+	hakios_apple80211_event(HAKIOS_STA_JOIN_DONE, 0);
+	hakios_apple80211_event(HAKIOS_STA_LINK, 1);
+	CHECK(event_code_count == 6 &&
+	    event_codes[0] == EVENT_ASSOC_DONE &&
+	    event_codes[1] == EVENT_SSID_CHANGED &&
+	    event_codes[2] == EVENT_BSSID_CHANGED &&
+	    event_codes[3] == EVENT_RSN_HANDSHAKE_DONE &&
+	    event_codes[4] == EVENT_LINK_CHANGED &&
+	    event_codes[5] == EVENT_RSSI_CHANGED,
+	    "WPA2-PSK join events: count=%u", event_code_count);
+	CHECK(rssi_payload_len == 0x250, "RSSI event payload size: %u", rssi_payload_len);
+	struct apple80211_rssi_changed signal;
+	memcpy(&signal, rssi_payload, sizeof(signal));
+	CHECK(rssi_payload[0] == 1 && rssi_payload[0xb] == 1 && rssi_payload[0xe] == 1 && rssi_payload[8] == 0 &&
+	    rssi_payload[0x12] == 0 && rssi_payload[0x22c] == 0 && rssi_payload[0x1a0] == 0 && rssi_payload[0x18c] == 0 &&
+	    rssi_payload[0x1a4] == 0, "RSSI event validity bytes");
+	CHECK(signal.rssi == -55 && signal.snr == 40 && signal.noise == DEFAULT_NOISE_DBM && signal.channel == 36 &&
+	    (signal.channel_flags & CHANNEL_5GHZ) != 0, "RSSI event: rssi=%d snr=%d noise=%d channel=%u flags=%#x",
+	    signal.rssi, signal.snr, signal.noise, signal.channel, signal.channel_flags);
+
+	rssi_events = 0;
+	event_code_count = 0;
+	state.bss.rssi = -74;
+	hakios_apple80211_event(HAKIOS_STA_SIGNAL, 0);
+	CHECK(rssi_events == 1 && event_code_count == 1 && event_codes[0] == EVENT_RSSI_CHANGED,
+	    "periodic signal while joined: %u events", event_code_count);
+	memcpy(&signal, rssi_payload, sizeof(signal));
+	CHECK(signal.rssi == -74 && signal.snr == 21 && signal.channel == 36, "updated signal in event 39");
+	state.bss.rssi = -55;
+	CHECK(link_payload_len == sizeof(link), "link payload size: %u", link_payload_len);
+	memcpy(&link, link_payload, sizeof(link));
+	CHECK(link.down == 0 && link.rssi == -55 && link.noise == DEFAULT_NOISE_DBM && link.snr == 40,
+	    "link metrics: down=%u rssi=%d noise=%d snr=%u", link.down, link.rssi, link.noise, link.snr);
+
+	CHECK(request(false, 13, NULL, 0, &answered) == 0 && answered.req_val == 4, "joined state RUN");
+	CHECK(request(false, 50, NULL, 0, &answered) == 0 &&
+	    answered.req_val == 0, "joined assoc status");
+	CHECK(request(false, 16, &rssi_noise, sizeof(rssi_noise), NULL) == 0 &&
+	    rssi_noise.all == -55 && rssi_noise.unit == 0, "joined rssi");
+	CHECK(request(false, 17, &rssi_noise, sizeof(rssi_noise), NULL) == 0 &&
+	    rssi_noise.all == DEFAULT_NOISE_DBM && rssi_noise.unit == 0, "joined noise");
+	CHECK(request(false, 8, &rate, sizeof(rate), NULL) == 0 &&
+	    rate.radios == 1 && rate.rate[0] == 433, "VHT rate: %u", rate.rate[0]);
+	CHECK(request(false, 32, &rate_set, sizeof(rate_set), NULL) == 0 &&
+	    rate_set.version == 1 && rate_set.count == 3 &&
+	    rate_set.rates[0].rate == 6 && rate_set.rates[0].flags == 1 &&
+	    rate_set.rates[1].rate == 12 && rate_set.rates[1].flags == 0 &&
+	    rate_set.rates[2].rate == 24 && rate_set.rates[2].flags == 1, "rate set: %u", rate_set.count);
+	CHECK(request(false, 57, &mcs, sizeof(mcs), NULL) == 0 && mcs.version == 1 && mcs.index == 9, "VHT mcs: %u", mcs.index);
+	CHECK(request(false, 66, &mcs_set, sizeof(mcs_set), NULL) == 0 &&
+	    mcs_set.version == 1 && mcs_set.map[0] == 0xff && mcs_set.map[1] == 0xff, "mcs index set");
+	CHECK(request(false, 14, &phy, sizeof(phy), NULL) == 0 &&
+	    phy.phy_mode == PHY_MODE_SUPPORTED && phy.active_phy_mode == PHY_MODE_11AC,
+	    "VHT phy mode: %#x", phy.active_phy_mode);
+
+	memset(&current, FILL, sizeof(current));
+	current.elements_length = sizeof(current.elements);
+	CHECK(request(false, 103, &current, sizeof(current), NULL) == 0 &&
+	    current.noise_known == 1 && current.noise == DEFAULT_NOISE_DBM &&
+	    current.snr == 40 && current.rssi == -55, "CURRENT_NETWORK noise and snr");
+
+	state.bss.elements[6] = 45;
+	state.bss.elements[7] = 26;
+	state.bss.elements_length = 34;
+	CHECK(request(false, 8, &rate, sizeof(rate), NULL) == 0 && rate.rate[0] == 144, "HT rate: %u", rate.rate[0]);
+	CHECK(request(false, 14, &phy, sizeof(phy), NULL) == 0 && phy.active_phy_mode == PHY_MODE_11N, "HT phy mode");
+	CHECK(request(false, 57, &mcs, sizeof(mcs), NULL) == 0 && mcs.index == 7, "HT mcs: %u", mcs.index);
+
+	state.bss.elements_length = 6;
+	CHECK(request(false, 8, &rate, sizeof(rate), NULL) == 0 && rate.rate[0] == 24, "legacy rate: %u", rate.rate[0]);
+	CHECK(request(false, 14, &phy, sizeof(phy), NULL) == 0 && phy.active_phy_mode == PHY_MODE_11A, "5G legacy phy mode");
+	CHECK(request(false, 57, &mcs, sizeof(mcs), NULL) == 0 && mcs.index == 0, "legacy mcs: %u", mcs.index);
+
+	state.security = HAKIOS_STA_WPA2_8021X;
+	event_code_count = 0;
+	hakios_apple80211_event(HAKIOS_STA_LINK, 1);
+	CHECK(event_code_count == 4 &&
+	    event_codes[0] == EVENT_SSID_CHANGED &&
+	    event_codes[1] == EVENT_BSSID_CHANGED &&
+	    event_codes[2] == EVENT_LINK_CHANGED &&
+	    event_codes[3] == EVENT_RSSI_CHANGED,
+	    "802.1X link defers RSN_HANDSHAKE_DONE until port event: %u", event_code_count);
+
+	state.security = HAKIOS_STA_OPEN;
+	event_code_count = 0;
+	hakios_apple80211_event(HAKIOS_STA_LINK, 1);
+	CHECK(event_code_count == 4 && event_codes[2] == EVENT_LINK_CHANGED &&
+	    event_codes[3] == EVENT_RSSI_CHANGED, "open link omits RSN_HANDSHAKE_DONE");
+
+	state.phase = HAKIOS_STA_IDLE;
+	event_code_count = 0;
+	hakios_apple80211_event(HAKIOS_STA_LINK, 0);
+	memcpy(&link, link_payload, sizeof(link));
+	CHECK(event_code_count == 1 && event_codes[0] == EVENT_LINK_CHANGED && link.down == 1 && link.rssi == 0 && link.noise == 0 && link.snr == 0,
+	    "link down clears metrics");
+	event_code_count = 0;
+	hakios_apple80211_event(HAKIOS_STA_LINK, 1);
+	CHECK(event_code_count == 0, "stale link-up event suppressed");
+	rssi_events = 0;
+	hakios_apple80211_event(HAKIOS_STA_SIGNAL, 0);
+	CHECK(rssi_events == 0, "no RSSI event when not joined");
+}
+
+/* an open network that offers OWE transition: given as plain open, and its OWE-only hidden twin not given */
+static void
+owe_transition(void)
+{
+	static const uint8_t open_elements[] = { 1, 2, 0x82, 0x84, 221, 11, 0x50, 0x6f, 0x9a, 0x1c, 2, 4, 6, 8, 10, 13, 0,
+		                                 221, 7, 0x00, 0x50, 0xf2, 2, 1, 1, 0 };
+	static const uint8_t owe_elements[] = { 1, 1, 0x8c, 48, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0,
+		                                0x00, 0x0f, 0xac, 18, 0xc0, 0x00, 221, 5, 0x50, 0x6f, 0x9a, 0x1c, 0 };
+	static const uint8_t sae_elements[] = { 48, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0,
+		                                0x00, 0x0f, 0xac, 8, 0xc0, 0x00 };
+	struct apple80211_scan_result result;
+	struct hakios_sta_bss bss;
+
+	bss = network("cafe", false);
+	memcpy(bss.elements, open_elements, sizeof(open_elements));
+	bss.elements_length = sizeof(open_elements);
+	heard[heard_n++] = bss;
+	bss = network("", false);
+	bss.capability = 0x10;
+	memcpy(bss.elements, owe_elements, sizeof(owe_elements));
+	bss.elements_length = sizeof(owe_elements);
+	heard[heard_n++] = bss;
+	bss = network("sae", false);
+	memcpy(bss.elements, sae_elements, sizeof(sae_elements));
+	bss.elements_length = sizeof(sae_elements);
+	heard[heard_n++] = bss;
+
+	memset(&result, FILL, sizeof(result));
+	result.elements_length = sizeof(result.elements);
+	CHECK(request(false, 11, &result, sizeof(result), NULL) == 0 && memcmp(result.ssid, "cafe", 4) == 0, "the open one");
+	CHECK(result.elements_length == sizeof(open_elements) - 13 && result.elements[4] == 221 && result.elements[6] == 0x00 &&
+	    result.elements[7] == 0x50 && result.elements[8] == 0xf2, "its OWE transition element left out: %u",
+	    result.elements_length);
+	CHECK(result.rate_count == 2, "its rates: %u", result.rate_count);
+	memset(&result, FILL, sizeof(result));
+	result.elements_length = sizeof(result.elements);
+	CHECK(request(false, 11, &result, sizeof(result), NULL) == 0 && memcmp(result.ssid, "sae", 3) == 0,
+	    "the OWE-only network skipped, the SAE one given");
+	CHECK(result.elements_length == sizeof(sae_elements), "SAE elements kept: %u", result.elements_length);
+	CHECK(request(false, 11, &result, sizeof(result), NULL) == EIO, "that was all");
+
+	state.phase = HAKIOS_STA_JOINED;
+	state.bss = heard[0];
+	memset(&result, FILL, sizeof(result));
+	result.elements_length = sizeof(result.elements);
+	CHECK(request(false, 103, &result, sizeof(result), NULL) == 0 && result.elements_length == sizeof(open_elements) - 13,
+	    "the current network without it too: %u", result.elements_length);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -644,6 +932,7 @@ main(int argc, char **argv)
 		{ "ipados27_scan_buffers", ipados27_scan_buffers }, { "rates_in_two_elements", rates_in_two_elements }, { "a_cut_off_element", a_cut_off_element }, { "refusals", refusals },
 		{ "power_and_state", power_and_state }, { "no_station", no_station }, { "channels_marked", channels_marked },
 		{ "port_events", port_events }, { "enterprise", enterprise },
+		{ "link_status_and_metrics", link_status_and_metrics }, { "owe_transition", owe_transition },
 	};
 
 	if (argc < 2) {

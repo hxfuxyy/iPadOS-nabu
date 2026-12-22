@@ -14,7 +14,10 @@ JOBS=${JOBS-"
 	com.apple.wifid
 "}
 [ -f "$OBJ/libhakios.dylib" ] || { echo "root26-darwin.sh: no libraries in $OBJ: darwin/userland/inj26.sh first" >&2; exit 1; }
-[ -s "$IOS/var.skel" ] || { echo "root26-darwin.sh: no $IOS/var.skel: darwin/tools/unpack.sh makes it" >&2; exit 1; }
+[ "$HAKIOS_STAGE" = compile ] || [ -s "$IOS/var.skel" ] || { echo "root26-darwin.sh: no $IOS/var.skel: darwin/tools/unpack.sh makes it" >&2; exit 1; }
+if [ "$BOARD" = nabu ]; then
+	[ -f "$OBJ/libhakios-autojoin.dylib" ] || { echo "rebuild libhakios-autojoin with inj26.sh" >&2; exit 1; }
+fi
 if [ "$BOARD" = nabu ] && [ -z "${SETTINGS_NUDE:-}" ] &&
     { [ ! -f "$OBJ/libhakios-identity.dylib" ] || [ ! -f "$OBJ/libhakios-wifi-settings.dylib" ]; }; then
 	echo "root26-darwin.sh: rebuild the Nabu Settings libraries with darwin/userland/inj26.sh" >&2
@@ -26,36 +29,51 @@ if [ "$BOARD" = nabu ] && { [ ! -f "$OBJ/libhakios-bt-address.dylib" ] || [ ! -f
 	exit 1
 fi
 
-CC="xnu-clang -arch arm64 -Os -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -Wall -Wextra"
-LD="-Wl,-e,_start -Wl,-pagezero_size,0x100000000"
-$CC -I"$RN/../lib/libmini" -c "$RN/../lib/libmini/mini.c" -o "$OBJ/mini.o"
-$CC -c "$RN/../lib/libmini/start.S" -o "$OBJ/start.o"
-for prog in init stage0 stage0dsu child var_store; do
-	$CC -I"$RN/../lib/libmini" $LD -o "$OBJ/$prog" "$RN/../init/$prog.c" "$OBJ/mini.o" "$OBJ/start.o"
-done
-$DYN -fobjc-arc -framework Foundation -framework SystemConfiguration -framework Network -o "$OBJ/net_test" "$US/src/net_test.m"
-"$PACSTRIP" macho "$OBJ/net_test" "$OBJ/net_test.strip" > /dev/null && mv "$OBJ/net_test.strip" "$OBJ/net_test"
-$DYN -o "$OBJ/rwtouch" "$US/src/rwtouch.c"
-"$PACSTRIP" macho "$OBJ/rwtouch" "$OBJ/rwtouch.strip" > /dev/null && mv "$OBJ/rwtouch.strip" "$OBJ/rwtouch"
-$DYN -framework CoreFoundation -framework Foundation -framework AVFAudio -lobjc -o "$OBJ/record_test" "$RN/../components/audio/record_test.c"
-"$PACSTRIP" macho "$OBJ/record_test" "$OBJ/record_test.strip" > /dev/null && mv "$OBJ/record_test.strip" "$OBJ/record_test"
-"$LDID" -S"$RN/../components/audio/record_test.entitlements" "$OBJ/record_test"
+if [ "$HAKIOS_STAGE" != assemble ]; then
+	CC="xnu-clang -arch arm64 -Os -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -Wall -Wextra"
+	LD="-Wl,-e,_start -Wl,-pagezero_size,0x100000000"
+	$CC -I"$RN/../lib/libmini" -c "$RN/../lib/libmini/mini.c" -o "$OBJ/mini.o"
+	$CC -c "$RN/../lib/libmini/start.S" -o "$OBJ/start.o"
+	for prog in init stage0 stage0dsu child; do
+		$CC -I"$RN/../lib/libmini" $LD -o "$OBJ/$prog" "$RN/../init/$prog.c" "$OBJ/mini.o" "$OBJ/start.o"
+	done
+	$DYN -fobjc-arc -framework Foundation -framework SystemConfiguration -framework Network -o "$OBJ/net_test" "$US/src/net_test.m"
+	"$PACSTRIP" macho "$OBJ/net_test" "$OBJ/net_test.strip" > /dev/null && mv "$OBJ/net_test.strip" "$OBJ/net_test"
+	$DYN -o "$OBJ/rwtouch" "$US/src/rwtouch.c"
+	"$PACSTRIP" macho "$OBJ/rwtouch" "$OBJ/rwtouch.strip" > /dev/null && mv "$OBJ/rwtouch.strip" "$OBJ/rwtouch"
+	$DYN -framework CoreFoundation -framework Foundation -framework AVFAudio -lobjc -o "$OBJ/record_test" "$RN/../components/audio/record_test.c"
+	"$PACSTRIP" macho "$OBJ/record_test" "$OBJ/record_test.strip" > /dev/null && mv "$OBJ/record_test.strip" "$OBJ/record_test"
+	"$LDID" -S"$RN/../components/audio/record_test.entitlements" "$OBJ/record_test"
 
-$DYN -Wall -Wextra -o "$OBJ/hakios-pull" "$RN/userland/hakios-pull.c"
-"$PACSTRIP" macho "$OBJ/hakios-pull" "$OBJ/hakios-pull.strip" > /dev/null && mv "$OBJ/hakios-pull.strip" "$OBJ/hakios-pull"
-"$LDID" -Cadhoc -S "$OBJ/hakios-pull"
+	$DYN -Wall -Wextra -o "$OBJ/hakios-pull" "$RN/userland/hakios-pull.c"
+	"$PACSTRIP" macho "$OBJ/hakios-pull" "$OBJ/hakios-pull.strip" > /dev/null && mv "$OBJ/hakios-pull.strip" "$OBJ/hakios-pull"
+	"$LDID" -Cadhoc -S "$OBJ/hakios-pull"
+	$DYN -Wall -Wextra -o "$OBJ/hakios-mtp" "$RN/userland/hakios-mtp.c"
+	$DYN -Wall -Wextra -o "$OBJ/hakios-logd" "$RN/userland/hakios-logd.c"
+	"$PACSTRIP" macho "$OBJ/hakios-mtp" "$OBJ/hakios-mtp.strip" > /dev/null && mv "$OBJ/hakios-mtp.strip" "$OBJ/hakios-mtp"
+	"$PACSTRIP" macho "$OBJ/hakios-logd" "$OBJ/hakios-logd.strip" > /dev/null && mv "$OBJ/hakios-logd.strip" "$OBJ/hakios-logd"
+	"$LDID" -Cadhoc -S "$OBJ/hakios-mtp"
+	"$LDID" -Cadhoc -S "$OBJ/hakios-logd"
 
-$DYN -Wall -Wextra -o "$OBJ/hakios-usbmount" "$RN/userland/usb_automount.c"
-"$PACSTRIP" macho "$OBJ/hakios-usbmount" "$OBJ/hakios-usbmount.strip" > /dev/null && mv "$OBJ/hakios-usbmount.strip" "$OBJ/hakios-usbmount"
-"$LDID" -Cadhoc -S "$OBJ/hakios-usbmount"
+	$DYN -Wall -Wextra -o "$OBJ/hakios-usbmount" "$RN/userland/usb_automount.c"
+	"$PACSTRIP" macho "$OBJ/hakios-usbmount" "$OBJ/hakios-usbmount.strip" > /dev/null && mv "$OBJ/hakios-usbmount.strip" "$OBJ/hakios-usbmount"
+	"$LDID" -Cadhoc -S "$OBJ/hakios-usbmount"
+
+	$DYN -Wall -Wextra -o "$OBJ/hakios-hotspotd" "$RN/userland/hakios-hotspotd.c"
+	"$PACSTRIP" macho "$OBJ/hakios-hotspotd" "$OBJ/hakios-hotspotd.strip" > /dev/null && mv "$OBJ/hakios-hotspotd.strip" "$OBJ/hakios-hotspotd"
+	"$LDID" -Cadhoc -S "$OBJ/hakios-hotspotd"
+fi
+[ "$HAKIOS_STAGE" != compile ] || exit 0
 
 rm -rf "$T"
 mkdir -p "$T/sbin" "$T/bin" "$T/etc" "$T/lib" "$T/share" "$T/LaunchDaemons"
 cp "$OBJ/init" "$T/sbin/init"
 cp "$OBJ/hakios-pull" "$T/bin/hakios-pull"
+cp "$OBJ/hakios-mtp" "$T/bin/hakios-mtp"
+cp "$OBJ/hakios-logd" "$T/bin/hakios-logd"
 cp "$OBJ/hakios-usbmount" "$T/bin/hakios-usbmount"
+cp "$OBJ/hakios-hotspotd" "$T/bin/hakios-hotspotd"
 cp "$OBJ/child" "$T/bin/child"
-cp "$OBJ/var_store" "$T/bin/var_store"
 cp "$OBJ/net_test" "$T/bin/net_test"
 for f in ${EXTRA_BIN:-}; do
 	"$PACSTRIP" macho "$f" "$T/bin/$(basename "$f")" > /dev/null && chmod 755 "$T/bin/$(basename "$f")"
@@ -133,6 +151,7 @@ cat >> "$T/etc/inject.conf" <<'CONF'
 /hakios/lib/libhakios-app.dylib Sileo
 CONF
 if [ "$BOARD" = nabu ]; then
+	echo "/hakios/lib/libhakios-autojoin.dylib SpringBoard wifid" >> "$T/etc/inject.conf"
 	echo "/hakios/lib/libhakios-identity.dylib Preferences" >> "$T/etc/inject.conf"
 	echo "/hakios/lib/libhakios-wifi-settings.dylib Preferences" >> "$T/etc/inject.conf"
 	echo "/hakios/lib/libhakios-bt-address.dylib bluetoothd" >> "$T/etc/inject.conf"
@@ -241,12 +260,37 @@ cat > "$J/com.hakios.pull.plist" <<'EOF'
 <key>RunAtLoad</key><true/>
 </dict></plist>
 EOF
+cat > "$J/com.hakios.mtp.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.hakios.mtp</string>
+<key>ProgramArguments</key><array><string>/hakios/bin/hakios-mtp</string><string>--daemon</string></array>
+<key>UserName</key><string>root</string>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+<key>ThrottleInterval</key><integer>5</integer>
+</dict></plist>
+EOF
 cat > "$J/com.hakios.usbmount.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>com.hakios.usbmount</string>
 <key>ProgramArguments</key><array><string>/hakios/bin/hakios-usbmount</string></array>
+<key>UserName</key><string>root</string>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><true/>
+<key>StandardOutPath</key><string>/dev/console</string>
+<key>StandardErrorPath</key><string>/dev/console</string>
+</dict></plist>
+EOF
+cat > "$J/com.hakios.hotspot.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.hakios.hotspot</string>
+<key>ProgramArguments</key><array><string>/hakios/bin/hakios-hotspotd</string></array>
 <key>UserName</key><string>root</string>
 <key>RunAtLoad</key><true/>
 <key>KeepAlive</key><true/>
@@ -286,6 +330,20 @@ done
 rm -f "$ENT"
 if [ -x "$OBJ/trollinstall" ]; then
     install -m 04755 "$OBJ/trollinstall" "$T/bin/trollinstall"
+fi
+if [ "$BOARD" = nabu ]; then
+	export HAKIOS_OSLOG="com.apple.wifid"
+	cat > "$J/com.hakios.logd.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>com.hakios.logd</string>
+<key>ProgramArguments</key><array><string>/hakios/bin/hakios-logd</string></array>
+<key>UserName</key><string>root</string>
+<key>KeepAlive</key><true/>
+<key>ThrottleInterval</key><integer>30</integer>
+<key>StandardErrorPath</key><string>/dev/console</string>
+</dict></plist>
+EOF
 fi
 (cd "$US" && ALLOW="audio bluetooth BTServer duetexpertd mobileassetd bird ${ALLOW:-}" ./mkjobs.py --rest "$S/rootfs" "$J" $JOBS)
 if [ "$BOARD" = nabu ] && [ -f "$J/com.apple.audiomxd.plist" ]; then
@@ -355,8 +413,8 @@ flags = {'MobileTimerFlags': {'core_data': {'Enabled': major >= 27}}}
 for domain, features in flags.items():
     with (tree / f'var/preferences/FeatureFlags/Domain/{domain}.plist').open('wb') as f:
         plistlib.dump(features, f)
-# Darwin 27's optional local indexer exits with ENODEV on nabu's ramfs data volume.
-# Init installs the override before launchd when the data volume is ramfs.
+# Darwin 27's optional local indexer exits with ENODEV on nabu's data volume.
+# Init installs the override before launchd.
 if major >= 27 and sys.argv[3] == 'nabu':
     with (tree / 'etc/FileIndexer.plist').open('wb') as f:
         plistlib.dump({'IndexerDaemon': {'Enabled': False}}, f)
@@ -369,10 +427,12 @@ done
 echo "/hakios/lib/libhakios-poster.dylib PosterBoard" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-wallpaper.dylib CollectionsPoster" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-backlight.dylib SpringBoard" >> $T/etc/inject.conf
+echo "/hakios/lib/libhakios-fullscreen.dylib SpringBoard" >> $T/etc/inject.conf
+echo "/hakios/lib/libhakios-animations.dylib SpringBoard" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-brightness.dylib SpringBoard backboardd Preferences" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-capture.dylib cameracaptured" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-camapp.dylib Camera" >> $T/etc/inject.conf
-echo "/hakios/lib/libhakios-venus-vt.dylib videocodecd mediaserverd mediaplaybackd" >> "$T/etc/inject.conf"
+echo "/hakios/lib/libhakios-venus-vt.dylib videocodecd mediaserverd cameracaptured" >> "$T/etc/inject.conf"
 if [ -n "${STOREFRONT:-}" ]; then
 	if [ -n "${STORE_FROM_VAR:-}" ]; then
 		mkdir -p $T/var/hakios
@@ -470,7 +530,6 @@ cat > $T/etc/rc.jobs <<'EOF'
 /hakios/bin/net_test usbnet
 EOF
 fi
-{ echo "/hakios/bin/var_store watch &"; cat $T/etc/rc.jobs; } > $T/etc/rc.jobs.new && mv $T/etc/rc.jobs.new $T/etc/rc.jobs
 python3 "$IOS_REPO/tools/apfs/mkapfs.py" -z "${PLAIN[@]}" -o "$IOS/root26-darwin.apfs" hakios="$T" | tail -1
 ls -la "$IOS/root26-darwin.apfs"
 

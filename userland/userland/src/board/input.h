@@ -23,6 +23,16 @@
 #define HAKIOS_BUTTON_DOWN     4       /* a hardware button; `finger` says which (HAKIOS_BUTTON_*), x and y are 0 */
 #define HAKIOS_BUTTON_UP       5
 #define HAKIOS_COVER_STATE     6       /* kernel only: finger is 1 for closed, 0 for open */
+#define HAKIOS_KEY_DOWN        7       /* hardware keyboard: finger = HID usage page, x = HID usage ID */
+#define HAKIOS_KEY_UP          8
+#define HAKIOS_MOUSE_MOVE      9       /* hardware mouse: finger = button mask, x/y = delta + 32768 */
+#define HAKIOS_MOUSE_SCROLL    10      /* hardware mouse wheel: finger = button mask, x/y = scroll + 32768 */
+#define HAKIOS_DEVICE_STATE    11      /* hardware HID attach/detach: finger = HAKIOS_DEV_*, x = 1 attached / 0 detached */
+#define HAKIOS_MOUSE_DELTA_BIAS 32768u
+
+/* Device IDs for HAKIOS_DEVICE_STATE (kept disjoint from HAKIOS_BUTTON_* 1..4 for older userland compatibility). */
+#define HAKIOS_DEV_KEYBOARD    101
+#define HAKIOS_DEV_MOUSE       102
 
 #define HAKIOS_BUTTON_LOCK     1       /* the side button */
 #define HAKIOS_BUTTON_VOLUME_UP 2

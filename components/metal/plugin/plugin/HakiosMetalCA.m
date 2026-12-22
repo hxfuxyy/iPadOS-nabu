@@ -103,6 +103,8 @@
 #include "hakios-metal/boot_args.h"
 #include "hakios-metal/hakios_metal.h"
 #include "ca_paths.h"
+#include "command_buffer_handlers.h"
+#include "ycbcr_gpu.h"
 #include "../../../wallpaper/poster_mode.h"
 
 /* --- printing ----------------------------------------------------------------------------------------------- */
@@ -547,8 +549,12 @@ _Static_assert(sizeof(struct MTLTargetDeviceArch) == 24 && __builtin_offsetof(st
 	char _targetName[96];
 	id _architecture;
 	NSString *_name;
+	hakios_metal_program *_ycbcrProgram;
+	BOOL _ycbcrTried;
+	pthread_mutex_t _ycbcrLock;
 }
 - (hakios_metal_device *)hakiosDevice;
+- (hakios_metal_program *)hakiosYCbCrProgram;
 @end
 
 @interface HakiosMetalBuffer : _MTLResource {
@@ -601,6 +607,9 @@ _Static_assert(sizeof(struct MTLTargetDeviceArch) == 24 && __builtin_offsetof(st
 	int _ycbcr;
 	BOOL _ycbcrFull;
 	MTLPixelFormat _ycbcrFormat;
+	hakios_metal_texture *_ycbcrLuma;
+	hakios_metal_texture *_ycbcrChroma;
+	hakios_metal_buffer *_ycbcrParams;
 	void *_deallocBytes;
 	NSUInteger _deallocLength;
 }
@@ -622,15 +631,18 @@ static void hm_fps_waited(double seconds);
 static void hm_fps_drew(double seconds, unsigned cpu);
 static void hm_fps_core(double seconds);
 static BOOL hm_fps_on(void);
-static BOOL hm_frame_sample_take(BOOL *draws);
-static void hm_frame_sample_report(hakios_metal_cb *cb);
+static BOOL hm_frame_sample_take(void);
+static void hm_frame_sample_report(hakios_metal_cb *cb, double beforeCommit, double toCallback, double callbackAt);
 #define HM_CACHE_DIR  "/private/var/db/hakios-metal-cache"
 #define HM_CACHE_SEED "/hakios/share/hakios-metal-cache"
 static BOOL hm_gmem_on(void);                         /* metal_gmem=1: tiled rendering where a pass allows it */
 static BOOL hm_binning_on(void);                      /* metal_gmem_binning=1: the hardware's binning in GMEM passes */
 static unsigned hm_gmem_off(void);                    /* metal_gmem_off=N: GMEM's refinements off, by bit */
 - (void)hakiosShadowYCbCr:(IOSurfaceRef)surface format:(MTLPixelFormat)format;
+- (void)hakiosShadowYCbCr:(IOSurfaceRef)surface format:(MTLPixelFormat)format luma:(hakios_metal_texture *)luma
+		   chroma:(hakios_metal_texture *)chroma params:(hakios_metal_buffer *)params;
 - (void)hakiosRefreshShadow;
+- (void)hakiosRefreshShadowOn:(hakios_metal_cb *)cb;
 - (void)hakiosSetDeallocator:(void (^)(void *, NSUInteger))deallocator bytes:(void *)bytes length:(NSUInteger)length;
 - (unsigned)hakiosStorageKind;   /* metal_fps=timeline: 0 a surface's, else 1 + its storage mode */
 - (BOOL)hakiosMemoryless;
@@ -1352,12 +1364,14 @@ HM_REFUSES_OUT_LOUD
 	hakios_metal_queue *_queue;
 	NSUInteger _gpuPriority, _backgroundGPUPriority;
 	dispatch_queue_t _completionQueue;
+	dispatch_queue_t _defaultCompletionQueue;
 	dispatch_queue_t _deferred;
 	long _deferring;
 }
 - (instancetype)initWithHakiosDevice:(HakiosMetalDevice *)device descriptor:(id)descriptor;
 - (hakios_metal_queue *)hakiosQueue;
 - (dispatch_queue_t)hakiosCompletionQueue;
+- (dispatch_queue_t)hakiosDeliveryQueue;
 - (BOOL)hakiosDeferring;
 - (void)hakiosDefer:(dispatch_block_t)commit;
 @end
@@ -1365,7 +1379,7 @@ HM_REFUSES_OUT_LOUD
 @interface HakiosMetalCommandBuffer : _MTLCommandBuffer {
 	HakiosMetalCommandQueue *_queue;
 	hakios_metal_cb *_cb;
-	NSMutableArray *_scheduled, *_completed;
+	CFMutableArrayRef _scheduled, _completed;
 	NSError *_error;
 	BOOL _committed;
 	BOOL _owesSlot;
@@ -2802,7 +2816,7 @@ hm_poster_halve_rect(hakios_metal_texture *target, double *sides, bool clamp)
 	ca_prof_start();
 	/* (hakios) the window server's compiled stages kept on disk (hakios-metal: compileStage's cache), so that a
 	 * CoreAnimation shader compiled once is not compiled again by the next window server; and no listings.
-	 * In /var/db, not /var/tmp: var_store (var_store=1 ufs_write=1) keeps /private/var across boots but leaves tmp
+	 * In /var/db, not /var/tmp: /private/var is kept across boots but init empties tmp
 	 * out by design, so a cache in /var/tmp started empty at every boot and the first minute of every boot paid the
 	 * 66 to 103 compiles again. A cache in the image (HM_CACHE_SEED, read-only, put there by
 	 * darwin/tools/metal-cache-pull.sh from an earlier boot's) is looked in after it and never written. */
@@ -2812,23 +2826,27 @@ hm_poster_halve_rect(hakios_metal_texture *target, double *sides, bool clamp)
 		char cacheDir[PATH_MAX];
 		const char *chosen = NULL;
 
-		if (access(HM_CACHE_DIR, W_OK | X_OK) == 0) {
-			chosen = HM_CACHE_DIR;
-		} else {
-			const char *process = getprogname();
-			if (geteuid() == 501 && process != NULL &&
-			    (strcmp(process, "backboardd") == 0 || strcmp(process, "SpringBoard") == 0)) {
-				const char *mobileCache = "/private/var/mobile/Library/Caches/hakios-metal-cache";
-				struct stat info;
+		const char *process = getprogname();
 
-				mkdir("/private/var/mobile/Library/Caches", 0755);
-				mkdir(mobileCache, 0700);
-				if (lstat(mobileCache, &info) == 0 && S_ISDIR(info.st_mode) &&
-				    info.st_uid == geteuid() && (info.st_mode & 0022) == 0 &&
-				    access(mobileCache, W_OK | X_OK) == 0) {
-					chosen = mobileCache;
-				}
+		if (geteuid() == 501 && process != NULL &&
+		    (strcmp(process, "backboardd") == 0 || strcmp(process, "SpringBoard") == 0 ||
+		    strcmp(process, "iconservicesagent") == 0 || strcmp(process, "AegirPoster") == 0 ||
+		    strcmp(process, "WidgetRenderer_Default") == 0)) {
+			const char *mobileCache = "/private/var/mobile/Library/Caches/hakios-metal-cache";
+			struct stat info;
+
+			mkdir("/private/var/mobile/Library/Caches", 0755);
+			mkdir(mobileCache, 0700);
+			if (lstat(mobileCache, &info) == 0 && S_ISDIR(info.st_mode) &&
+			    info.st_uid == geteuid() && (info.st_mode & 0022) == 0 &&
+			    access(mobileCache, W_OK | X_OK) == 0) {
+				chosen = mobileCache;
 			}
+		}
+		if (chosen == NULL && access(HM_CACHE_DIR, W_OK | X_OK) == 0) {
+			chosen = HM_CACHE_DIR;
+		}
+		if (chosen == NULL) {
 			const char *home = getenv("HOME");
 			if (chosen == NULL && home != NULL && home[0] != '\0') {
 				snprintf(cacheDir, sizeof(cacheDir), "%s/Library/Caches", home);
@@ -2856,7 +2874,8 @@ hm_poster_halve_rect(hakios_metal_texture *target, double *sides, bool clamp)
 			}
 		}
 		setenv("HAKIOS_METAL_CACHE", chosen, 0);
-		if (hm_fps_on()) {
+		static bool saidCache;
+		if (!__atomic_exchange_n(&saidCache, true, __ATOMIC_RELAXED)) {
 			hm_print("shader stage cache (uid %u): %s\n", (unsigned)geteuid(), getenv("HAKIOS_METAL_CACHE"));
 		}
 	}
@@ -2885,6 +2904,7 @@ hm_poster_halve_rect(hakios_metal_texture *target, double *sides, bool clamp)
 	if (self == nil) {
 		return nil;
 	}
+	pthread_mutex_init(&_ycbcrLock, NULL);
 	_acceleratorService = port;
 	if (port != IO_OBJECT_NULL) {
 		IOObjectRetain(port);
@@ -2918,6 +2938,10 @@ hm_poster_halve_rect(hakios_metal_texture *target, double *sides, bool clamp)
 
 - (void)dealloc
 {
+	if (_ycbcrProgram != NULL) {
+		hakios_metal_program_free(_ycbcrProgram);
+	}
+	pthread_mutex_destroy(&_ycbcrLock);
 	if (_gpu != NULL) {
 		hakios_metal_close(_gpu);
 	}
@@ -2931,6 +2955,24 @@ hm_poster_halve_rect(hakios_metal_texture *target, double *sides, bool clamp)
 
 - (hakios_metal_device *)hakiosDevice { return _gpu; }
 
+- (hakios_metal_program *)hakiosYCbCrProgram
+{
+	pthread_mutex_lock(&_ycbcrLock);
+	if (!_ycbcrTried) {
+		_ycbcrTried = YES;
+		if (hakios_metal_has_compiler()) {
+			_ycbcrProgram = hakios_metal_program_new_bitcode(hm_ycbcr_vs_bc, sizeof(hm_ycbcr_vs_bc),
+									 hm_ycbcr_fs_bc, sizeof(hm_ycbcr_fs_bc), 70);
+			if (_ycbcrProgram == NULL) {
+				hm_print("YCbCr: GPU shader unavailable (%s), falling back to CPU\n", hakios_metal_error());
+			}
+		}
+	}
+	hakios_metal_program *p = _ycbcrProgram;
+	pthread_mutex_unlock(&_ycbcrLock);
+	return p;
+}
+
 /* The profile is what -[_MTLDevice initLimits] switches on: measured on the phone, 0, 1 and 4 to 9 fill the limits
  * table and 2, 3 and 10 to 12 abort inside Apple on _limits.maxColorAttachments > 0. 0 claims only Apple1 and Common1
  * in -supportsFamily:, and that cost SpringBoard its life: MPSDevice::GetMPSDevice asks for Apple8 down to Apple2
@@ -2939,11 +2981,67 @@ hm_poster_halve_rect(hakios_metal_texture *target, double *sides, bool clamp)
  * Apple1, Apple2 and Common1 (measured: the line at the first queue), the least that MPS takes; the render test passes
  * as with 0, and SpringBoard then finishes its startup and stays up (logs/203759-run.log). What Apple2 promises beyond
  * Apple1 that is not served -- ASTC, say -- is refused where it is asked for, by name, as everything else is. */
-- (NSUInteger)featureProfile { return 1; }
+- (NSUInteger)featureProfile
+{
+	/*
+	 * Boot-arg metal_profile=NAME:N gives the process NAME profile N instead (or *:N for all processes):
+	 * ported from ArcturusEngineCA.m so apps/games can be tested on higher Apple GPU profiles without
+	 * risking SpringBoard stability (default stays 1: Apple1, Apple2, Common1).
+	 */
+	static long asked = -2;
 
-/* Not measured: nothing has asked the kernel what one allocation may be. It only has to be non-zero for initLimits
- * to accept it; a buffer longer than the kernel gives is refused at -newBufferWithLength:options:, with the reason. */
-- (uint64_t)maxBufferLength { return 256ULL << 20; }
+	if (asked == -2) {
+		char args[1024] = "";
+		size_t size = sizeof(args) - 1;
+		const char *name = getprogname(), *at;
+
+		asked = -1;
+		if (name != NULL && sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 &&
+		    (at = strstr(args, "metal_profile=")) != NULL) {
+			size_t length = strlen(name);
+
+			at += strlen("metal_profile=");
+			if (at[0] == '*' && at[1] == ':') {
+				asked = strtol(at + 2, NULL, 10);
+				HM_ONCE("%s is given feature profile %ld (metal_profile=*)\n", name, asked);
+			} else if (strncmp(at, name, length) == 0 && at[length] == ':') {
+				asked = strtol(at + length + 1, NULL, 10);
+				HM_ONCE("%s is given feature profile %ld (metal_profile=)\n", name, asked);
+			}
+		}
+	}
+	return asked >= 0 ? (NSUInteger)asked : 1;
+}
+
+/* Ported from ArcturusEngineCA.m: boot-arg metal_argbuf=NAME (or *) answers Tier2 to that process. */
+- (MTLArgumentBuffersTier)argumentBuffersSupport
+{
+	static int tier2 = -1;
+
+	if (tier2 < 0) {
+		char args[1024] = "";
+		size_t size = sizeof(args) - 1;
+		const char *name = getprogname(), *at;
+
+		tier2 = 0;
+		if (name != NULL && sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 &&
+		    (at = strstr(args, "metal_argbuf=")) != NULL) {
+			size_t length = strlen(name);
+
+			at += strlen("metal_argbuf=");
+			if ((at[0] == '*' && (at[1] == ' ' || at[1] == ',' || at[1] == 0)) ||
+			    (strncmp(at, name, length) == 0 &&
+			     (at[length] == ' ' || at[length] == ',' || at[length] == 0))) {
+				tier2 = 1;
+				HM_ONCE("%s is told argument buffers Tier2 (metal_argbuf=)\n", name);
+			}
+		}
+	}
+	return tier2 ? MTLArgumentBuffersTier2 : MTLArgumentBuffersTier1;
+}
+
+/* Raised to 512 MiB for 6 GB RAM Adreno 640 devices (large Unity/game allocations). */
+- (uint64_t)maxBufferLength { return 512ULL << 20; }
 
 /* profile 0's own maxVertexAmplificationCount is 1 */
 - (BOOL)supportsVertexAmplificationCount:(NSUInteger)count { return count <= 1; }
@@ -3143,6 +3241,14 @@ hm_print_callers(const char *what)
 /* 1024 is the A6xx threadgroup limit and the NDRANGE fields' width (hakios-metal's compute::kMaxLocalThreads); each
  * dimension alone may be that large, the product may not, and the dispatch refuses one that is, by name */
 - (MTLSize)maxThreadsPerThreadgroup { return MTLSizeMake(1024, 1024, 1024); }
+/* Adreno 640 hardware local memory is 32 KiB per workgroup */
+- (NSUInteger)maxThreadgroupMemoryLength { return 32768; }
+/* Adreno 640 supports 32-bit float texture filtering, texture LOD queries, and shader-write textures */
+- (BOOL)supports32BitFloatFiltering { return YES; }
+- (BOOL)supportsQueryTextureLOD { return YES; }
+- (MTLReadWriteTextureTier)readWriteTextureSupport { return MTLReadWriteTextureTier1; }
+/* Ported from ArcturusEngineCA.m: wide-gamut / extended-range CAMetalLayer formats */
+- (BOOL)supportsExtendedXR { return YES; }
 - (BOOL)supportsExtendedXR10Formats { return YES; }
 
 /* --- command queues --- */
@@ -3795,8 +3901,11 @@ hm_linked_of(MTLRenderPipelineDescriptor *d, NSString *label, hakios_metal_linke
 	return n;
 }
 
+static char hm_render_compile_key;
+
 - (id)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor error:(NSError **)error
 {
+	const double began = hm_now();
 	SEL bitcode = sel_getUid("bitcodeData");
 	NSString *why = [self hakiosRenderPipelineWhy:descriptor];
 	id vs, fs;
@@ -3850,6 +3959,18 @@ hm_linked_of(MTLRenderPipelineDescriptor *d, NSString *label, hakios_metal_linke
 			program = hakios_metal_program_new_bitcode_constants([vsAir bytes], [vsAir length], vsConstants, vsCount,
 									     fsAir != nil ? [fsAir bytes] : NULL, fsAir != nil ? [fsAir length] : 0,
 									     fsConstants, fsCount, format);
+		}
+		const double elapsed = hm_now() - began;
+		if (elapsed >= 0.050) {
+			static uint64_t last;
+			const uint64_t now = (uint64_t)(hm_now() * 1000);
+			uint64_t previous = __atomic_load_n(&last, __ATOMIC_RELAXED);
+
+			if (now >= previous + 1000 && __atomic_compare_exchange_n(&last, &previous, now, NO, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+				hm_print("slow render pipeline: %s + %s %.1f ms, %s on %s thread, %s at %.3f s\n", [[vs name] UTF8String],
+					 fs != nil ? [[fs name] UTF8String] : "none", elapsed * 1000,
+					 dispatch_get_specific(&hm_render_compile_key) != NULL ? "async" : "sync", [NSThread isMainThread] ? "main" : "worker", program != NULL ? "ready" : "failed", now / 1000.0);
+			}
 		}
 		if (program != NULL) {
 			hm_dump_function("vs", vs, "metal_dump=fn", vsConstants, vsCount);
@@ -3969,32 +4090,62 @@ hm_linked_of(MTLRenderPipelineDescriptor *d, NSString *label, hakios_metal_linke
 	return [self newRenderPipelineStateWithDescriptor:descriptor error:error];
 }
 
-/* The handler forms are answered synchronously, inside the call: Metal promises only that the handler runs, not when,
- * and the earlier plug-in measured the alternative -- a form left to the base class sends to a nil compiler, returns,
- * and the handler never runs; a client building its pipelines asynchronously then waits for ever, the one failure no
- * log shows. The state is released after the handler, which has retained it if it wants it. */
+static dispatch_queue_t
+hm_render_compile_queue(void)
+{
+	static dispatch_queue_t queues[2];
+	static dispatch_once_t once;
+	static unsigned turn;
+
+	dispatch_once(&once, ^{
+		for (unsigned i = 0; i < 2; i++) {
+			queues[i] = dispatch_queue_create("hakios.metal.pipeline", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
+			dispatch_queue_set_specific(queues[i], &hm_render_compile_key, &hm_render_compile_key, NULL);
+		}
+	});
+	return queues[__atomic_fetch_add(&turn, 1, __ATOMIC_RELAXED) % 2];
+}
+
 - (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor
 			   completionHandler:(MTLNewRenderPipelineStateCompletionHandler)handler
 {
-	NSError *error = nil;
-	id state = [self newRenderPipelineStateWithDescriptor:descriptor error:&error];
-
-	if (handler != NULL) {
-		handler(state, error);
-	}
-	[state release];
+	[self newRenderPipelineStateWithDescriptor:descriptor options:0
+				completionHandler:^(id<MTLRenderPipelineState> state, MTLRenderPipelineReflection *reflection, NSError *error) {
+		(void)reflection;
+		if (handler != NULL) handler(state, error);
+	}];
 }
 
 - (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor options:(MTLPipelineOption)options
 			   completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler
 {
-	NSError *error = nil;
-	id state = [self newRenderPipelineStateWithDescriptor:descriptor options:options reflection:NULL error:&error];
+	MTLRenderPipelineDescriptor *snapshot = [descriptor copy];
+	const double queued = hm_now();
 
-	if (handler != NULL) {
-		handler(state, nil, error);
-	}
-	[state release];
+	dispatch_async(hm_render_compile_queue(), ^{
+		@autoreleasepool {
+			const double began = hm_now();
+			if (began - queued >= 0.050) {
+				static uint64_t last;
+				const uint64_t now = (uint64_t)(began * 1000);
+				uint64_t previous = __atomic_load_n(&last, __ATOMIC_RELAXED);
+
+				if (now >= previous + 1000 && __atomic_compare_exchange_n(&last, &previous, now, NO, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+					hm_print("render pipeline queued: %.1f ms at %.3f s\n", (began - queued) * 1000, began);
+				}
+			}
+			NSError *error = nil;
+			id state = [self newRenderPipelineStateWithDescriptor:snapshot options:options reflection:NULL error:&error];
+
+			if (handler != NULL) {
+				dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+					@autoreleasepool { handler(state, nil, error); }
+				});
+			}
+			[state release];
+		}
+	});
+	[snapshot release];
 }
 
 /* The mesh and tile forms are _MTLDevice's own, and the mesh ones RE-ENTER the plain forms above on self with a render
@@ -4186,7 +4337,7 @@ hm_compress_view_ok(void)
 	static int on = -1;
 
 	if (on < 0) {
-		on = hm_boot_arg_set("metal_ubwc_view=1");
+		on = !hm_boot_arg_set("metal_ubwc_view=0");
 	}
 	return on;
 }
@@ -4210,7 +4361,9 @@ hm_compress(MTLTextureDescriptor *descriptor, MTLTextureUsage usage)
 	const NSUInteger minPixels = is16f ? 32768 : 65536;
 	if (!hm_compress_ok() || [descriptor textureType] != MTLTextureType2D || [descriptor mipmapLevelCount] != 1 || [descriptor sampleCount] != 1 ||
 	    (pf != MTLPixelFormatRGBA8Unorm && pf != MTLPixelFormatBGRA8Unorm &&
-	     pf != MTLPixelFormatRGBA8Unorm_sRGB && pf != MTLPixelFormatBGRA8Unorm_sRGB && !is16f) ||
+	     pf != MTLPixelFormatRGBA8Unorm_sRGB && pf != MTLPixelFormatBGRA8Unorm_sRGB &&
+	     pf != MTLPixelFormatBGRA10_XR && pf != MTLPixelFormatBGRA10_XR_sRGB &&
+	     pf != MTLPixelFormatBGR10_XR && pf != MTLPixelFormatBGR10_XR_sRGB && !is16f) ||
 	    [descriptor width] * [descriptor height] < minPixels) {
 		return NO;
 	}
@@ -4594,6 +4747,49 @@ hm_camera_plane_shadow(hakios_metal_texture *texture, IOSurfaceRef surface, NSUI
 	}
 	if (([descriptor pixelFormat] == 500 || [descriptor pixelFormat] == 540) && IOSurfaceGetPlaneCount(surface) == 2 && plane == 0) {
 		hakios_metal_texture *copy = NULL;
+		hakios_metal_program *yprog = [self hakiosYCbCrProgram];
+		if (yprog != NULL) {
+			const uint8_t *base = (const uint8_t *)IOSurfaceGetBaseAddress(surface);
+			const uint8_t *lumaBase = (const uint8_t *)IOSurfaceGetBaseAddressOfPlane(surface, 0);
+			const uint8_t *chromaBase = (const uint8_t *)IOSurfaceGetBaseAddressOfPlane(surface, 1);
+			const unsigned cw = (unsigned)IOSurfaceGetWidthOfPlane(surface, 1);
+			const unsigned ch = (unsigned)IOSurfaceGetHeightOfPlane(surface, 1);
+			if (base != NULL && lumaBase != NULL && chromaBase != NULL && lumaBase >= base && chromaBase >= base && cw > 0 && ch > 0) {
+				const uint64_t lumaAt = (uint64_t)(lumaBase - base);
+				const uint64_t chromaAt = (uint64_t)(chromaBase - base);
+				const unsigned lumaRow = (unsigned)IOSurfaceGetBytesPerRowOfPlane(surface, 0);
+				const unsigned chromaRow = (unsigned)IOSurfaceGetBytesPerRowOfPlane(surface, 1);
+				hakios_metal_texture *lumaTex = hakios_metal_texture_new_iosurface_plane(
+				    _gpu, IOSurfaceGetID(surface), 0, 10, (unsigned)[descriptor width], (unsigned)[descriptor height],
+				    (unsigned)MTLTextureUsageShaderRead, lumaAt, lumaRow);
+				hakios_metal_texture *chromaTex = lumaTex != NULL ? hakios_metal_texture_new_iosurface_plane(
+				    _gpu, IOSurfaceGetID(surface), 1, 30, cw, ch,
+				    (unsigned)MTLTextureUsageShaderRead, chromaAt, chromaRow) : NULL;
+				hakios_metal_buffer *paramsBuf = chromaTex != NULL ? hakios_metal_buffer_new(_gpu, sizeof(struct hm_ycbcr_params)) : NULL;
+				const unsigned gpuUsage = (unsigned)(MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget);
+				if (paramsBuf != NULL) {
+					if (hm_compress_ok() && [descriptor width] * [descriptor height] >= 65536) {
+						copy = hakios_metal_texture_new_compressed(_gpu, 70, (unsigned)[descriptor width],
+											   (unsigned)[descriptor height], gpuUsage);
+					}
+					if (copy == NULL) {
+						copy = hakios_metal_texture_new_levels(_gpu, 2, 70, (unsigned)[descriptor width],
+										       (unsigned)[descriptor height], 1, gpuUsage);
+					}
+				}
+				if (copy != NULL) {
+					HM_ONCE("a two-plane YCbCr surface sampled as format %lu is converted to RGBA8 on the GPU from its R8 + RG8 planes\n",
+						(unsigned long)[descriptor pixelFormat]);
+					t = [[HakiosMetalTexture alloc] initWithHakiosDevice:self texture:copy descriptor:descriptor
+											       usage:MTLTextureUsageShaderRead];
+					[t hakiosShadowYCbCr:surface format:[descriptor pixelFormat] luma:lumaTex chroma:chromaTex params:paramsBuf];
+					return t;
+				}
+				if (paramsBuf != NULL) hakios_metal_buffer_free(paramsBuf);
+				if (chromaTex != NULL) hakios_metal_texture_free(chromaTex);
+				if (lumaTex != NULL) hakios_metal_texture_free(lumaTex);
+			}
+		}
 		if (hm_compress_ok() && [descriptor width] * [descriptor height] >= 65536) {
 			copy = hakios_metal_texture_new_compressed(_gpu, 70, (unsigned)[descriptor width], (unsigned)[descriptor height],
 								   (unsigned)MTLTextureUsageShaderRead);
@@ -5090,6 +5286,15 @@ HM_REFUSES_OUT_LOUD
 	if (_turnedSurface != NULL) {
 		hakios_metal_texture_free(_turnedSurface);
 	}
+	if (_ycbcrLuma != NULL) {
+		hakios_metal_texture_free(_ycbcrLuma);
+	}
+	if (_ycbcrChroma != NULL) {
+		hakios_metal_texture_free(_ycbcrChroma);
+	}
+	if (_ycbcrParams != NULL) {
+		hakios_metal_buffer_free(_ycbcrParams);
+	}
 	[_parent release];
 	if (_deallocator != nil) {
 		_deallocator(_deallocBytes, _deallocLength);
@@ -5317,7 +5522,8 @@ HM_REFUSES_OUT_LOUD
  * here, from the surface's matrix (its IOSurfaceYCbCrMatrix attachment: BT.709 when it says so, BT.601 otherwise,
  * which is what the wallpaper's own HEIC declares) and range, made again when the surface's seed moves as the other
  * copies are. Each 2x2 block of luma takes its one chroma sample (the 4:2:0 siting). */
-- (void)hakiosShadowYCbCr:(IOSurfaceRef)surface format:(MTLPixelFormat)format
+- (void)hakiosShadowYCbCr:(IOSurfaceRef)surface format:(MTLPixelFormat)format luma:(hakios_metal_texture *)luma
+		   chroma:(hakios_metal_texture *)chroma params:(hakios_metal_buffer *)params
 {
 	CFTypeRef matrix = IOSurfaceCopyValue(surface, CFSTR("IOSurfaceYCbCrMatrix"));
 
@@ -5330,7 +5536,25 @@ HM_REFUSES_OUT_LOUD
 		CFRelease(matrix);
 	}
 	_ycbcrFull = IOSurfaceGetPixelFormat(surface) != 0x34323076;
+	_ycbcrLuma = luma;
+	_ycbcrChroma = chroma;
+	_ycbcrParams = params;
+	if (_ycbcrParams != NULL) {
+		struct hm_ycbcr_params *p = (struct hm_ycbcr_params *)hakios_metal_buffer_contents(_ycbcrParams);
+		hm_ycbcr_fill_params(p, _ycbcr, _ycbcrFull ? 1 : 0, (unsigned)_ycbcrFormat,
+				     (unsigned)IOSurfaceGetWidthOfPlane(surface, 1),
+				     (unsigned)IOSurfaceGetHeightOfPlane(surface, 1));
+		[self hakiosSetIOSurface:surface plane:0];
+		_shadow = YES;
+		_shadowSeed = IOSurfaceGetSeed(surface) + 1;
+		return;
+	}
 	[self hakiosShadow:surface];
+}
+
+- (void)hakiosShadowYCbCr:(IOSurfaceRef)surface format:(MTLPixelFormat)format
+{
+	[self hakiosShadowYCbCr:surface format:format luma:NULL chroma:NULL params:NULL];
 }
 
 static inline uint8_t hm_fixed8(int32_t v) { v >>= 16; return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
@@ -5356,11 +5580,11 @@ hm_ycbcr_row(uint8_t *restrict out, const uint8_t *restrict yl, const uint8_t *r
 }
 
 static void
-hm_ycbcr_note(size_t w, size_t h, BOOL inPlace, double seconds)
+hm_ycbcr_note(size_t w, size_t h, BOOL inPlace, BOOL gpu, double seconds)
 {
 	static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 	static double since, total, most;
-	static unsigned count, inPlaceCount;
+	static unsigned count, inPlaceCount, gpuCount;
 	const double now = hm_now();
 
 	pthread_mutex_lock(&lock);
@@ -5369,14 +5593,15 @@ hm_ycbcr_note(size_t w, size_t h, BOOL inPlace, double seconds)
 	}
 	count++;
 	inPlaceCount += inPlace;
+	gpuCount += gpu;
 	total += seconds;
 	most = MAX(most, seconds);
 	if (now - since >= 5.0) {
-		hm_print("YCbCr: %u surfaces turned into RGBA8 in %.1f s (the last %zux%zu), %.2f ms each on the CPU, %.2f at most; %u into the "
-			 "texture's own rows\n", count, now - since, w, h, total * 1e3 / count, most * 1e3, inPlaceCount);
+		hm_print("YCbCr: %u surfaces turned into RGBA8 in %.1f s (the last %zux%zu), %u GPU / %u CPU, %.2f ms each, %.2f at most; %u into the "
+			 "texture's own rows\n", count, now - since, w, h, gpuCount, count - gpuCount, total * 1e3 / count, most * 1e3, inPlaceCount);
 		since = now;
 		total = most = 0;
-		count = inPlaceCount = 0;
+		count = inPlaceCount = gpuCount = 0;
 	}
 	pthread_mutex_unlock(&lock);
 }
@@ -5441,19 +5666,35 @@ hm_ycbcr_note(size_t w, size_t h, BOOL inPlace, double seconds)
 	} else {
 		hakios_metal_texture_rows_written(_texture);
 	}
-	hm_ycbcr_note(w, h, scratch == NULL, hm_now() - began);
+	hm_ycbcr_note(w, h, scratch == NULL, NO, hm_now() - began);
 }
 
 - (void)hakiosRefreshShadow
 {
+	[self hakiosRefreshShadowOn:NULL];
+}
+
+- (void)hakiosRefreshShadowOn:(hakios_metal_cb *)cb
+{
 	if (_parent != nil) {
-		[_parent hakiosRefreshShadow];
+		[_parent hakiosRefreshShadowOn:cb];
 		return;
 	}
 	uint32_t seed;
 
 	if (!_shadow || _iosurface == NULL || (seed = IOSurfaceGetSeed(_iosurface)) == _shadowSeed) {
 		return;
+	}
+	if (_ycbcr != 0 && _ycbcrLuma != NULL && _ycbcrChroma != NULL && _ycbcrParams != NULL) {
+		if (cb == NULL) {
+			return;
+		}
+		const double began = hm_now();
+		if (hm_ycbcr_gpu_draw(cb, [_device hakiosYCbCrProgram], _texture, _ycbcrLuma, _ycbcrChroma, _ycbcrParams) == 0) {
+			_shadowSeed = seed;
+			hm_ycbcr_note(hakios_metal_texture_width(_texture), hakios_metal_texture_height(_texture), NO, YES, hm_now() - began);
+			return;
+		}
 	}
 	if (IOSurfaceLock(_iosurface, kIOSurfaceLockReadOnly, NULL) != kIOReturnSuccess) {
 		return;
@@ -5988,6 +6229,9 @@ HM_REFUSES_OUT_LOUD
 	}
 	[_device release];
 	[_completionQueue release];
+	if (_defaultCompletionQueue != NULL) {
+		dispatch_release(_defaultCompletionQueue);
+	}
 	if (_deferred != NULL) {
 		dispatch_release(_deferred);
 	}
@@ -6088,6 +6332,23 @@ HM_REFUSES_OUT_LOUD
 	return ivar != NULL ? (dispatch_queue_t)object_getIvar(self, ivar) : _completionQueue;
 }
 
+- (dispatch_queue_t)hakiosDeliveryQueue
+{
+	dispatch_queue_t queue = [self hakiosCompletionQueue];
+
+	if (queue != nil) {
+		return queue;
+	}
+	@synchronized (self) {
+		if (_defaultCompletionQueue == NULL) {
+			dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
+			    QOS_CLASS_USER_INTERACTIVE, 0);
+			_defaultCompletionQueue = dispatch_queue_create("hakios.metal.completions", attr);
+		}
+		return _defaultCompletionQueue;
+	}
+}
+
 /* A command buffer that waits for an event is committed to the GPU on _deferred once the value has come; every buffer
  * committed after it, while one is held, goes the same way, so that the queue's order is the order they reach the GPU
  * in (Metal's: a queue's buffers run in commit order). */
@@ -6100,7 +6361,9 @@ HM_REFUSES_OUT_LOUD
 {
 	@synchronized (self) {
 		if (_deferred == NULL) {
-			_deferred = dispatch_queue_create("hakios.metal.deferred-commits", DISPATCH_QUEUE_SERIAL);
+			dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
+			    QOS_CLASS_USER_INTERACTIVE, 0);
+			_deferred = dispatch_queue_create("hakios.metal.deferred-commits", attr);
 		}
 	}
 	__atomic_add_fetch(&_deferring, 1, __ATOMIC_ACQ_REL);
@@ -6202,9 +6465,7 @@ HM_REFUSES_OUT_LOUD
 	_createdAt = hm_now();
 	if (_cb != NULL) {
 		hakios_metal_cb_skip_refused(_cb, !hm_strict());
-		BOOL sampledDraws = NO;
-
-		_sampled = !hm_fps_on() && hm_frame_sample_take(&sampledDraws);
+		_sampled = !hm_fps_on() && hm_frame_sample_take();
 		hakios_metal_cb_set_profile(_cb, hm_fps_on() || _sampled);
 		hakios_metal_cb_set_gmem(_cb, hm_gmem_on() || hm_gmem_draws() != 0);
 		hakios_metal_cb_set_gmem_min_draws(_cb, hm_gmem_draws());
@@ -6219,7 +6480,7 @@ HM_REFUSES_OUT_LOUD
 		hakios_metal_cb_set_null_fs_textures(_cb, (hm_gmem_off() & 32) != 0);
 		hakios_metal_cb_set_gmem_off(_cb, hm_gmem_off());
 		hakios_metal_cb_set_gmem_tuned(_cb, (hm_gmem_off() & 8) == 0);
-		hakios_metal_cb_set_profile_draws(_cb, hm_fps_draws() || (_sampled && sampledDraws));
+		hakios_metal_cb_set_profile_draws(_cb, hm_fps_draws());
 	}
 	_owesSlot = YES;
 	return self;
@@ -6261,8 +6522,8 @@ HM_REFUSES_OUT_LOUD
 	}
 	if (!_committed && _arenas != nil) hm_arenas_give(_arenas);
 	[_arenas release];
-	[_scheduled release];
-	[_completed release];
+	if (_scheduled != NULL) CFRelease(_scheduled);
+	if (_completed != NULL) CFRelease(_completed);
 	[_signals release];
 	[_turned release];
 	[_waits release];
@@ -6536,6 +6797,9 @@ hm_read_render_pass(MTLRenderPassDescriptor *d, struct hakios_metal_render_pass 
 		pass->depth_slice = (unsigned)[da slice];
 		pass->depth_load_action = (unsigned)[da loadAction];
 		pass->depth_store_action = [da storeAction] == MTLStoreActionUnknown ? (unsigned)MTLStoreActionStore : (unsigned)[da storeAction];
+		if ([(HakiosMetalTexture *)depth hakiosMemoryless] && (hm_gmem_off() & 4096) == 0) {
+			pass->depth_store_action = 0;
+		}
 		pass->clear_depth = [da clearDepth];
 	}
 	if (stencil != nil) {
@@ -6544,6 +6808,9 @@ hm_read_render_pass(MTLRenderPassDescriptor *d, struct hakios_metal_render_pass 
 		pass->stencil = [(HakiosMetalTexture *)stencil hakiosTexture];
 		pass->stencil_load_action = (unsigned)[sa loadAction];
 		pass->stencil_store_action = [sa storeAction] == MTLStoreActionUnknown ? (unsigned)MTLStoreActionStore : (unsigned)[sa storeAction];
+		if ([(HakiosMetalTexture *)stencil hakiosMemoryless] && (hm_gmem_off() & 4096) == 0) {
+			pass->stencil_store_action = 0;
+		}
 		pass->clear_stencil = [sa clearStencil] & 0xff;
 	}
 	*texture = t0;
@@ -6593,7 +6860,7 @@ hm_shadow_targets(MTLRenderPassDescriptor *d, id<MTLCommandBuffer> cb)
 		if (t == nil || ![t isKindOfClass:[HakiosMetalTexture class]] || ![(HakiosMetalTexture *)t hakiosIsShadow]) {
 			continue;
 		}
-		[(HakiosMetalTexture *)t hakiosRefreshShadow];
+		[(HakiosMetalTexture *)t hakiosRefreshShadowOn:[(HakiosMetalCommandBuffer *)cb hakiosCommandBuffer]];
 		{
 			HakiosMetalTexture *drawn = [(HakiosMetalTexture *)t retain];
 
@@ -7482,10 +7749,9 @@ hm_timeline(double created, double committed, double completed, double gpu)
 
 static pthread_mutex_t hm_frame_sample_lock = PTHREAD_MUTEX_INITIALIZER;
 static double hm_frame_sample_next;
-static unsigned hm_frame_sample_heavy;
 
 static BOOL
-hm_frame_sample_take(BOOL *draws)
+hm_frame_sample_take(void)
 {
 	const double now = hm_now();
 	BOOL due = NO;
@@ -7494,19 +7760,18 @@ hm_frame_sample_take(BOOL *draws)
 	if (now >= hm_frame_sample_next) {
 		hm_frame_sample_next = now + 5.0;
 		due = YES;
-		*draws = (hm_frame_sample_heavy & 1) != 0;
 	}
 	pthread_mutex_unlock(&hm_frame_sample_lock);
 	return due;
 }
 
 static void
-hm_frame_sample_report(hakios_metal_cb *cb)
+hm_frame_sample_report(hakios_metal_cb *cb, double beforeCommit, double toCallback, double callbackAt)
 {
 	static const char *const kinds[] = {"draw", "copy", "clear", "dispatch"};
-	struct { unsigned kind, width, height, draws, index; int tiles; double us; } top[6];
+	struct { unsigned kind, width, height, draws; int tiles; double us; } top[6];
 	const int n = hakios_metal_cb_pass_time(cb, 0, NULL, NULL, NULL, NULL, NULL);
-	unsigned passes = 0, draws = 0, dispatches = 0, copies = 0, clears = 0, large = 0;
+	unsigned passes = 0, draws = 0, dispatches = 0, copies = 0, clears = 0, large = 0, largeSysmem = 0;
 	double total = 0, largeUs = 0;
 	char line[960];
 	size_t at;
@@ -7518,6 +7783,8 @@ hm_frame_sample_report(hakios_metal_cb *cb)
 
 		hakios_metal_cb_pass_time(cb, (unsigned)i, &kind, &width, &height, &count, &us);
 		total += us;
+		const char *why = hakios_metal_cb_pass_sysmem_why(cb, (unsigned)i);
+		largeSysmem += why != NULL && strncmp(why, "A640 large pass auto:", sizeof("A640 large pass auto:") - 1) == 0;
 		if ((uint64_t)width * height >= 2000000) {
 			large++;
 			largeUs += us;
@@ -7529,60 +7796,31 @@ hm_frame_sample_report(hakios_metal_cb *cb)
 				top[k].width = width;
 				top[k].height = height;
 				top[k].draws = count;
-				top[k].index = (unsigned)i;
 				top[k].tiles = hakios_metal_cb_pass_tiles(cb, (unsigned)i);
 				top[k].us = us;
 				break;
 			}
 		}
 	}
-	if (total < 8000) {
-		pthread_mutex_lock(&hm_frame_sample_lock);
-		hm_frame_sample_next = 0;
-		pthread_mutex_unlock(&hm_frame_sample_lock);
+	uint64_t hits, misses, missUs;
+	hakios_metal_stage_stats(&hits, &misses, &missUs);
+	hm_print("sample: created to commit %.2f ms, commit to callback %.2f ms, submit to fence %.2f ms; process stage hits %llu misses %llu miss time %.2f ms total; shared cache fills reused %llu; done %.3f s\n",
+		 beforeCommit * 1e3, toCallback * 1e3, (double)hakios_metal_cb_gpu_nanoseconds(cb) / 1e6,
+		 (unsigned long long)hits, (unsigned long long)misses, (double)missUs / 1e3, (unsigned long long)hakios_metal_stage_shared_cache_hits(), callbackAt);
+	if (total < 8000 && largeSysmem == 0) {
 		return;
 	}
-	pthread_mutex_lock(&hm_frame_sample_lock);
-	hm_frame_sample_heavy++;
-	pthread_mutex_unlock(&hm_frame_sample_lock);
-	const BOOL drawsTimed = hakios_metal_cb_draw_time(cb, 0, NULL, NULL) > 0;
 
 	hakios_metal_cb_counts(cb, &passes, &draws, &dispatches, &copies, &clears);
-	at = (size_t)snprintf(line, sizeof(line), "frame sampled%s: %d passes timed, %.1f ms (%.1f ms submit to fence); %u draws, %u copies, "
-			      "%u clears, %u dispatches; %u passes of 2 MP or more, %.1f ms; slowest:", drawsTimed ? " (each draw timed alone)" : "",
+	at = (size_t)snprintf(line, sizeof(line), "frame sampled: %d passes timed, %.1f ms (%.1f ms submit to fence); %u draws, %u copies, "
+			      "%u clears, %u dispatches; %u passes of 2 MP or more, %.1f ms; %u large passes chose sysmem; slowest:",
 			      n, total / 1e3,
-			      (double)hakios_metal_cb_gpu_nanoseconds(cb) / 1e6, draws, copies, clears, dispatches, large, largeUs / 1e3);
+			      (double)hakios_metal_cb_gpu_nanoseconds(cb) / 1e6, draws, copies, clears, dispatches, large, largeUs / 1e3, largeSysmem);
 	for (int k = 0; k < 6 && top[k].us > 0 && at < sizeof(line) - 1; k++) {
 		at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s %ux%u d%u%s %.2f ms", k ? ";" : "", kinds[top[k].kind & 3],
-				       top[k].width, top[k].height, top[k].draws, top[k].tiles > 0 ? " gmem" : "", top[k].us / 1e3);
+			       top[k].width, top[k].height, top[k].draws, top[k].kind != 0 ? "" : top[k].tiles > 0 ? " gmem" : " sysmem", top[k].us / 1e3);
 	}
 	hm_print("%s\n", line);
-	for (int k = 0; k < 4 && top[k].us >= 1000; k++) {
-		at = (size_t)snprintf(line, sizeof(line), "frame sampled: pass %u %s %ux%u d%u %.2f ms", top[k].index, kinds[top[k].kind & 3],
-				      top[k].width, top[k].height, top[k].draws, top[k].us / 1e3);
-		if (top[k].kind == 0 && top[k].tiles > 0) {
-			at += (size_t)snprintf(line + at, sizeof(line) - at, " in GMEM");
-		} else if (top[k].kind == 0) {
-			at += (size_t)snprintf(line + at, sizeof(line) - at, " in sysmem (%.80s)", hakios_metal_cb_pass_sysmem_why(cb, top[k].index));
-		}
-		at += (size_t)snprintf(line + at, sizeof(line) - at, ":");
-		for (unsigned i = 0, listed = 0; drawsTimed && listed < 6 && at < sizeof(line) - 1; i++) {
-			const char *name = NULL;
-			unsigned pass, area[4];
-			double dus = 0;
-
-			if (hakios_metal_cb_draw_place(cb, i, &pass, area) <= (int)i || hakios_metal_cb_draw_time(cb, i, &name, &dus) <= (int)i) {
-				break;
-			}
-			if (pass != top[k].index) {
-				continue;
-			}
-			listed++;
-			at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %.110s %.0f us %ux%u", listed > 1 ? ";" : "", name != NULL ? name : "?",
-					       dus, area[2] - area[0] + 1, area[3] - area[1] + 1);
-		}
-		hm_print("%s\n", line);
-	}
 }
 
 static void
@@ -7590,7 +7828,8 @@ hm_completed(hakios_metal_cb *cb, void *context)
 {
 	HakiosMetalCommandBuffer *self = (HakiosMetalCommandBuffer *)context;
 
-	hm_timeline([self hakiosCreatedAt], [self GPUStartTime], hm_now(), (double)hakios_metal_cb_gpu_nanoseconds(cb) / 1e9);
+	const double callbackAt = hm_now();
+	hm_timeline([self hakiosCreatedAt], [self GPUStartTime], callbackAt, (double)hakios_metal_cb_gpu_nanoseconds(cb) / 1e9);
 	{
 		/* (hakios) boot-arg touch_lat=1: "tl: M made US committed US done US gpu US" of every command buffer, in
 		 * the microseconds of mach_absolute_time the other "tl:" lines use (the display's tl: v and tl: y beside it) */
@@ -7608,7 +7847,7 @@ hm_completed(hakios_metal_cb *cb, void *context)
 	}
 	hm_fps_note(NO, (double)hakios_metal_cb_gpu_nanoseconds(cb) / 1e9, hm_now() - [self GPUStartTime], cb);
 	if ([self hakiosSampled]) {
-		hm_frame_sample_report(cb);
+		hm_frame_sample_report(cb, [self GPUStartTime] - [self hakiosCreatedAt], callbackAt - [self GPUStartTime], callbackAt);
 	}
 	@autoreleasepool {
 		[self hakiosCompletedNow];
@@ -7709,35 +7948,44 @@ hm_completed(hakios_metal_cb *cb, void *context)
 
 /* --- handlers --- */
 
-/* where a handler runs: on the completion queue the daemon named, if it named one, else right here */
-- (void)hakiosDeliver:(MTLCommandBufferHandler)handler
+/* where a handler runs: on the completion queue the daemon named, else the queue's serial completion queue */
+- (void)hakiosDeliver:(MTLCommandBufferHandler)handler completed:(BOOL)completed
 {
-	dispatch_queue_t queue = [_queue hakiosCompletionQueue];
+	static bool reported_completion;
+	dispatch_queue_t queue = [_queue hakiosDeliveryQueue];
+	void (^invoke)(void) = ^{
+		handler((id<MTLCommandBuffer>)self);
+		if (completed && !__atomic_exchange_n(&reported_completion, true, __ATOMIC_RELAXED)) {
+			hm_print("command-buffer completion handler delivered via Blocks runtime\n");
+		}
+	};
 
 	if (queue != nil) {
-		dispatch_async(queue, ^{ handler((id<MTLCommandBuffer>)self); });
+		dispatch_async(queue, invoke);
 		return;
 	}
-	handler((id<MTLCommandBuffer>)self);
+	invoke();
 }
 
 - (void)hakiosDeliverScheduled
 {
-	NSArray *scheduled;
+	CFArrayRef scheduled;
 
 	@synchronized (self) {
 		scheduled = _scheduled;
-		_scheduled = nil;
+		_scheduled = NULL;
 	}
-	for (id handler in scheduled) {
-		[self hakiosDeliver:(MTLCommandBufferHandler)handler];
+	if (scheduled != NULL) {
+		for (CFIndex i = 0, n = CFArrayGetCount(scheduled); i < n; i++) {
+			[self hakiosDeliver:(MTLCommandBufferHandler)CFArrayGetValueAtIndex(scheduled, i) completed:NO];
+		}
+		CFRelease(scheduled);
 	}
-	[scheduled release];
 }
 
 - (void)hakiosCompletedNow
 {
-	NSArray *completed;
+	CFArrayRef completed;
 	NSArray *arenas;
 
 	[self error];
@@ -7746,17 +7994,19 @@ hm_completed(hakios_metal_cb *cb, void *context)
 	}
 	@synchronized (self) {
 		completed = _completed;
-		_completed = nil;
+		_completed = NULL;
 		arenas = _arenas;
 		_arenas = nil;
 	}
 	if (arenas != nil && hakios_metal_cb_status(_cb) == HAKIOS_METAL_COMPLETED) hm_arenas_give(arenas);
 	[arenas release];
-	for (id handler in completed) {
-		[self hakiosDeliver:(MTLCommandBufferHandler)handler];
-	}
-	[completed release];
 	[self hakiosPaySlot];
+	if (completed != NULL) {
+		for (CFIndex i = 0, n = CFArrayGetCount(completed); i < n; i++) {
+			[self hakiosDeliver:(MTLCommandBufferHandler)CFArrayGetValueAtIndex(completed, i) completed:YES];
+		}
+		CFRelease(completed);
+	}
 }
 
 /*
@@ -7840,14 +8090,11 @@ hm_note_handler(const char *kind, id handler)
 	hm_note_handler("scheduled", handler);
 	@synchronized (self) {
 		if (!_committed) {
-			if (_scheduled == nil) {
-				_scheduled = [[NSMutableArray alloc] init];
-			}
-			[_scheduled addObject:[[handler copy] autorelease]];
+			hm_append_command_buffer_handler(&_scheduled, handler);
 			return;
 		}
 	}
-	[self hakiosDeliver:handler];
+	[self hakiosDeliver:handler completed:NO];
 }
 
 - (void)addCompletedHandler:(MTLCommandBufferHandler)handler
@@ -7858,14 +8105,11 @@ hm_note_handler(const char *kind, id handler)
 	hm_note_handler("completed", handler);
 	@synchronized (self) {
 		if (hakios_metal_cb_status(_cb) < HAKIOS_METAL_COMPLETED) {
-			if (_completed == nil) {
-				_completed = [[NSMutableArray alloc] init];
-			}
-			[_completed addObject:[[handler copy] autorelease]];
+			hm_append_command_buffer_handler(&_completed, handler);
 			return;
 		}
 	}
-	[self hakiosDeliver:handler];
+	[self hakiosDeliver:handler completed:YES];
 }
 
 /* --- presenting --- */
@@ -8033,6 +8277,37 @@ hm_buffer_of(id self, id object, const char *what)
  * caches before a dispatch and flushes them after it, so what a blit wrote is what the next dispatch reads. */
 - (void)updateFence:(id)fence  { (void)fence; }
 - (void)waitForFence:(id)fence { (void)fence; }
+
+/* Unified shared linear memory on Adreno 640: GPU/CPU layout optimization and resource sync hints are no-ops.
+ * Unity (e.g. Terraria) and modern games call optimizeContentsForGPUAccess: after uploading textures. */
+- (void)optimizeContentsForGPUAccess:(id)texture
+{
+	(void)texture;
+	HM_ONCE("optimizeContentsForGPUAccess: accepted as no-op (unified shared memory)\n");
+}
+- (void)optimizeContentsForGPUAccess:(id)texture slice:(NSUInteger)slice level:(NSUInteger)level
+{
+	(void)texture; (void)slice; (void)level;
+	HM_ONCE("optimizeContentsForGPUAccess:slice:level: accepted as no-op (unified shared memory)\n");
+}
+- (void)optimizeContentsForCPUAccess:(id)texture
+{
+	(void)texture;
+	HM_ONCE("optimizeContentsForCPUAccess: accepted as no-op (unified shared memory)\n");
+}
+- (void)optimizeContentsForCPUAccess:(id)texture slice:(NSUInteger)slice level:(NSUInteger)level
+{
+	(void)texture; (void)slice; (void)level;
+	HM_ONCE("optimizeContentsForCPUAccess:slice:level: accepted as no-op (unified shared memory)\n");
+}
+- (void)synchronizeResource:(id)resource
+{
+	(void)resource;
+}
+- (void)synchronizeTexture:(id)texture slice:(NSUInteger)slice level:(NSUInteger)level
+{
+	(void)texture; (void)slice; (void)level;
+}
 
 /* a texture of this device, or a refusal by name (the command buffer ends in error) */
 static hakios_metal_texture *
@@ -8517,7 +8792,7 @@ hm_rows_texture(HakiosMetalBlitCommandEncoder *self, hakios_metal_cb *cb, hakios
 	[texture retain];
 	[_textures[index] release];
 	_textures[index] = texture;
-	[(HakiosMetalTexture *)texture hakiosRefreshShadow];
+	[(HakiosMetalTexture *)texture hakiosRefreshShadowOn:[_commandBuffer hakiosCommandBuffer]];
 	if ([(HakiosMetalTexture *)texture hakiosIsShadow] && ([(HakiosMetalTexture *)texture usage] & MTLTextureUsageShaderWrite) != 0) {
 		HakiosMetalTexture *written = [(HakiosMetalTexture *)texture retain];
 		[_commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> cb) {
@@ -8962,7 +9237,7 @@ hm_spec_off(void)
  * of tens of microseconds) all that time; every thread has its own compiler (hakios-metal's compiler.cpp), so they
  * compile at once on the cores the window server leaves. 256 contents at most a pipeline; past them the pipeline's own. */
 #define HM_SPEC_QUEUES 3
-#define HM_SPEC_MOST 256
+#define HM_SPEC_MOST 1024
 static dispatch_queue_t
 hm_spec_queue(void)
 {
@@ -9045,6 +9320,16 @@ hm_spec_fold_make_key(hakios_metal_program *program, NSData *fsAir, const hakios
 	k.length = length;
 	k.constCount = constCount < 64 ? constCount : 64;
 	if (k.constCount > 0) memcpy(k.constants, constants, k.constCount * sizeof(*constants));
+	for (unsigned i = 1; i < k.constCount; i++) {
+		hakios_metal_constant value = k.constants[i];
+		unsigned j = i;
+
+		while (j > 0 && k.constants[j - 1].index > value.index) {
+			k.constants[j] = k.constants[j - 1];
+			j--;
+		}
+		k.constants[j] = value;
+	}
 	uint64_t vs = 0xcbf29ce484222325ull;
 	const unsigned nres = hakios_metal_program_resource_count(program, 0);
 	vs = hm_fnv64(vs, &nres, sizeof(nres));
@@ -9070,15 +9355,22 @@ hm_spec_fold_key_equal(const struct hm_spec_fold_key *a, const struct hm_spec_fo
 }
 
 static BOOL
-hm_spec_fold_lookup(const struct hm_spec_fold_key *key, uint8_t *foldOut, int *keptOut)
+hm_spec_fold_lookup(const struct hm_spec_fold_key *key, uint8_t *foldOut, int *keptOut, uint8_t **keysOut)
 {
 	BOOL hit = NO;
+
+	if (keysOut != NULL) *keysOut = NULL;
 
 	pthread_mutex_lock(&hm_spec_fold_lock);
 	for (unsigned i = 0; i < HM_SPEC_FOLD_CACHE_MAX; i++) {
 		if (hm_spec_fold_cache[i].valid && hm_spec_fold_key_equal(&hm_spec_fold_cache[i].key, key)) {
 			memcpy(foldOut, hm_spec_fold_cache[i].fold, key->length);
 			if (keptOut != NULL) *keptOut = hm_spec_fold_cache[i].kept;
+			if (keysOut != NULL && hm_spec_fold_cache[i].kept > 0 && hm_spec_fold_cache[i].keys != NULL) {
+				const size_t bytes = (size_t)hm_spec_fold_cache[i].kept * key->length;
+				*keysOut = malloc(bytes);
+				if (*keysOut != NULL) memcpy(*keysOut, hm_spec_fold_cache[i].keys, bytes);
+			}
 			hit = YES;
 			break;
 		}
@@ -9114,6 +9406,37 @@ hm_spec_fold_store(const struct hm_spec_fold_key *key, const uint8_t *fold, cons
 	pthread_mutex_unlock(&hm_spec_fold_lock);
 }
 
+- (unsigned)hakiosLoadKept:(const uint8_t *)keys count:(int)kept fold:(const uint8_t *)fold
+{
+	unsigned loaded = 0;
+	for (int i = 0; i < kept; i++) {
+		const uint8_t *key = keys + (size_t)i * _specLength;
+		NSData *k = [[NSData alloc] initWithBytes:key length:_specLength];
+		BOOL want = NO;
+
+		@synchronized(self) {
+			if ([_specialised objectForKey:k] == nil && [_specialised count] < HM_SPEC_MOST) {
+				[_specialised setObject:[NSNull null] forKey:k];
+				want = YES;
+			}
+		}
+		if (want) {
+			hakios_metal_program *p = hakios_metal_program_specialize_cached(_program, [_fsAir bytes], [_fsAir length], _fsConstants,
+											 _fsConstantCount, (unsigned)_specBinding, key, fold, _specLength);
+			@synchronized(self) {
+				if (p != NULL) {
+					[_specialised setObject:[NSValue valueWithPointer:p] forKey:k];
+				} else {
+					[_specialised removeObjectForKey:k];
+				}
+			}
+			loaded += p != NULL;
+		}
+		[k release];
+	}
+	return loaded;
+}
+
 - (void)hakiosAskFold
 {
 	BOOL ask = NO;
@@ -9126,20 +9449,43 @@ hm_spec_fold_store(const struct hm_spec_fold_key *key, const uint8_t *fold, cons
 	const struct hm_spec_fold_key cacheKey =
 		hm_spec_fold_make_key(_program, _fsAir, _fsConstants, _fsConstantCount, (unsigned)_specBinding, _specLength);
 	uint8_t cachedFold[256];
-	if (hm_spec_fold_lookup(&cacheKey, cachedFold, NULL)) {
+	uint8_t *cachedKeys = NULL;
+	int cachedKept = 0;
+	if (hm_spec_fold_lookup(&cacheKey, cachedFold, &cachedKept, &cachedKeys)) {
 		@synchronized(self) {
 			memcpy(_specFold, cachedFold, _specLength);
 			_specFoldKnown = YES;
 		}
+		if (cachedKeys == NULL) return;
+		[self retain];
+		dispatch_async(hm_spec_load_queue(), ^{
+			uint8_t fold[256];
+			@synchronized(self) {
+				memcpy(fold, _specFold, _specLength);
+			}
+			@autoreleasepool {
+				[self hakiosLoadKept:cachedKeys count:cachedKept fold:fold];
+			}
+			free(cachedKeys);
+			[self release];
+		});
 		return;
 	}
 	[self retain];
 	dispatch_async(hm_spec_load_queue(), ^{
 		uint8_t fold[256];
-		if (hm_spec_fold_lookup(&cacheKey, fold, NULL)) {
+		uint8_t *hitKeys = NULL;
+		int hitKept = 0;
+		if (hm_spec_fold_lookup(&cacheKey, fold, &hitKept, &hitKeys)) {
 			@synchronized(self) {
 				memcpy(_specFold, fold, _specLength);
 				_specFoldKnown = YES;
+			}
+			if (hitKeys != NULL) {
+				@autoreleasepool {
+					[self hakiosLoadKept:hitKeys count:hitKept fold:fold];
+				}
+				free(hitKeys);
 			}
 			[self release];
 			return;
@@ -9176,33 +9522,7 @@ hm_spec_fold_store(const struct hm_spec_fold_key *key, const uint8_t *fold, cons
 				memcpy(_specFold, fold, _specLength);
 				_specFoldKnown = YES;
 			}
-			unsigned loaded = 0;
-			for (int i = 0; i < kept; i++) {
-				const uint8_t *key = keys + (size_t)i * _specLength;
-				NSData *k = [[NSData alloc] initWithBytes:key length:_specLength];
-				BOOL want = NO;
-
-				@synchronized(self) {
-					if ([_specialised objectForKey:k] == nil && [_specialised count] < HM_SPEC_MOST) {
-						[_specialised setObject:[NSNull null] forKey:k];
-						want = YES;
-					}
-				}
-				if (want) {
-					hakios_metal_program *p = hakios_metal_program_specialize_cached(_program, [_fsAir bytes], [_fsAir length], _fsConstants,
-													 _fsConstantCount, (unsigned)_specBinding, key, fold,
-													 _specLength);
-					@synchronized(self) {
-						if (p != NULL) {
-							[_specialised setObject:[NSValue valueWithPointer:p] forKey:k];
-						} else {
-							[_specialised removeObjectForKey:k];
-						}
-					}
-					loaded += p != NULL;
-				}
-				[k release];
-			}
+			const unsigned loaded = [self hakiosLoadKept:keys count:kept fold:fold];
 			clock_gettime(CLOCK_MONOTONIC, &t1);
 			if (kept >= 0 && hm_fps_on()) {
 				hm_print("specialise: %s: %u of %d specialisations kept on disk ready in %.0f ms\n", hakios_metal_program_name(_program), loaded,
@@ -9670,7 +9990,7 @@ hm_spec_fold_store(const struct hm_spec_fold_key *key, const uint8_t *fold, cons
 	[texture retain];
 	[table[index] release];
 	table[index] = texture;
-	[(HakiosMetalTexture *)texture hakiosRefreshShadow];
+	[(HakiosMetalTexture *)texture hakiosRefreshShadowOn:_sub != NULL ? _sub : [_commandBuffer hakiosCommandBuffer]];
 	if (texture != nil && index + 1 > *highest) {
 		*highest = (unsigned)index + 1;
 	}

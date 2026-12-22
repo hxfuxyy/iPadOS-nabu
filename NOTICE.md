@@ -30,12 +30,26 @@ The Qualcomm Bluetooth driver follows the EDL wire protocol and register definit
 (`aed987e8`). Its interface and HCI quirks credit the HakiOS MediaTek port and the OnePlus Nord 2 port
 (`frxncyyy/ios-denniz`, APSL 2.0).
 
+## Device firmware
+
+`firmware/nabu/` contains the Xiaomi Pad 5's own firmware (Qualcomm GPU, DSP, Wi-Fi and Bluetooth images, the
+Novatek touch firmware, the sensor configuration, the stock device tree and the UEFI build for `nabu`). These
+files belong to their vendors and are included only so the port can be built; they are not covered by this
+repository's licences.
+
 ## Excluded from this repository
 
-Firmware and binaries of others are not repository content; `tools/check-publishable.sh` looks for them:
-Apple's Darwin files and shaders, Qualcomm/Xiaomi firmware (ADSP, GPU, Wi-Fi, Bluetooth, touch), device trees,
-prebuilt UEFI drivers, and the touch firmware header `nt36523_fw.h`
-(make it from your own tablet with `tools/mk-nt36523-fw.py`).
+Apple's software is never repository content: no IPSW, Darwin files, shaders, SDKs or images built from them.
+`tools/check-publishable.sh` and `tools/check-history.sh` look for them. The build downloads the IPSW from
+Apple's CDN on your machine.
 
 The Nabu source snapshot is based on HakiOS xnu-kernel-qcom revision `e468db28`.
 Upstream copyright and license notices remain in the sources.
+
+## Local build inputs
+
+This repository distributes open-source project code. Apple software (including
+IPSW contents, system images, SDKs and Apple binaries) and proprietary device
+firmware are not distributed. Users obtain firmware from their own device or
+official Xiaomi ROM and download the IPSW from Apple's public CDN for local
+builds. Keep the inputs and derived images private.

@@ -11,6 +11,7 @@
 #include <thread>
 #include <algorithm>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "hakios-metal/compute.hpp"
@@ -74,14 +75,14 @@ private:
 public:
     bool generateMipmaps(const Texture& texture, const render::Options& options = render::Options{});
     void refuse(const std::string& why) { fail(why); }
-    void keep(std::shared_ptr<const Buffer> b) { kept_.push_back(std::move(b)); }
-    void keepAlive(std::shared_ptr<const void> p) { keptAny_.push_back(std::move(p)); }
+    void keep(const std::shared_ptr<const Buffer>& b) { kept_.insert(b); }
+    void keepAlive(const std::shared_ptr<const void>& p) { keptAny_.insert(p); }
     bool append(CommandBuffer& other);
     void setSkipRefused(bool on) { skipRefused_ = on; }
     uint32_t skipped() const { return skipped_; }
     const std::string& lastSkipped() const { return lastSkipped_; }
     bool refuseWork(const std::string& why);
-    struct Counts { uint32_t passes = 0, draws = 0, dispatches = 0, copies = 0, clears = 0, gmemPasses = 0, tiles = 0, binnedPasses = 0, clearsDropped = 0; };
+    struct Counts { uint32_t passes = 0, draws = 0, dispatches = 0, copies = 0, clears = 0, gmemPasses = 0, tiles = 0, binnedPasses = 0, clearsDropped = 0, drawsDropped = 0; };
     const Counts& counts() const { return counts_; }
     enum PassKind : uint32_t { kPassDraw = 0, kPassCopy = 1, kPassClear = 2, kPassDispatch = 3 };
     struct PassTime {
@@ -228,6 +229,8 @@ private:
         size_t prefixWords = 0, prefixFetchDescriptors = 0;
         uint32_t suffixDraws = 0;
         size_t suffixWords = 0, suffixFetchDescriptors = 0;
+        size_t drawsAt = 0, sysDrawsAt = 0;
+        bool sideEffects = false;
         bool colorBufferRead = false;
         uint32_t attachmentArea[kMaxColorOutputs][4] = {};
         uint32_t area[4] = {~0u, ~0u, 0, 0};
@@ -235,17 +238,20 @@ private:
         bool goesOn = false;
         bool dual = false;
         bool canSwitchFetchToSysmem = false;
+        bool compareLargeColorPass = false;
         pm4::Stream sysStream, headGmem;
         uint32_t clears = 0;
         uint32_t clearWords[kMaxColorOutputs][4] = {};
         uint64_t kind = 0;
         uint32_t ordinal = 0, draws = 0;
         uint32_t fetches = 0;
+        uint32_t blends = 0;
         uint32_t missed = 0;
         bool lastFetched = false;
         uint64_t preloaded[2] = {};
         bool drawStates = false;
         bool continued = false;
+        bool replacedColor0 = false;
         struct ClearBlit { uint8_t where; uint8_t attachment; size_t at; };
         std::vector<ClearBlit> clearBlits;
     };
@@ -257,6 +263,9 @@ private:
     void retirePass();
     std::unique_ptr<OpenPass> sparePass_;
     void useAttachments(const RenderPass& pass);
+    void dropDraws();
+    void checkQuads();
+    std::vector<render::Quad> quads_;
     std::unique_ptr<OpenPass> open_;
     struct Piece {
         std::shared_ptr<Buffer> buffer;
@@ -283,8 +292,8 @@ private:
     pm4::Stream drawBody_, drawBodySys_;
     std::vector<uint8_t> drawStaticKey_;
     std::vector<BoUse> uses_;
-    std::vector<std::shared_ptr<const Buffer>> kept_;
-    std::vector<std::shared_ptr<const void>> keptAny_;
+    std::unordered_set<std::shared_ptr<const Buffer>> kept_;
+    std::unordered_set<std::shared_ptr<const void>> keptAny_;
     std::vector<std::function<void(CommandBuffer&)>> handlers_;
     std::mutex lock_;
     std::condition_variable done_;
@@ -321,20 +330,21 @@ public:
     void noteDraws(uint64_t kind, uint32_t ordinal, uint32_t draws);
     static constexpr uint32_t kStablePasses = 4;
     static constexpr uint32_t kRetrialPasses = 32;
-    int recordingMode(uint64_t kind, uint32_t ordinal, uint32_t bar);
+    int recordingMode(uint64_t kind, uint32_t ordinal, uint32_t bar, bool fetchTrial = false);
     void noteRecording(uint64_t kind, uint32_t ordinal, uint32_t bar, uint32_t draws, uint32_t weight, bool discards = false,
-                       bool fetching = false);
+                       bool fetching = false, uint64_t fetchKey = 0);
     static constexpr uint32_t kLikelyTimes = 16;
     uint32_t likelyTouched(uint64_t kind, uint32_t ordinal);
     void noteTouched(uint64_t kind, uint32_t ordinal, uint32_t touched);
 
 private:
     friend class CommandBuffer;
-    CommandQueue(Gpu& gpu, uint32_t id) : gpu_(gpu), id_(id) {}
+    CommandQueue(Gpu& gpu, uint32_t id) : hold_(gpu), gpu_(gpu), id_(id) {}
     void submit(std::shared_ptr<CommandBuffer> cb);
     void waiter();
     std::unique_ptr<Bo> takeCommandBo(size_t bytes, int* error);
 
+    Gpu::QueueHold hold_;
     Gpu& gpu_;
     std::shared_ptr<Texture> null_;
     std::shared_ptr<Buffer> vsc_;
@@ -348,12 +358,16 @@ private:
     std::vector<std::shared_ptr<Buffer>> private_[2];
     uint32_t privatePerFiber_[2] = {0, 0};
     uint32_t id_;
+    std::mutex submitLock_;
     std::mutex lock_;
-    struct Tune { double us[2] = {0, 0}; uint32_t runs[2] = {0, 0}; uint32_t passes = 0; };
+    struct Tune {
+        double us[2] = {0, 0}; uint32_t runs[2] = {0, 0}; uint32_t passes = 0;
+        bool nextFetchGmem() const;
+    };
     std::unordered_map<uint64_t, Tune> tune_;
     std::unordered_map<uint64_t, uint32_t> lastDraws_;
     struct Peak { uint32_t draws = 0, below = 0; };
-    struct Recording { uint32_t bar = 0, cls = 0, streak = 0; int mode = -1; };
+    struct Recording { uint32_t bar = 0, cls = 0, streak = 0; int mode = -1; uint64_t fetchKey = 0; };
     std::unordered_map<uint64_t, Recording> recordings_;
     std::unordered_map<uint64_t, Peak> peakDraws_;
     struct Touched { uint32_t times = 0; uint32_t at[kMaxColorOutputs] = {}; };

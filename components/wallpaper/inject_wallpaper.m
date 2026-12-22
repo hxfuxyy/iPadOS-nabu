@@ -58,12 +58,10 @@ rasterize(CALayer *layer, unsigned depth)
 }
 
 /*
- * The default (wallpaper_raster=2): instead of shouldRasterize, the stripes drawn once by the processor into a picture that
- * the layer itself shows, its shape layers hidden. A rasterized layer is drawn again by the window server, through the path
- * renderer, whenever it thinks the rasterization stale -- every frame while an application opens or closes and the
- * wallpaper moves under it: a pass of 8 draws over the whole screen, 22 ms of the GPU's in GMEM, 37 in sysmem
- * (logs/085726-run.log), which held those frames to 22-48 a second. A picture is a texture the window server scales like
- * any other. Drawn again when a shape changes (what the shapes are is looked at each time the layers are).
+ * Default (wallpaper_raster=2): the stripes are drawn once on the CPU into an image the layer
+ * shows, with the shape layers hidden. A rasterized layer is redrawn by the window server every
+ * frame while an app opens or closes (8 full-screen draws, 22 ms of GPU in GMEM), which held those
+ * frames to 22-48 fps. Redrawn when a shape changes.
  */
 static int
 mode(void)

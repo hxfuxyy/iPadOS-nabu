@@ -645,11 +645,10 @@ announce(const char *interface, double period)
 }
 
 /*
- * nwpath SECONDS: what Network.framework says about the path, which is a different question from
- * SCNetworkReachability's and is the one some frameworks ask before they fetch anything. The App Store's
- * page engine watches it (JetEngine.NWPathNetworkInquiry.didChangeNotification is posted in the App Store
- * on this port), and an engine that believes there is no path asks for nothing and leaves "Loading..." on
- * the screen -- which is the screen this port shows. Said once at the start and again on every change.
+ * nwpath SECONDS: what Network.framework says about the path, which differs from
+ * SCNetworkReachability and is what some frameworks check before fetching. The App Store's page
+ * engine watches it (JetEngine.NWPathNetworkInquiry.didChangeNotification); if it believes there is
+ * no path it stays on "Loading...". Logged at start and on every change.
  */
 static void
 nwpath(double seconds_to_watch)

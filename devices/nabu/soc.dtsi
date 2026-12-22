@@ -131,6 +131,7 @@
 		gic-redist = <0x17a60000>;
 		timer-ppi = <19>;
 		ufs = <0x01d84000>;
+		usb = <0x0a600000>;
 		psci = "smc";
 		cores = <8>;
 		core-shift = <8>;

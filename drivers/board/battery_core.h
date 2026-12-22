@@ -1,19 +1,16 @@
 /*
- * What the battery's charge is shown as, from what a Qualcomm UEFI's charger drivers say (bsd/dev/board/battery.c):
- * the arithmetic alone, so that the host tests it (workbench/battery_driver_test.c).
+ * Battery percentage from what Qualcomm's UEFI charger drivers report (bsd/dev/board/battery.c):
+ * arithmetic only, tested on the host (workbench/battery_driver_test.c).
  *
- * The firmware's own state of charge cannot always be believed. Sometimes it stays pinned while
- * the cell stands at 4.27-4.41 V -- a figure from when the firmware started, never updated -- and its voltage is the
- * cell's under whatever current flows: lower while the device draws more than the port gives, higher while it
- * charges. So the charge is also judged from the voltage: the open-circuit voltage is what the cell reads plus what
- * the current costs in its resistance, and a lithium-ion cell's open-circuit voltage gives its charge (the table).
- * The firmware's figure is taken when the two agree; the voltage's when they do not. What is shown moves toward that
- * a little at every look, never down while the battery takes charge and never up while it gives it, so that a
- * moment's load does not make the percentage jump about.
+ * The firmware's state of charge is not always right: it can stay pinned at its start-up value
+ * while the cell is at 4.27-4.41 V, and its voltage is under load. So charge is also judged from
+ * voltage: open-circuit voltage is the reading plus the current times the cell's resistance, and a
+ * lithium-ion OCV table gives the charge. The firmware's figure is used when the two agree, the
+ * voltage's when not. The shown value moves toward it a little each look, never down while charging
+ * and never up while discharging.
  *
- * Currents here are the firmware's way round: more than 0 while the battery gives charge (e.g. +200 to
- * +557 mA with the cell sagging to 4.27 V while the system starts, -340 to -400 mA at 4.39-4.41 V once it rests on
- * a computer's port).
+ * Currents use the firmware's sign: positive while discharging (e.g. +200 to +557 mA at 4.27 V
+ * during boot, -340 to -400 mA at 4.39-4.41 V on a computer port).
  */
 #ifndef HAKIOS_BATTERY_CORE_H
 #define HAKIOS_BATTERY_CORE_H

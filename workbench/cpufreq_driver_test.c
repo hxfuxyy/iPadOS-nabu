@@ -115,6 +115,14 @@ void hakios_tl(const char *format __unused, ...) {}
 #include "board/board.c"
 #include "board/cpufreq.c"
 
+static uint64_t ui_last;
+
+uint64_t
+hakios_gpu_ui_last(void)
+{
+	return ui_last;
+}
+
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \
 	fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } } while (0)
@@ -321,6 +329,30 @@ osm_tables(void)
 	fake_display_dark = false;
 	gov_look(busy);
 	CHECK(epss.wanted[0] == 4 && epss.wanted[2] == 4, "wake restores governor under load");
+	uint64_t still;
+	nanoseconds_to_absolutetime((uint64_t)GOV_STILL_MS * NSEC_PER_MSEC, &still);
+	ui_last = mach_absolute_time() - still - 1;
+	gov_look(busy);
+	CHECK(gov[0].row == MAX(gov[0].floor, gov[0].top * GOV_STILL_TOP_PCT / 100) &&
+	    gov[2].row == MAX(gov[2].floor, gov[2].top * GOV_STILL_TOP_PCT / 100), "a still screen holds background load below the top");
+	ui_last = mach_absolute_time();
+	gov_look(busy);
+	CHECK(epss.wanted[0] == 4 && epss.wanted[2] == 4, "a new frame gives the maxima back");
+	memset(busy, 0, sizeof(busy));
+	for (unsigned look = 0; look < GOV_DOWN_LOOKS; look++) {
+		gov_look(busy);
+	}
+	CHECK(epss.wanted[0] == 0 && epss.wanted[2] == 0, "idle drops even with ui_active");
+	busy[0] = 10;
+	busy[7] = 10;
+	gov_look(busy);
+	CHECK(gov[0].row == (gov[0].top * GOV_UI_FLOOR_NUM) / GOV_UI_FLOOR_DEN &&
+	    gov[2].row == (gov[2].top * GOV_UI_FLOOR_NUM) / GOV_UI_FLOOR_DEN, "light ui load holds elevated ui floor");
+	busy[0] = GOV_UI_UP_BUSY;
+	busy[7] = GOV_UI_UP_BUSY;
+	gov_look(busy);
+	CHECK(epss.wanted[0] == 4 && epss.wanted[2] == 4, "moderate ui load boosts to cap");
+	ui_last = 0;
 	gov_set(&gov[0], 2);
 	CHECK(epss.wanted[0] == 3, "governor uses hardware index after skipped row");
 	gov_quiesce();
@@ -355,6 +387,44 @@ osm_no_rows(void)
 	CHECK(epss.writes[0] == 0, "empty table cannot underflow or write");
 }
 
+static void
+nabu_ui_gov(void)
+{
+	phone("nabu", 8);
+	for (unsigned d = 0; d < 3; d++) {
+		for (unsigned r = 0; r < ROWS; r++) {
+			epss.table[d][r] = (1u << 30) | (7u << 16) | (d == 0 ? 93 : d == 1 ? 126 : 154);
+		}
+		epss.table[d][0] = 0xff;
+		epss.table[d][1] = (2u << 30) | (7u << 16) | 37;
+		epss.table[d][2] = (1u << 30) | (1u << 16) | 50;
+		epss.table[d][3] = (3u << 30) | (7u << 16) | 60;
+	}
+	epss.table[2][4] = (1u << 30) | (1u << 16) | 154;
+	boot_args = "cpufreq=1 cpu_gov=1 park_small=0";
+	gov_start();
+	CHECK(gov_on, "nabu governor starts");
+	uint32_t busy[32] = { 0 };
+	ui_last = mach_absolute_time();
+	for (unsigned look = 0; look < GOV_DOWN_LOOKS; look++) {
+		gov_look(busy);
+	}
+	CHECK(epss.wanted[0] == 0 && epss.wanted[1] == 0 && epss.wanted[2] == 0, "idle drops even with ui_active");
+	busy[0] = 5;
+	busy[4] = 5;
+	busy[7] = 5;
+	gov_look(busy);
+	CHECK(gov[0].row == (gov[0].top * GOV_UI_FLOOR_NUM) / GOV_UI_FLOOR_DEN &&
+	    gov[1].row == (gov[1].top * GOV_UI_FLOOR_NUM) / GOV_UI_FLOOR_DEN &&
+	    gov[2].row == (gov[2].top * GOV_UI_FLOOR_NUM) / GOV_UI_FLOOR_DEN, "light ui load holds elevated ui floor");
+	busy[4] = GOV_UI_UP_BUSY;
+	busy[7] = GOV_UI_UP_BUSY;
+	gov_look(busy);
+	CHECK(gov[1].row == gov[1].top && gov[2].row == gov[2].top, "moderate ui load boosts big and prime to cap");
+	ui_last = 0;
+	gov_quiesce();
+}
+
 int
 main(int argc, char **argv)
 {
@@ -362,7 +432,7 @@ main(int argc, char **argv)
 		{ "every_group", every_group }, { "one_core", one_core }, { "some_cores", some_cores }, { "another_soc", another_soc },
 		{ "odd_tables", odd_tables }, { "off_by_default", off_by_default }, { "not_listed", not_listed },
 		{ "unknown_board", unknown_board }, { "osm_tables", osm_tables }, { "osm_disabled", osm_disabled },
-		{ "osm_no_rows", osm_no_rows },
+		{ "osm_no_rows", osm_no_rows }, { "nabu_ui_gov", nabu_ui_gov },
 	};
 
 	if (argc < 2) {

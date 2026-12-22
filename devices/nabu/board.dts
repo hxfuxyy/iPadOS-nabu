@@ -41,7 +41,7 @@
 
 	thermal {
 		floor-mhz = <1000 1100 1100>;
-		trip-tenths = <750 680 860>;
+		trip-tenths = <830 760 920>;
 	};
 
 	touch {
@@ -65,6 +65,16 @@
 		scl = <1>;
 		min = <24>;
 		max = <2047>;
+	};
+
+	charge-pump {
+		type = "bq25970";
+		i2c = <0x00890000>;
+		address = <0x66>;
+		alt-address = <0x51>;
+		sda = <51>;
+		scl = <52>;
+		interrupt = <36>;
 	};
 
 	buttons {
@@ -109,7 +119,7 @@
 		fastboot-product = "nabu";
 		cpus = <8>;
 		bootargs = "debug=0x8", "touchscreen=1", "buttons=1", "cpufreq=1", "battery=1", "backlight=2",
-			"sleep_key=1", "hall=1", "rotate=1", "ufs=2", "usbnet=1", "adsp=1", "sound=1", "bluetooth=1",
+			"sleep_key=1", "hall=1", "rotate=1", "ufs=2", "usbnet=1", "usbhost=1", "adsp=1", "sound=1", "bluetooth=1",
 			"fb_hz=120", "fb_flip=1", "fb_flip_map=1", "gpu=1", "adreno_dcvs=1", "gpu_present=1", "metal=1", "camtl=1", "camera=3", "mic=9", "thermal=2",
 			"exec_deny=BackgroundShortcutRunner",
 			"dsudata=auto", "ufs_write=1", "hfs=1";

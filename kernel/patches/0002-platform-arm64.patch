@@ -455,7 +455,17 @@ diff --git a/osfmk/arm64/corecrypto/arm64_isa_compatibility.h b/osfmk/arm64/core
 diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
 --- a/osfmk/arm64/cpu.c
 +++ b/osfmk/arm64/cpu.c
-@@ -586,7 +586,12 @@ cpu_idle(void)
+@@ -49,6 +49,9 @@
+ #include <arm/machine_cpu.h>
+ #include <arm/rtclock.h>
+ #include <arm64/proc_reg.h>
++#if defined(GENERIC_PSCI_SMP)
++#include <arm64/psci_smp.h>
++#endif
+ #include <mach/processor_info.h>
+ #include <vm/pmap.h>
+ #include <vm/vm_kern_xnu.h>
+@@ -586,7 +589,12 @@ cpu_idle(void)
  #endif /* CONFIG_CPU_COUNTERS */
  
  	if (wfi) {
@@ -469,6 +479,15 @@ diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
  		platform_cache_idle_enter();
  #endif
  
+@@ -610,6 +618,8 @@ cpu_idle(void)
+ 		__builtin_arm_dsb(DSB_SY);
+ #if HAS_RETENTION_STATE
+ 		arm64_retention_wfi();
++#elif defined(GENERIC_PSCI_SMP)
++		hakios_psci_cpu_idle();
+ #else
+ 		__builtin_arm_wfi();
+ #endif
 diff --git a/osfmk/arm64/kpc.c b/osfmk/arm64/kpc.c
 --- a/osfmk/arm64/kpc.c
 +++ b/osfmk/arm64/kpc.c
@@ -2060,3 +2079,361 @@ diff --git a/pexpert/pexpert/arm64/boot.h b/pexpert/pexpert/arm64/boot.h
  
  /*
   * Video information..
+
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+index 5587abe..378285a 100644
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -2358,6 +2358,12 @@ pmap_bootstrap(
+ 
+ 	vm_first_phys = gPhysBase;
+ 	vm_last_phys = trunc_page(avail_end);
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++	if (hakios_ram_count != 0) {
++		vm_first_phys = hakios_ram_start;
++		vm_last_phys = hakios_ram_end;
++	}
++#endif
+ 
+ 	queue_init(&map_pmap_list);
+ 	queue_enter(&map_pmap_list, kernel_pmap, pmap_t, pmaps);
+@@ -2826,7 +2832,7 @@ pmap_init(
+ 	 *	structures for pages we allocate to be page tables in
+ 	 *	pmap_expand().
+ 	 */
+-	_vm_object_allocate(mem_size, pmap_object, VM_MAP_SERIAL_SPECIAL);
++	_vm_object_allocate(vm_last_phys - vm_first_phys, pmap_object, VM_MAP_SERIAL_SPECIAL);
+ 	pmap_object->copy_strategy = MEMORY_OBJECT_COPY_NONE;
+ 
+ 	/*
+@@ -7816,6 +7822,19 @@ pmap_disconnect(
+ boolean_t
+ pmap_has_managed_page(ppnum_t first, ppnum_t last)
+ {
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++	if (hakios_ram_count != 0) {
++		if (ptoa(first) < hakios_ram_primary_end && ptoa(last) >= hakios_ram_primary_start) {
++			return TRUE;
++		}
++		for (unsigned int i = 0; i < hakios_ram_count; i++) {
++			if (ptoa(first) < hakios_ram_ranges[i].end && ptoa(last) >= hakios_ram_ranges[i].start) {
++				return TRUE;
++			}
++		}
++		return FALSE;
++	}
++#endif
+ 	if (ptoa(first) >= vm_last_phys) {
+ 		return FALSE;
+ 	}
+diff --git a/osfmk/arm/pmap/pmap_data.c b/osfmk/arm/pmap/pmap_data.c
+index 9c758b0..4b02e82 100644
+--- a/osfmk/arm/pmap/pmap_data.c
++++ b/osfmk/arm/pmap/pmap_data.c
+@@ -620,7 +620,7 @@ pmap_data_bootstrap(void)
+ 	 * needed to cover all of kernel-managed physical memory.
+ 	 */
+ 	const uint32_t num_leaf_page_tables =
+-	    (uint32_t)(mem_size / ((PAGE_SIZE / sizeof(pt_entry_t)) * ARM_PGBYTES));
++	    (uint32_t)(max_mem / ((PAGE_SIZE / sizeof(pt_entry_t)) * ARM_PGBYTES));
+ 
+ 	/**
+ 	 * There should be one PTD per page table (times 2 since we want twice the
+@@ -636,6 +636,11 @@ pmap_data_bootstrap(void)
+ 
+ 	/* Number of VM pages that span all of kernel-managed memory. */
+ 	unsigned int npages = (unsigned int)atop(mem_size);
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++	if (hakios_ram_count != 0) {
++		npages = (unsigned int)atop(hakios_ram_end - hakios_ram_start);
++	}
++#endif
+ 
+ 	/* The pv_head_table and pp_attr_table both have one entry per VM page. */
+ 	const vm_size_t pp_attr_table_size = npages * sizeof(pp_attr_t);
+@@ -1235,7 +1240,7 @@ pmap_enqueue_pages(vm_page_t list)
+ 
+ 	_vm_page_list_foreach_consume(mem, &list) {
+ 		const vm_object_offset_t offset =
+-		    (vm_object_offset_t) ((ptoa(VM_PAGE_GET_PHYS_PAGE(mem))) - gPhysBase);
++		    (vm_object_offset_t) ((ptoa(VM_PAGE_GET_PHYS_PAGE(mem))) - vm_first_phys);
+ 
+ 		vm_page_insert_internal(mem, pmap_object, offset,
+ 		    VM_KERN_MEMORY_PTE, VMPI_NONE, &delayed_acct);
+@@ -1553,7 +1558,7 @@ pmap_pages_free(pmap_paddr_t pa, __assert_only unsigned size)
+ 		 * Remove the page from the pmap's VM object and return it back to the
+ 		 * VM's global free list of pages.
+ 		 */
+-		mem = vm_page_lookup(pmap_object, (pa - gPhysBase));
++		mem = vm_page_lookup(pmap_object, (pa - vm_first_phys));
+ 		assert(mem != VM_PAGE_NULL);
+ 		assert(VM_PAGE_WIRED(mem));
+ 		vm_page_lock_queues();
+diff --git a/osfmk/arm/pmap/pmap_data.h b/osfmk/arm/pmap/pmap_data.h
+index f66dfba..1821f99 100644
+--- a/osfmk/arm/pmap/pmap_data.h
++++ b/osfmk/arm/pmap/pmap_data.h
+@@ -54,6 +54,9 @@
+  */
+ #include <arm/pmap.h>
+ #include <arm/pmap/pmap_pt_geometry.h>
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++#include <arm64/hakios_ram.h>
++#endif
+ 
+ /**
+  * These values represent the first and last kernel-managed physical addresses.
+@@ -74,7 +77,16 @@ extern pmap_paddr_t vm_first_phys, vm_last_phys;
+ static inline bool
+ pa_valid(pmap_paddr_t pa)
+ {
+-	return (pa >= vm_first_phys) && (pa < vm_last_phys);
++	if (pa < vm_first_phys || pa >= vm_last_phys) {
++		return false;
++	}
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++	if (hakios_ram_count != 0) {
++		return (pa >= hakios_ram_primary_start && pa < hakios_ram_primary_end) ||
++		       hk_ram_range_at(hakios_ram_ranges, hakios_ram_count, pa) != NULL;
++	}
++#endif
++	return true;
+ }
+ 
+ /**
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+index 756af52..d304916 100644
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -51,6 +51,62 @@
+ 
+ #include <san/kasan.h>
+ 
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++#include <arm64/hakios_ram.h>
++
++SECURITY_READ_ONLY_LATE(struct hk_ram_range) hakios_ram_ranges[HK_NABU_RAM_MAX];
++SECURITY_READ_ONLY_LATE(unsigned int) hakios_ram_count;
++SECURITY_READ_ONLY_LATE(uint64_t) hakios_ram_bytes;
++SECURITY_READ_ONLY_LATE(uint64_t) hakios_ram_primary_start;
++SECURITY_READ_ONLY_LATE(uint64_t) hakios_ram_primary_end;
++SECURITY_READ_ONLY_LATE(uint64_t) hakios_ram_start;
++SECURITY_READ_ONLY_LATE(uint64_t) hakios_ram_end;
++
++int
++hakios_ram_contains(uint64_t pa)
++{
++	return hk_ram_range_at(hakios_ram_ranges, hakios_ram_count, pa) != NULL;
++}
++
++#if !XNU_MONITOR && !KASAN && !defined(ARM_LARGE_MEMORY) && !HIBERNATION && !CONFIG_SPTM
++static void
++hakios_ram_init(boot_args *args, uint64_t memory_limit)
++{
++	DTEntry chosen;
++	const void *prop;
++	unsigned int size;
++
++	if (memory_limit || gDramBase != args->physBase ||
++	    gDramSize < args->memSize || gDramSize > UINT64_MAX - gDramBase ||
++	    SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
++	    SecureDTGetProperty(chosen, HK_NABU_RAM_PROPERTY, &prop, &size) != kSuccess ||
++	    size == 0 || size > sizeof(hakios_ram_ranges) || size % sizeof(hakios_ram_ranges[0]) != 0) {
++		return;
++	}
++
++	unsigned int count = size / sizeof(hakios_ram_ranges[0]);
++	uint64_t previous_end = 0, bytes = 0;
++	memcpy(hakios_ram_ranges, prop, size);
++	for (unsigned int i = 0; i < count; i++) {
++		struct hk_ram_range range = hakios_ram_ranges[i];
++		if (!hk_ram_range_valid(range, previous_end, gDramBase, gDramBase + gDramSize, PAGE_MASK)) {
++			return;
++		}
++		previous_end = range.end;
++		bytes += range.end - range.start;
++	}
++
++	hakios_ram_primary_start = gDramBase;
++	hakios_ram_primary_end = gDramBase + trunc_page(args->memSize);
++	hakios_ram_count = count;
++	hakios_ram_bytes = bytes;
++	hakios_ram_start = MIN(gDramBase, hakios_ram_ranges[0].start);
++	hakios_ram_end = MAX(gDramBase + trunc_page(args->memSize), previous_end);
++	pmap_first_pnum = (ppnum_t)atop(hakios_ram_start);
++}
++#endif
++#endif
++
+ #if __ARM_KERNEL_PROTECT__
+ /*
+  * If we want to support __ARM_KERNEL_PROTECT__, we need a sufficient amount of
+@@ -1010,7 +1066,16 @@ arm_vm_page_granular_helper(vm_offset_t start, vm_offset_t _end, vm_offset_t va,
+ 		va &= ~ARM_TT_L2_OFFMASK;
+ 		pa = va - gVirtBase + gPhysBase - pa_offset;
+ 
+-		if (pa >= real_avail_end) {
++		pmap_paddr_t map_start = gPhysBase, map_end = real_avail_end;
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++		const struct hk_ram_range *range = hk_ram_range_at(hakios_ram_ranges, hakios_ram_count,
++		    start - gVirtBase + gPhysBase - pa_offset);
++		if (range != NULL) {
++			map_start = range->start;
++			map_end = range->end;
++		}
++#endif
++		if (pa >= map_end) {
+ 			return;
+ 		}
+ 
+@@ -1037,10 +1102,10 @@ arm_vm_page_granular_helper(vm_offset_t start, vm_offset_t _end, vm_offset_t va,
+ 		}
+ 
+ 		vm_offset_t len = _end - va;
+-		if ((pa + len) > real_avail_end) {
+-			_end -= (pa + len - real_avail_end);
++		if ((pa + len) > map_end) {
++			_end -= (pa + len - map_end);
+ 		}
+-		assert((start - gVirtBase + gPhysBase - pa_offset) >= gPhysBase);
++		assert((start - gVirtBase + gPhysBase - pa_offset) >= map_start);
+ 
+ 		/* Round up to the nearest PAGE_SIZE boundary when creating mappings:
+ 		 * PAGE_SIZE may be a multiple of ARM_PGBYTES, and we don't want to leave
+@@ -1140,7 +1205,11 @@ arm_vm_page_granular_prot(vm_offset_t start, unsigned long size, pmap_paddr_t pa
+ 
+ 			tte2 = arm_kva_to_tte(align_start);
+ 
+-			if ((pa >= gPhysBase) && (pa < real_avail_end)) {
++			bool in_ram = pa >= gPhysBase && pa < real_avail_end;
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++			in_ram = in_ram || hk_ram_range_at(hakios_ram_ranges, hakios_ram_count, pa) != NULL;
++#endif
++			if (in_ram) {
+ 				tmplate = (pa & ARM_TTE_BLOCK_L2_MASK) | ARM_TTE_TYPE_BLOCK
+ 				    | ARM_TTE_VALID | ARM_TTE_BLOCK_AF | ARM_TTE_BLOCK_NX
+ 				    | ARM_TTE_BLOCK_AP(pte_prot_APX) | ARM_TTE_BLOCK_SH(SH_OUTER_MEMORY)
+@@ -1639,6 +1708,14 @@ arm_vm_physmap_init(boot_args *args)
+ 	arm_vm_physmap_slide(temp_ptov_table, (args->topOfKernelData - gPhysBase + gVirtBase),
+ 	    real_avail_end - args->topOfKernelData, AP_RWNA, ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT); // rest of physmem
+ 
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++	_Static_assert(HK_NABU_RAM_MAX + 2 <= PTOV_TABLE_SIZE, "extra RAM exceeds the physical aperture table");
++	for (unsigned int i = 0; i < hakios_ram_count; i++) {
++		struct hk_ram_range range = hakios_ram_ranges[i];
++		arm_vm_physmap_slide(temp_ptov_table, range.start - gPhysBase + gVirtBase,
++		    range.end - range.start, AP_RWNA, ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT);
++	}
++#endif
+ 	assert((temp_ptov_table[ptov_index - 1].va + temp_ptov_table[ptov_index - 1].len) <= physmap_end);
+ 
+ 	// Sort in descending order of segment length.  LUT traversal is linear, so largest (most likely used)
+@@ -1756,6 +1833,24 @@ arm_vm_prot_finalize(boot_args * args __unused)
+ 
+ 	__builtin_arm_dsb(DSB_ISH);
+ 	flush_mmu_tlb();
++
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++	if (hakios_ram_count != 0) {
++		uint64_t released = 0;
++		for (unsigned int i = 0; i < hakios_ram_count; i++) {
++			for (uint64_t pa = hakios_ram_ranges[i].start; pa < hakios_ram_ranges[i].end; pa += PAGE_SIZE) {
++				vm_page_create_canonical((ppnum_t)atop(pa));
++				released += PAGE_SIZE;
++			}
++		}
++		vm_page_lockspin_queues();
++		vm_page_wire_count -= (unsigned int)atop(released);
++		vm_page_wire_count_initial -= (unsigned int)atop(released);
++		vm_page_unlock_queues();
++		printf("ram: XNU released 0x%llx additional bytes in %u ranges, usable total 0x%llx bytes\n",
++		    (unsigned long long)released, hakios_ram_count, (unsigned long long)(mem_size + released));
++	}
++#endif
+ }
+ 
+ /*
+@@ -1841,6 +1936,12 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 	 */
+ 	gPhysSize = mem_size = ((gPhysBase + args->memSize) & ~PAGE_MASK) - gPhysBase;
+ 	mem_actual = args->memSizeActual ? args->memSizeActual : mem_size;
++	uint64_t supplemental_size = 0;
++#if defined(ARM64_BOARD_CONFIG_BCM2837) && !XNU_MONITOR && !KASAN && !defined(ARM_LARGE_MEMORY) && !HIBERNATION && !CONFIG_SPTM
++	hakios_ram_init(args, memory_size);
++	supplemental_size = hakios_ram_bytes;
++	mem_actual += supplemental_size;
++#endif
+ 
+ 	if ((memory_size != 0) && (mem_size > memory_size)) {
+ 		mem_size = memory_size;
+@@ -1886,8 +1987,8 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 	static_memory_end = phystokv(args->topOfKernelData);
+ 	physmap_end = physmap_base + real_phys_size;
+ #else
+-	static_memory_end = physmap_base + mem_size + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE); // worst possible case for block alignment
+-	physmap_end = physmap_base + real_phys_size + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE);
++	static_memory_end = physmap_base + mem_size + supplemental_size + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE); // worst possible case for block alignment
++	physmap_end = physmap_base + real_phys_size + supplemental_size + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE);
+ #endif // ARM_LARGE_MEMORY
+ #endif
+ 
+@@ -2221,8 +2322,8 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 		flush_mmu_tlb();
+ 	}
+ 
+-	sane_size = mem_size - (avail_start - gPhysBase);
+-	max_mem = mem_size;
++	max_mem = mem_size + supplemental_size;
++	sane_size = max_mem - (avail_start - gPhysBase);
+ 	vm_kernel_slid_base = segLOWESTTEXT;
+ 	// vm_kernel_slide is set by arm_init()->arm_slide_rebase_and_sign_image()
+ 	vm_kernel_stext = segTEXTB;
+@@ -2275,7 +2376,7 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 	 *    2MB + FrameBuffer size + 10MB for each 256MB segment
+ 	 */
+ 
+-	mem_segments = (mem_size + 0x0FFFFFFF) >> 28;
++	mem_segments = (max_mem + 0x0FFFFFFF) >> 28;
+ 
+ 	va_l1 = dynamic_memory_begin;
+ 	va_l1_end = va_l1 + ((2 + (mem_segments * 10)) << 20);
+diff --git a/osfmk/mach/arm/vm_param.h b/osfmk/mach/arm/vm_param.h
+index 8d11b54..3acfdd3 100644
+--- a/osfmk/mach/arm/vm_param.h
++++ b/osfmk/mach/arm/vm_param.h
+@@ -347,7 +347,19 @@ __END_DECLS
+  */
+ extern unsigned long            gVirtBase, gPhysBase, gPhysSize;
+ 
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++__BEGIN_DECLS
++extern int hakios_ram_contains(uint64_t pa);
++__END_DECLS
++
++static inline int
++isphysmem(uint64_t pa)
++{
++	return (pa - gPhysBase < gPhysSize) || hakios_ram_contains(pa);
++}
++#else
+ #define isphysmem(a)            (((vm_address_t)(a) - gPhysBase) < gPhysSize)
++#endif
+ #define physmap_enclosed(a)     isphysmem(a)
+ 
+ /*
+@@ -357,7 +369,15 @@ extern unsigned long            gVirtBase, gPhysBase, gPhysSize;
+  */
+ #include <stdint.h>
+ extern uint64_t                 gDramBase, gDramSize;
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++static inline int
++is_dram_addr(uint64_t pa)
++{
++	return (pa - gDramBase < gDramSize) || hakios_ram_contains(pa);
++}
++#else
+ #define is_dram_addr(addr)      (((uint64_t)(addr) - gDramBase) < gDramSize)
++#endif
+ 
+ #endif /* MACH_KERNEL_PRIVATE */
+ 

@@ -30,8 +30,6 @@ entropy(uint8_t *out, unsigned length)
  * back (panic, checkpoint, early exception); the combined log is staged and
  * written to the log partition. Returns 0 if the kernel could not be started.
  */
-static int starts_with(const char *s, const char *prefix);
-
 static int
 run_kernel(int have_checkpoint, uint64_t checkpoint)
 {
@@ -40,6 +38,9 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	uint32_t desc_ver;
 	struct payload_info pi;
 
+	if (usbhost_kernel_owns) {
+		return 0;
+	}
 	if (!parse_payload(&pi, 1) || pi.kernel == NULL) {
 		print("no kernel in payload\n");
 		return 0;
@@ -119,7 +120,8 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	uint64_t ba_pa = dt_pa + dt_max;
 	uint64_t top = ba_pa + PAGE_SIZE_MAX;
 
-	if (win_size < top - phys_base + 0x4000000ULL) {
+	if (win_size <= TAIL_RESERVE + 0x4000000ULL || phys_base > ~0ULL - win_size ||
+	    top < phys_base || top > RAMLOG_BASE - 0x4000000ULL) {
 		print("not enough contiguous RAM\n");
 		return 0;
 	}
@@ -205,6 +207,33 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		hc_requested |= starts_with(c, "ufs_native=") && (c == pi.cmdline || c[-1] == ' ') && c[11] >= '1' &&
 		    c[11] <= '9';
 	}
+	if (ufs_requested >= 2 && kernel_mpidr == this_mpidr && checkpoint != CHECKPOINT_SELFTEST) {
+		print("ufs: resident block service needs a separate kernel core\n");
+		return 0;
+	}
+	uint64_t dma_base = low_dma, dma_size = LOW_DMA_SIZE;
+	if (ufs_requested >= 2) {
+		uint64_t at;
+
+		if (low_dma != 0) {
+			at = (low_dma + LOW_DMA_SIZE - BLOCK_BUFFER_SIZE) & ~(PAGE_SIZE_MAX - 1);
+		} else if (block_dma_buffer != NULL) {
+			at = (uint64_t)(uintptr_t)block_dma_buffer;
+		} else {
+			at = LOW32_LIMIT - 1;
+			if (EFI_ERROR(BS->allocate_pages(AllocateMaxAddress, EfiLoaderData,
+			    (BLOCK_BUFFER_SIZE + PAGE_SIZE_MAX - 4096) >> 12, &at))) {
+				print("ufs: cannot reserve a block service buffer below 4 GiB\n");
+				return 0;
+			}
+			at = (at + PAGE_SIZE_MAX - 1) & ~(PAGE_SIZE_MAX - 1);
+		}
+		block_dma_buffer = (uint8_t *)(uintptr_t)at;
+		if (low_dma == 0) {
+			dma_base = at;
+			dma_size = BLOCK_BUFFER_SIZE;
+		}
+	}
 	if (battery_requested) {
 		charger_start();
 	}
@@ -214,6 +243,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	if (ufs_requested == 1) {
 		ufs_survey();           /* (ufs=1 only: with the block service its 30 KB would fill the log before the run) */
 	}
+	block_enabled = 0;
 	if (ufs_requested >= 2) {
 		block_start();
 	}
@@ -241,10 +271,22 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	int want_usbnet = usbnet_boot_enabled(pi.cmdline);
 	usbnet_prepare(want_usbnet && USB != NULL &&
 	    kernel_mpidr != this_mpidr && kernel_live != NULL);
+	usbhost_handoff_prepare(kernel_mpidr != this_mpidr && kernel_live != NULL);
 	if (usbnet_enabled) {
 		print("usbnet: shared rings at %x\n", (uint64_t)(uintptr_t)net_shared);
 	} else if (want_usbnet) {
 		print("usbnet: requires resident USB and bootcpu on another core\n");
+	}
+	if (usbhost_handoff != NULL) {
+		print("usbhost: handoff page at %x (loader_usb=%d)\n",
+		    (uint64_t)(uintptr_t)usbhost_handoff, (uint64_t)usbhost_handoff->loader_usb.value);
+	}
+	mtp_shared = NULL;
+	if (USB != NULL && kernel_mpidr != this_mpidr && kernel_live != NULL) {
+		mtp_prepare();
+	}
+	if (mtp_shared != NULL) {
+		print("mtp: shared streams at %x\n", (uint64_t)(uintptr_t)mtp_shared);
 	}
 
 	for (uint64_t *q = (uint64_t *)kern_lo; q < (uint64_t *)kern_hi; q++) {
@@ -264,8 +306,8 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	ba->version = 2;
 	ba->virtBase = KERNEL_VIRT_BASE;
 	ba->physBase = phys_base;
-	ba->memSize = win_size - PANIC_LOG_RESERVE;
-	ba->memSizeActual = win_size - PANIC_LOG_RESERVE;
+	ba->memSize = win_size - TAIL_RESERVE;
+	ba->memSizeActual = win_size - TAIL_RESERVE;
 	ba->topOfKernelData = top;
 
 	if (SCREEN.base != 0) {
@@ -295,21 +337,21 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	for (const char *c = base_cmdline; *c && n < BOOT_LINE_LENGTH - 1; c++) {
 		ba->commandLine[n++] = *c;
 	}
-	if (low_dma != 0) {
+	if (dma_base != 0) {
 		char text[48] = "lowdma=0x";
 		int k = 9;
 		for (int shift = 28; shift >= 0; shift -= 4) {
-			text[k++] = "0123456789abcdef"[(low_dma >> shift) & 0xF];
+			text[k++] = "0123456789abcdef"[(dma_base >> shift) & 0xF];
 		}
 
 		for (const char *m = " lowdma_mb="; *m; m++) {
 			text[k++] = *m;
 		}
-		if ((LOW_DMA_SIZE >> 20) >= 100) {
-			text[k++] = (char)('0' + (LOW_DMA_SIZE >> 20) / 100);
+		if ((dma_size >> 20) >= 100) {
+			text[k++] = (char)('0' + (dma_size >> 20) / 100);
 		}
-		text[k++] = (char)('0' + (LOW_DMA_SIZE >> 20) / 10 % 10);
-		text[k++] = (char)('0' + (LOW_DMA_SIZE >> 20) % 10);
+		text[k++] = (char)('0' + (dma_size >> 20) / 10 % 10);
+		text[k++] = (char)('0' + (dma_size >> 20) % 10);
 		text[k++] = ' ';
 		text[k] = 0;
 		for (const char *c = text; *c && n < BOOT_LINE_LENGTH - 1; c++) {
@@ -349,6 +391,10 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 			ba->commandLine[n++] = hex[(address >> shift) & 0xf];
 		}
 		if (n < BOOT_LINE_LENGTH - 1) ba->commandLine[n++] = ' ';
+		if (block_shared.storage_backend && n + sizeof("dsudata=1 ") <= BOOT_LINE_LENGTH) {
+			memcpy(ba->commandLine + n, "dsudata=1 ", sizeof("dsudata=1 ") - 1);
+			n += sizeof("dsudata=1 ") - 1;
+		}
 	}
 	if (pull_enabled) {
 		static const char prefix[] = "pull_shared_pa=0x";
@@ -385,6 +431,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		const char *arg = c;
 		int skip = len == 0 || starts_with(c, "dsudata_id=") || starts_with(c, "loader_return_after=");
 		if (starts_with(c, "dsudata=")) {
+			skip |= block_enabled && block_shared.storage_backend;
 			arg = block_data_requested ? "dsudata=1" : "dsudata=0";
 			len = 9;
 		}
@@ -429,10 +476,10 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 
 	dt_begin(&w, "device-tree");
 
-	dt_identity(&w, identity_root, sizeof(identity_root) / sizeof(identity_root[0]), identity_root_data);
-	dt_prop_str(&w, "platform-name", IDENTITY_PLATFORM_NAME);
+	dt_identity(&w, id_root.props, id_root.count, id_root.data);
+	dt_prop_str(&w, "platform-name", id_platform);
 
-	int is_t8030 = str_eq(IDENTITY_PLATFORM_NAME, "t8030");
+	int is_t8030 = str_eq(id_platform, "t8030");
 	dt_prop_padded(&w, "serial-number", unit.serial, 32);
 	dt_prop_padded(&w, "mlb-serial-number", unit.mlb, 32);
 	dt_prop_padded(&w, "model-number", is_t8030 ? "MK2K3" : "MQAC2", 32);
@@ -441,16 +488,41 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	dt_prop_u32(&w, "#address-cells", 2);
 	dt_prop_u32(&w, "#size-cells", 2);
 
+	if (ramlog_active_pa || ramlog_probe_pa != RAMLOG_BASE) {
+		lastlog_load_range(win_base, win_size);
+	}
 	dt_begin(&w, "chosen");
 	if (usbnet_enabled) dt_prop_u64(&w, "usbnet-shared-pa", (uint64_t)(uintptr_t)net_shared);
+	if (usbhost_handoff != NULL) dt_prop_u64(&w, "usbhost-handoff-pa", (uint64_t)(uintptr_t)usbhost_handoff);
+	if (mtp_shared != NULL) dt_prop_u64(&w, "mtp-shared-pa", (uint64_t)(uintptr_t)mtp_shared);
+	if (lastlog_len != 0) {
+		dt_prop_u64(&w, "lastlog-pa", (uint64_t)(uintptr_t)lastlog_buf);
+		dt_prop_u64(&w, "lastlog-size", lastlog_len);
+	}
+	if (lastpanic_len != 0) {
+		dt_prop_u64(&w, "lastpanic-pa", (uint64_t)(uintptr_t)lastpanic_buf);
+		dt_prop_u64(&w, "lastpanic-size", lastpanic_len);
+	}
+	dt_prop_u64(&w, "ramlog-pa", RAMLOG_BASE);
+	dt_prop_u64(&w, "ramlog-size", HK_RAMLOG_SIZE);
 	dt_prop(&w, "random-seed", seed, sizeof(seed));
 	dt_prop_u64(&w, "dram-base", phys_base);
 	dt_prop_u64(&w, "dram-size", win_size);
+	if (str_eq(plat->name, "nabu") && !pi.forced_base) {
+		claim_extra_ram();
+	}
+	if (str_eq(plat->name, "nabu") && !pi.forced_base && extra_ram_count != 0) {
+		dt_prop(&w, HK_NABU_RAM_PROPERTY, extra_ram, extra_ram_count * sizeof(extra_ram[0]));
+	}
+	if (str_eq(plat->name, "nabu")) {
+		uint64_t extra = pi.forced_base ? 0 : extra_ram_size();
+		print("ram: XNU handoff %x bytes (%x additional)\n", ba->memSize + extra, extra);
+	}
 	dt_prop_u32(&w, "debug-enabled", 1);
 
-	dt_prop_u32(&w, "display-scale", IDENTITY_SCREEN_SCALE);
+	dt_prop_u32(&w, "display-scale", id_screen_scale);
 	{
-		uint32_t size[2] = { IDENTITY_SCREEN_WIDTH, IDENTITY_SCREEN_HEIGHT };
+		uint32_t size[2] = { id_screen_width, id_screen_height };
 
 		if (plat->screen_width != 0 && plat->screen_height != 0) {
 			size[0] = plat->screen_width;
@@ -479,10 +551,9 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		dt_prop_u64(&w, "boot-epoch", epoch);
 	}
 	/*
-	 * More of what iBoot reports about the phone. MobileGestalt builds the device identifier
-	 * (UDID) from the serial number, the chip ID and the two addresses; when one is missing it
-	 * asks its helper for the factory data, is refused and waits forever (and lsd with it).
-	 * This unit's own (unit.c): from the seed of identity=, or a random one.
+	 * More of what iBoot reports. MobileGestalt builds the UDID from the serial number, chip ID and
+	 * the two addresses; with one missing it asks its helper for factory data, is refused and waits
+	 * forever (and lsd with it). Values come from unit.c: the seed of identity=, or a random one.
 	 */
 	static const uint8_t no_behavior[16];
 	dt_prop_u64(&w, "unique-chip-id", unit.ecid);
@@ -534,18 +605,17 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	dt_end(&w);
 
 	dt_begin(&w, "product");
-	dt_identity(&w, identity_product, sizeof(identity_product) / sizeof(identity_product[0]), identity_product_data);
-#ifdef IDENTITY_ACOUSTIC_ID
+	dt_identity(&w, id_product.props, id_product.count, id_product.data);
+	if (id_acoustic != 0xffffffffu) {
+		dt_begin(&w, "audio");
+		dt_prop_u32(&w, "acoustic-id", id_acoustic);
+		dt_end(&w);
+		print("identity: /product/audio acoustic-id %d\n", (uint64_t)id_acoustic);
+	}
 
-	dt_begin(&w, "audio");
-	dt_prop_u32(&w, "acoustic-id", IDENTITY_ACOUSTIC_ID);
-	dt_end(&w);
-	print("identity: /product/audio acoustic-id %d\n", (uint64_t)IDENTITY_ACOUSTIC_ID);
-#endif
-
-	if (!str_eq(identity_haptics[0].name, "hakios-placeholder")) {
+	if (!str_eq(id_haptics.props[0].name, "hakios-placeholder")) {
 		dt_begin(&w, "haptics");
-		dt_identity(&w, identity_haptics, sizeof(identity_haptics) / sizeof(identity_haptics[0]), identity_haptics_data);
+		dt_identity(&w, id_haptics.props, id_haptics.count, id_haptics.data);
 		dt_end(&w);
 	}
 	/*
@@ -572,19 +642,33 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 
 	uint64_t pram_reg[2] = { PANIC_LOG_BASE, PANIC_LOG_SIZE };
 	memset((void *)PANIC_LOG_BASE, 0, PANIC_LOG_SIZE);
+	flush_dcache(PANIC_LOG_BASE, PANIC_LOG_BASE + PANIC_LOG_SIZE);
 	dt_begin(&w, "pram");
 	dt_prop(&w, "reg", pram_reg, sizeof(pram_reg));
 	dt_end(&w);
 
 	/*
-	 * The processors. The first is the one the kernel starts on. With "cpus=N" in its
-	 * arguments the kernel takes that one and the next N-1 of this list and starts them
-	 * itself (PSCI CPU_ON); "cpumask=M" picks by position, bit 0 being the first. So the
-	 * order matters: after the boot core come those whose numbers are nearest to its own
-	 * (on the phone, where the kernel boots on the biggest core, 7: the other big ones
-	 * 6, 5, 4, then the small ones 3, 2, 1). Only cores that are off are listed: the one
-	 * this loader stays on while it watches is not the kernel's, nor any the firmware runs.
+	 * The processors, boot core first. With "cpus=N" the kernel starts the next N-1 of this list
+	 * itself (PSCI CPU_ON); "cpumask=M" picks by position, bit 0 being the first. Order matters: after
+	 * the boot core come the nearest numbers (on the phone the kernel boots on core 7: then 6, 5, 4,
+	 * then 3, 2, 1). Only cores that are off are listed, not the loader's watching core or any the
+	 * firmware runs.
 	 */
+	usb_worker_mpidr = UINT64_MAX;
+	if (USB != NULL && kernel_mpidr != this_mpidr && kernel_live != NULL) {
+		for (int core = 0; core < plat->cores; core++) {
+			uint64_t candidate = (uint64_t)core << plat->core_shift;
+			if (candidate != this_mpidr && candidate != kernel_mpidr &&
+			    psci_call(PSCI_AFFINITY_INFO, candidate, 0, 0) == 1) {
+				usb_worker_mpidr = candidate;
+				break;
+			}
+		}
+		if (usb_worker_mpidr == UINT64_MAX) {
+			print("usb: no isolated gadget core available\n");
+			return 0;
+		}
+	}
 	uint64_t cpu_mpidr[8] = { kernel_mpidr };
 	int cpu_count = 1, boot_core = (int)(kernel_mpidr >> plat->core_shift);
 
@@ -595,7 +679,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 				uint64_t mpidr = (uint64_t)core << plat->core_shift;
 				int64_t state;
 
-				if (core < 0 || core >= plat->cores || mpidr == this_mpidr) {
+				if (core < 0 || core >= plat->cores || mpidr == this_mpidr || mpidr == usb_worker_mpidr) {
 					continue;
 				}
 				state = psci_call(PSCI_AFFINITY_INFO, mpidr, 0, 0);
@@ -695,6 +779,8 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	}
 	print("jumping to %x\n", entry_va + slide);
 	flush_log();
+	ramlog_prepare_boot(RAMLOG_BASE, epoch);
+	if (usb_worker_mpidr != UINT64_MAX) (void)log_partition();
 
 	wdt_set_ms(60000);
 
@@ -704,11 +790,8 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 			for (uint64_t off = 0; off < map_size; off += desc_size) {
 				efi_memory_descriptor *d = (efi_memory_descriptor *)(map_buf + off);
 
-				if (d->phys_start >= win_base && d->phys_start < win_base + win_size) {
-					continue;
-				}
 				if ((d->type >= 1 && d->type <= 6) || d->type == 9 || d->type == 10) {
-					clean_dcache(d->phys_start, d->phys_start + (d->pages << 12));
+					clean_outside_window(d->phys_start, d->phys_start + (d->pages << 12));
 				}
 			}
 		}
@@ -723,21 +806,9 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 
 			wdt_set_ms(WDT_BITE_MS);
 			if (status != 0) {
-				hc_take_back(status == OTHER_CPU_HUNG ? "the kernel hung" : "the kernel did not start");
-			}
-			if (status == OTHER_CPU_HUNG) {
-				print("THE KERNEL HUNG on core %x: no sign of life for %d seconds; its log follows\n", kernel_mpidr,
-				    (uint64_t)SILENCE_SECONDS);
-				set_result("hung", loader_ctx[CTX_LOG_LEN], 0);
-				write_logs((const char *)loader_ctx[CTX_LOG_PA], loader_ctx[CTX_LOG_LEN]);
-				return 1;
-			} else if (status != 0) {
-				if (status == OTHER_CPU_NOT_STARTED) {
-					print("core %x was started but never arrived\n", kernel_mpidr);
-				} else {
-					print("core %x did not start: PSCI error %d\n", kernel_mpidr, (uint64_t)-status);
-				}
-				set_result("no-such-core", (uint64_t)(status < 0 ? -status : status), 0);
+				hc_take_back("the kernel did not start");
+				print("core %x did not start: PSCI error %d\n", kernel_mpidr, (uint64_t)-status);
+				set_result("no-such-core", (uint64_t)-status, 0);
 				write_logs(NULL, 0);
 				return 1;
 			}
@@ -759,10 +830,12 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		    block_write_bytes, block_writes_refused);
 	}
 
+	int secondary_running = 0;
 	for (int i = 1; i < cpu_count; i++) {
 		int64_t state = psci_call(PSCI_AFFINITY_INFO, cpu_mpidr[i], 0, 0);
 
 		if (state != 1 && state != PSCI_NOT_SUPPORTED) {
+			secondary_running = 1;
 			print("THE KERNEL LEFT CORE %x RUNNING (the firmware says %d): restart before running another\n", cpu_mpidr[i],
 			    (uint64_t)state);
 		}
@@ -793,6 +866,11 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	const char *klog = (const char *)loader_ctx[CTX_LOG_PA];
 	uint64_t klog_len = loader_ctx[CTX_LOG_LEN];
 	uint64_t reason = loader_ctx[CTX_REASON];
+	uint64_t log_pa = (uint64_t)(uintptr_t)klog;
+	if (log_pa < kern_lo || log_pa >= kern_hi || klog_len > kern_hi - log_pa || klog_len > sizeof(out_buf)) {
+		klog = NULL;
+		klog_len = 0;
+	}
 	if (checkpoint == CHECKPOINT_SELFTEST) {
 		print("return-path self test passed\n");
 		set_result("selftest-ok", 0, 0);
@@ -808,7 +886,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 			    loader_ctx[CTX_FAR], loader_ctx[CTX_LR], loader_ctx[CTX_KSP]);
 			print("  (pa-va slide %x: subtract it from physical addresses to symbolicate)\n", slide);
 			set_result("early-exception", 0, loader_ctx[CTX_ELR]);
-			klog_len = klog_len > (1u << 20) ? 0 : klog_len;
+			klog_len = klog_len > HK_LIVE_LOG_SIZE ? 0 : klog_len;
 		} else {
 			if (loader_ctx[CTX_ESR] == 1 || loader_ctx[CTX_ESR] == 2) {
 				print("the kernel ended with a Darwin %s\n", loader_ctx[CTX_ESR] == 2 ? "restart" : "shutdown");
@@ -816,12 +894,21 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 			set_result("returned", klog_len, 0);
 		}
 	}
+	ramlog_finish_from_loader(klog, klog_len, reason == 1);
 	write_logs(klog, klog_len);
-	if (reason == 0 && (reboot_after_return || loader_ctx[CTX_ESR] == 1 || loader_ctx[CTX_ESR] == 2)) {
+	int reboot_requested = __atomic_load_n(&reboot_after_return, __ATOMIC_ACQUIRE);
+	if (reason == 0 && (reboot_requested || loader_ctx[CTX_ESR] == 1 || loader_ctx[CTX_ESR] == 2)) {
 		uint64_t end = loader_ctx[CTX_ESR];
-		int shutdown = !reboot_after_return && end == 1;
+		int shutdown = !reboot_requested && end == 1;
 		reboot_after_return = 0;
 		ST->rt->reset_system(shutdown ? 2 : 0, 0, 0, NULL);
+	}
+	if (usbhost_handoff != NULL) {
+		uintptr_t req = (uintptr_t)&usbhost_handoff->kernel_req;
+		flush_dcache(req, req + sizeof(usbhost_handoff->kernel_req));
+		if (!secondary_running && usbhost_handoff->kernel_req.value == HK_USB0_OWNER_LOADER) {
+			usbhost_handoff_reclaim();
+		}
 	}
 	return 1;
 }

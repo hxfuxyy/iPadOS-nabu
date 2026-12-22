@@ -211,6 +211,39 @@ wmi_transport(void)
 }
 
 static void
+beacon_signal(void)
+{
+	uint8_t message[84] = { 0 };
+	uint8_t *header = wcn3990_put_tlv(message, WMI_TAG_MGMT_RX, 40);
+	uint8_t *frame = wcn3990_put_tlv(message + 44, WMI_ARRAY_BYTE, 36);
+	wcn3990_wmi_put32(header, 36);
+	wcn3990_wmi_put32(header + 4, 21);
+	wcn3990_wmi_put32(header + 16, 36);
+	frame[0] = 0x80;
+	memcpy(frame + 10, ap, 6);
+	memcpy(frame + 16, ap, 6);
+
+	unsigned length;
+	uint32_t snr;
+	int16_t rssi;
+	assert(wcn3990_mlme_rx_snr(message, sizeof(message), 5180, &length, &snr) == frame);
+	assert(wcn3990_beacon_rssi(frame, length, ap, snr, &rssi) && rssi == -74);
+	assert(wcn3990_mlme_rx_snr(message, sizeof(message), 5200, &length, &snr) == NULL);
+	assert(!wcn3990_beacon_rssi(frame, length - 1, ap, snr, &rssi));
+	assert(wcn3990_beacon_rssi(frame, length, ap, 0, &rssi) && rssi == -95);
+	assert(wcn3990_beacon_rssi(frame, length, ap, 95, &rssi) && rssi == 0);
+	assert(!wcn3990_beacon_rssi(frame, length, ap, 96, &rssi));
+	frame[10] ^= 2;
+	assert(!wcn3990_beacon_rssi(frame, length, ap, snr, &rssi));
+	frame[10] ^= 2;
+	frame[16] ^= 2;
+	assert(!wcn3990_beacon_rssi(frame, length, ap, snr, &rssi));
+	frame[16] ^= 2;
+	frame[0] = 0x50;
+	assert(!wcn3990_beacon_rssi(frame, length, ap, snr, &rssi));
+}
+
+static void
 peer_lifecycle(void)
 {
 	uint8_t create[WCN3990_PEER_CREATE_SIZE], delete[WCN3990_PEER_DELETE_SIZE];
@@ -255,6 +288,7 @@ main(void)
 	auth_frames();
 	association_frames();
 	wmi_transport();
+	beacon_signal();
 	peer_lifecycle();
 	puts("WCN3990 open STA management wire tests passed");
 	return 0;

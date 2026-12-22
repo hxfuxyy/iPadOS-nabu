@@ -1,12 +1,8 @@
 /*
- * The buttons' driver itself (drivers/board/buttons.c), run as a host program: the
- * kernel's interfaces are workbench/fakekernel, the registers a model of the SoC's PMIC arbiter (version 5,
- * as Linux's spmi-pmic-arb.c has it) with the two peripherals the keys are on behind it. Where the
- * arbiter is and which peripherals the keys are on is the board's data, so the model is built from
- * the same board the driver reads: a wrong address or a wrong peripheral in the driver is a read of
- * nothing here.
+ * Host test of drivers/board/buttons.c with a model of the PMIC arbiter (v5, per Linux's
+ * spmi-pmic-arb.c) and the two key peripherals, built from the board data the driver reads.
  *
- *   buttons_driver_test SCENARIO      one scenario a process: the driver keeps its state in statics
+ * buttons_driver_test SCENARIO: one scenario a process, the driver keeps its state in statics
  */
 #include <time.h>
 #include <unistd.h>

@@ -1,3 +1,4 @@
+#include <kern/clock.h>
 #include <kern/locks.h>
 #include <kern/kalloc.h>
 #include <pexpert/pexpert.h>
@@ -5,6 +6,7 @@
 #include <sys/board/fwpart.h>
 #include <sys/conf.h>
 #include <sys/errno.h>
+#include <sys/proc.h>
 #include <sys/systm.h>
 #include <sys/uio.h>
 #include <vm/memory_types.h>
@@ -14,6 +16,7 @@
 #include "board.h"
 #include "cache.h"
 #include "cmd_db.h"
+#include "display_power.h"
 #include "kernel.h"
 #include "log.h"
 #include "mdt.h"
@@ -576,13 +579,14 @@ venus_dma(struct venus *v, bool decode)
 }
 
 static bool
-venus_map_buffer(struct venus *v, uint64_t *leaf, uint32_t iova, uint32_t size)
+venus_map_buffer_at(vm_offset_t payload, vm_size_t payload_bytes, uint32_t iova_base,
+    uint64_t *leaf, uint32_t iova, uint32_t size)
 {
-	if (iova < VENUS_PAYLOAD_IOVA) {
+	if (iova < iova_base) {
 		return false;
 	}
-	unsigned start = iova - VENUS_PAYLOAD_IOVA;
-	if (start > v->payload_bytes || size > v->payload_bytes - start ||
+	unsigned start = iova - iova_base;
+	if (start > payload_bytes || size > payload_bytes - start ||
 	    (start & (VENUS_SMMU_PAGE - 1))) {
 		return false;
 	}
@@ -590,13 +594,13 @@ venus_map_buffer(struct venus *v, uint64_t *leaf, uint32_t iova, uint32_t size)
 	uint64_t max_entries = (uint64_t)VENUS_PAYLOAD_LEAVES * VENUS_SMMU_ENTRIES;
 	for (uint64_t offset = start; offset < end; offset += VENUS_SMMU_PAGE) {
 		uint64_t idx = offset / VENUS_SMMU_PAGE;
-		if (idx >= max_entries || offset >= v->payload_bytes) {
+		if (idx >= max_entries || offset >= payload_bytes) {
 			return false;
 		}
-		uint64_t pa = kvtophys(v->payload + (vm_offset_t)offset);
+		uint64_t pa = kvtophys(payload + (vm_offset_t)offset);
 		if (!pa || (pa & (VENUS_SMMU_PAGE - 1)) || pa >= (1ull << 36)) {
 			hakios_say("venus: bad payload PA %#llx at IOVA %#llx\n",
-			    (unsigned long long)pa, (unsigned long long)(VENUS_PAYLOAD_IOVA + offset));
+			    (unsigned long long)pa, (unsigned long long)(iova_base + offset));
 			return false;
 		}
 		leaf[idx] = pa | VENUS_DMA_PAGE_ATTRS;
@@ -605,13 +609,14 @@ venus_map_buffer(struct venus *v, uint64_t *leaf, uint32_t iova, uint32_t size)
 }
 
 static void
-venus_unmap_payload(struct venus *v)
+venus_unmap_payload_at(struct venus *v, unsigned slot_index, uint32_t iova_base,
+    vm_offset_t *payload_io, vm_size_t *bytes_io)
 {
-	if (!v->payload || !v->tables) {
+	if (!*payload_io || !v->tables || slot_index >= VENUS_MAX_SESSIONS) {
 		return;
 	}
-	unsigned leaves = (unsigned)((v->payload_bytes + VENUS_SMMU_BLOCK - 1) / VENUS_SMMU_BLOCK);
-	unsigned first = (VENUS_PAYLOAD_IOVA >> 21) & (VENUS_SMMU_ENTRIES - 1);
+	unsigned leaves = (unsigned)((*bytes_io + VENUS_SMMU_BLOCK - 1) / VENUS_SMMU_BLOCK);
+	unsigned first = (iova_base >> 21) & (VENUS_SMMU_ENTRIES - 1);
 	if (leaves > VENUS_PAYLOAD_LEAVES) {
 		leaves = VENUS_PAYLOAD_LEAVES;
 	}
@@ -619,7 +624,8 @@ venus_unmap_payload(struct venus *v)
 		leaves = VENUS_SMMU_ENTRIES - first;
 	}
 	if (v->table_bytes >= VENUS_DECODE_TABLE_BYTES && leaves > 0) {
-		vm_offset_t leaf_va = v->tables + VENUS_SMMU_TABLE_BYTES;
+		vm_offset_t leaf_va = v->tables + VENUS_SMMU_TABLE_BYTES +
+		    (vm_offset_t)slot_index * VENUS_PAYLOAD_LEAVES * VENUS_SMMU_PAGE;
 		uint64_t *middle = (void *)(v->tables + VENUS_SMMU_PAGE);
 		for (unsigned i = 0; i < leaves; i++) {
 			middle[first + i] = 0;
@@ -631,40 +637,43 @@ venus_unmap_payload(struct venus *v)
 		(void)venus_tlb_sync(v);
 		lck_mtx_unlock(&hakios_smmu_lock);
 	}
-	kmem_free(kernel_map, v->payload, v->payload_bytes);
-	v->payload = 0;
-	v->payload_bytes = 0;
+	kmem_free(kernel_map, *payload_io, *bytes_io);
+	*payload_io = 0;
+	*bytes_io = 0;
 }
 
 static bool
-venus_map_payload(struct venus *v, const struct venus_decode_plan *plan)
+venus_map_payload_at(struct venus *v, unsigned slot_index, uint32_t iova_base,
+    vm_offset_t *payload_out, vm_size_t *bytes_out, const struct venus_decode_plan *plan)
 {
-	if (!v->tables || v->payload || v->table_bytes < VENUS_DECODE_TABLE_BYTES ||
+	if (!v->tables || *payload_out || slot_index >= VENUS_MAX_SESSIONS ||
+	    v->table_bytes < VENUS_DECODE_TABLE_BYTES ||
 	    !plan->bytes || plan->bytes > VENUS_PAYLOAD_LIMIT || (plan->bytes & PAGE_MASK)) {
 		hakios_say("venus: invalid payload DMA plan (%u bytes, table_bytes %zu)\n",
 		    plan->bytes, (size_t)v->table_bytes);
 		return false;
 	}
 	unsigned leaves = (plan->bytes + VENUS_SMMU_BLOCK - 1) / VENUS_SMMU_BLOCK;
-	unsigned first = (VENUS_PAYLOAD_IOVA >> 21) & (VENUS_SMMU_ENTRIES - 1);
+	unsigned first = (iova_base >> 21) & (VENUS_SMMU_ENTRIES - 1);
 	if (leaves == 0 || leaves > VENUS_PAYLOAD_LEAVES || first + leaves > VENUS_SMMU_ENTRIES) {
 		hakios_say("venus: payload DMA leaves out of range (%u)\n", leaves);
 		return false;
 	}
 	const unsigned flags = KMA_KOBJECT | KMA_ZERO | KMA_DATA;
-	kern_return_t status = kmem_alloc(kernel_map, &v->payload, plan->bytes, flags, VM_KERN_MEMORY_IOKIT);
+	kern_return_t status = kmem_alloc(kernel_map, payload_out, plan->bytes, flags, VM_KERN_MEMORY_IOKIT);
 	if (status != KERN_SUCCESS) {
 		hakios_say("venus: payload DMA allocation of %u bytes failed (%d)\n", plan->bytes, status);
 		return false;
 	}
-	v->payload_bytes = plan->bytes;
-	vm_offset_t leaf_va = v->tables + VENUS_SMMU_TABLE_BYTES;
+	*bytes_out = plan->bytes;
+	vm_offset_t leaf_va = v->tables + VENUS_SMMU_TABLE_BYTES +
+	    (vm_offset_t)slot_index * VENUS_PAYLOAD_LEAVES * VENUS_SMMU_PAGE;
 	uint64_t *leaf = (void *)leaf_va;
 	for (unsigned i = 0; i < plan->count; i++) {
 		const struct venus_decode_buffer *b = &plan->buffer[i];
-		if (!venus_map_buffer(v, leaf, b->iova, b->size) ||
-		    (b->extra_size && !venus_map_buffer(v, leaf, b->extra_iova, b->extra_size))) {
-			venus_unmap_payload(v);
+		if (!venus_map_buffer_at(*payload_out, *bytes_out, iova_base, leaf, b->iova, b->size) ||
+		    (b->extra_size && !venus_map_buffer_at(*payload_out, *bytes_out, iova_base, leaf, b->extra_iova, b->extra_size))) {
+			venus_unmap_payload_at(v, slot_index, iova_base, payload_out, bytes_out);
 			return false;
 		}
 	}
@@ -673,7 +682,7 @@ venus_map_payload(struct venus *v, const struct venus_decode_plan *plan)
 		uint64_t pa = kvtophys(leaf_va + i * VENUS_SMMU_PAGE);
 		if (!pa || (pa & (VENUS_SMMU_PAGE - 1)) || pa >= (1ull << 36)) {
 			hakios_say("venus: bad payload page table PA %#llx\n", (unsigned long long)pa);
-			venus_unmap_payload(v);
+			venus_unmap_payload_at(v, slot_index, iova_base, payload_out, bytes_out);
 			return false;
 		}
 		middle[first + i] = pa | 3;
@@ -685,9 +694,21 @@ venus_map_payload(struct venus *v, const struct venus_decode_plan *plan)
 	lck_mtx_unlock(&hakios_smmu_lock);
 	if (!ok) {
 		hakios_say("venus: payload DMA TLB sync timed out\n");
-		venus_unmap_payload(v);
+		venus_unmap_payload_at(v, slot_index, iova_base, payload_out, bytes_out);
 	}
 	return ok;
+}
+
+static void
+venus_unmap_payload(struct venus *v)
+{
+	venus_unmap_payload_at(v, 0, VENUS_PAYLOAD_IOVA, &v->payload, &v->payload_bytes);
+}
+
+static bool
+venus_map_payload(struct venus *v, const struct venus_decode_plan *plan)
+{
+	return venus_map_payload_at(v, 0, VENUS_PAYLOAD_IOVA, &v->payload, &v->payload_bytes, plan);
 }
 
 static bool
@@ -750,6 +771,10 @@ venus_hfi_fault(struct venus *v, uint32_t irq)
 	return true;
 }
 
+static bool venus_streaming_ready;
+static void venus_dispatch_message(const uint32_t *pkt, unsigned words);
+static void venus_mark_all_faulted(void);
+
 static int
 venus_read_message(struct venus *v, uint32_t *packet)
 {
@@ -776,10 +801,17 @@ venus_read_message(struct venus *v, uint32_t *packet)
 			hakios_say("venus: truncated HFI event (%d words)\n", n);
 			return -1;
 		}
-		if (packet[3] == 1 || packet[3] == 2) {
+		if (packet[3] == 1) {
 			hakios_say("venus: HFI error event %#x session %#x data %#x %#x\n",
 			    packet[3], packet[2], packet[4], packet[5]);
 			return -1;
+		}
+		if (packet[3] == 2) {
+			hakios_say("venus: HFI error event %#x session %#x data %#x %#x\n",
+			    packet[3], packet[2], packet[4], packet[5]);
+			if (!venus_streaming_ready) {
+				return -1;
+			}
 		}
 	}
 	return n;
@@ -790,12 +822,30 @@ venus_receive(struct venus *v, uint32_t type, uint32_t session, uint32_t *packet
 {
 	for (unsigned i = 0; i < 2000; i++) {
 		int n = venus_read_message(v, packet);
-		if (n < 0 || (n > 0 && packet[1] == type && (!session || (n >= 3 && packet[2] == session)))) {
+		if (n < 0) {
+			if (venus_streaming_ready) {
+				venus_mark_all_faulted();
+			}
 			return n;
 		}
-		if (!n) {
-			sleep_us(1000);
+		if (n > 0) {
+			if (venus_streaming_ready && packet[1] == VENUS_EVENT_NOTIFY &&
+			    n >= 6 && packet[3] == 2) {
+				venus_dispatch_message(packet, (unsigned)n);
+				if (!session || packet[2] == session) {
+					return -1;
+				}
+				continue;
+			}
+			if (packet[1] == type && (!session || (n >= 3 && packet[2] == session))) {
+				return n;
+			}
+			if (venus_streaming_ready) {
+				venus_dispatch_message(packet, (unsigned)n);
+			}
+			continue;
 		}
+		sleep_us(1000);
 	}
 	hakios_say("venus: HFI timeout awaiting %#x, command read/write %u/%u, message read/write %u/%u\n", type,
 	    v->hfi->queue[VENUS_CMD].read, v->hfi->queue[VENUS_CMD].write,
@@ -1244,10 +1294,12 @@ venus_stop(struct venus *v)
 		return false;
 	}
 	if (v->pas_attempted) {
+		v->pas_attempted = false;
 		hakios_say("venus: PAS 9 stopped\n");
 	}
 	if (v->metadata) {
 		kmem_free(kernel_map, v->metadata, PAGE_SIZE);
+		v->metadata = 0;
 	}
 	if (!venus_unstream(v)) {
 		hakios_say("venus: retaining DMA allocations after SMMU teardown failed\n");
@@ -1318,6 +1370,7 @@ struct venus_saved_input {
 };
 
 struct venus_stream_session {
+	uint32_t empty_done, fill_done, fill_bad, frames_ready;
 	bool active;
 	bool session_open;
 	bool resources_loaded;
@@ -1338,6 +1391,12 @@ struct venus_stream_session {
 	uint64_t saved_idr_pts;
 	uint64_t saved_idr_seq;
 	bool saved_idr_decoded;
+	unsigned seq_changes;
+	bool seq_change_pending;
+	bool reconfiguring;
+	bool flushing;
+	uint32_t seq_change_mode;
+	struct venus_seq_change seq_change;
 	struct venus_decode_plan plan;
 	bool input_busy[VENUS_MAX_DECODE_BUFFERS];
 	struct venus_input_record input_rec[VENUS_MAX_DECODE_BUFFERS];
@@ -1357,6 +1416,7 @@ struct venus_enc_session {
 	bool draining;
 	bool eos_seen;
 	bool faulted;
+	bool flushing;
 	uint32_t session_id;
 	uint32_t width;
 	uint32_t height;
@@ -1372,17 +1432,211 @@ struct venus_enc_session {
 	unsigned ready_count;
 };
 
+enum venus_slot_kind {
+	VENUS_SLOT_NONE = 0,
+	VENUS_SLOT_DECODE = 1,
+	VENUS_SLOT_ENCODE = 2,
+};
+
+struct venus_slot {
+	unsigned slot_index;
+	uint32_t payload_iova;
+	vm_offset_t payload;
+	vm_size_t payload_bytes;
+	int owner_pid;
+	uint64_t last_activity_ns;
+	enum venus_slot_kind kind;
+	struct venus_stream_session dec;
+	struct venus_enc_session enc;
+};
+
 static LCK_GRP_DECLARE(venus_lck_grp, "hakios-venus");
 static LCK_MTX_DECLARE(venus_lock, &venus_lck_grp);
 static uint8_t *venus_probe_frame;
 static struct venus venus_hw;
 static uint32_t *venus_hw_packet;
 static uint32_t venus_last_session_id = 2;
-static bool venus_streaming_ready;
-static struct venus_stream_session venus_stream_state;
-static struct venus_enc_session venus_enc_state;
+static bool venus_needs_recovery;
+static bool venus_idle_enabled;
+static unsigned venus_recovery_failures;
+static const char *venus_fw_slot;
+static struct venus_slot venus_slots[VENUS_MAX_SESSIONS];
 
-static int venus_stream_flush(struct venus_stream_session *s);
+static int venus_stream_flush(struct venus_slot *slot);
+
+static uint64_t
+venus_now_ns(void)
+{
+	uint64_t ns = 0;
+	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+	return ns;
+}
+
+static struct venus_slot *
+venus_slot_for_dev(dev_t dev)
+{
+	unsigned idx = (unsigned)minor(dev);
+	if (idx >= VENUS_MAX_SESSIONS) {
+		return NULL;
+	}
+	struct venus_slot *slot = &venus_slots[idx];
+	slot->slot_index = idx;
+	slot->payload_iova = venus_slot_iova(idx);
+	return slot;
+}
+
+static struct venus_slot *
+venus_find_slot_by_session(uint32_t session_id)
+{
+	if (!session_id) {
+		return NULL;
+	}
+	for (unsigned i = 0; i < VENUS_MAX_SESSIONS; i++) {
+		struct venus_slot *slot = &venus_slots[i];
+		if (slot->kind == VENUS_SLOT_DECODE && slot->dec.session_id == session_id) {
+			return slot;
+		}
+		if (slot->kind == VENUS_SLOT_ENCODE && slot->enc.session_id == session_id) {
+			return slot;
+		}
+	}
+	return NULL;
+}
+
+static void
+venus_mark_all_faulted(void)
+{
+	for (unsigned i = 0; i < VENUS_MAX_SESSIONS; i++) {
+		if (venus_slots[i].kind == VENUS_SLOT_DECODE) {
+			venus_slots[i].dec.faulted = true;
+		} else if (venus_slots[i].kind == VENUS_SLOT_ENCODE) {
+			venus_slots[i].enc.faulted = true;
+		}
+	}
+	venus_streaming_ready = false;
+	venus_needs_recovery = true;
+}
+
+static bool
+venus_any_slot_active(void)
+{
+	for (unsigned i = 0; i < VENUS_MAX_SESSIONS; i++) {
+		if (venus_slots[i].kind != VENUS_SLOT_NONE ||
+		    venus_slots[i].dec.active || venus_slots[i].enc.active) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void hakios_venus_park_dark(void);
+
+void
+hakios_venus_park_dark(void)
+{
+	if (!hakios_display_dark() || !lck_mtx_try_lock(&venus_lock)) {
+		return;
+	}
+	if (venus_idle_enabled && venus_streaming_ready && !venus_any_slot_active() && hakios_display_dark()) {
+		venus_streaming_ready = false;
+		venus_needs_recovery = true;
+		if (venus_stop(&venus_hw)) {
+			memset(&venus_hw, 0, sizeof(venus_hw));
+			hakios_say("venus: idle hardware stopped while dark\n");
+		}
+	}
+	lck_mtx_unlock(&venus_lock);
+}
+
+static bool
+venus_recover(void)
+{
+	if (venus_streaming_ready) {
+		return true;
+	}
+	if (!venus_needs_recovery || !venus_hw_packet || !venus_fw_slot || venus_any_slot_active()) {
+		return false;
+	}
+	hakios_say("venus: attempting firmware recovery\n");
+	if (venus_hw.regs || venus_hw.pas_attempted || venus_hw.stream_changed ||
+	    venus_hw.queue_mem || venus_hw.tables) {
+		if (!venus_stop(&venus_hw)) {
+			venus_needs_recovery = false;
+			hakios_say("venus: firmware recovery aborted because shutdown failed\n");
+			return false;
+		}
+		memset(&venus_hw, 0, sizeof(venus_hw));
+	}
+	for (unsigned i = 0; i < VENUS_MAX_SESSIONS; i++) {
+		if (venus_slots[i].payload) {
+			kmem_free(kernel_map, venus_slots[i].payload, venus_slots[i].payload_bytes);
+			venus_slots[i].payload = 0;
+			venus_slots[i].payload_bytes = 0;
+		}
+	}
+	struct venus_firmware fw = { 0 };
+	if (!venus_firmware_read(venus_fw_slot, &fw)) {
+		hakios_say("venus: firmware recovery could not read %s/venus.mdt on %s\n",
+		    HAKIOS_FWPART_IMAGE, venus_fw_slot);
+		venus_firmware_free(&fw);
+		if (++venus_recovery_failures >= 3) {
+			venus_needs_recovery = false;
+		}
+		return false;
+	}
+	const struct hakios_board *board = hakios_board();
+	struct venus v = {
+		.gcc = ml_io_map_unmappable(board->clocks.gcc, 0x10000, VM_WIMG_IO),
+		.cc = ml_io_map_unmappable(VIDEO_CC, 0x10000, VM_WIMG_IO),
+		.regs = ml_io_map_unmappable(VIDEO_BASE, 0x200000, VM_WIMG_IO),
+		.rsc = ml_io_map_unmappable(board->rpmh.rsc, 0x4000, VM_WIMG_IO),
+		.smmu = ml_io_map_unmappable(board->smmu.apps, SMMU_LENGTH, VM_WIMG_IO),
+		.llcc = ml_io_map_unmappable(LLCC_BCAST, 0x24000, VM_WIMG_IO),
+	};
+	bool ok = false;
+	if (!v.gcc || !v.cc || !v.regs || !v.rsc || !v.smmu || !v.llcc) {
+		hakios_say("venus: firmware recovery failed to map registers\n");
+	} else if (venus_power(&v) && venus_dma(&v, true) && venus_boot(&v, &fw) &&
+	    venus_probe_hfi(&v, venus_hw_packet)) {
+		ok = true;
+	}
+	venus_firmware_free(&fw);
+	if (!ok) {
+		(void)venus_stop(&v);
+		if (++venus_recovery_failures >= 3) {
+			venus_needs_recovery = false;
+		}
+		hakios_say("venus: firmware recovery failed\n");
+		return false;
+	}
+	venus_hw = v;
+	venus_last_session_id = 2;
+	venus_recovery_failures = 0;
+	for (unsigned i = 0; i < VENUS_MAX_SESSIONS; i++) {
+		venus_slots[i].slot_index = i;
+		venus_slots[i].payload_iova = venus_slot_iova(i);
+		venus_slots[i].owner_pid = 0;
+		venus_slots[i].last_activity_ns = 0;
+	}
+	venus_streaming_ready = true;
+	venus_needs_recovery = false;
+	hakios_say("venus: firmware recovered\n");
+	return true;
+}
+
+static void
+venus_unmap_slot_payload(struct venus_slot *slot)
+{
+	venus_unmap_payload_at(&venus_hw, slot->slot_index, slot->payload_iova,
+	    &slot->payload, &slot->payload_bytes);
+}
+
+static bool
+venus_map_slot_payload(struct venus_slot *slot, const struct venus_decode_plan *plan)
+{
+	return venus_map_payload_at(&venus_hw, slot->slot_index, slot->payload_iova,
+	    &slot->payload, &slot->payload_bytes, plan);
+}
 
 static bool
 venus_queue_output_buffers(struct venus_stream_session *s)
@@ -1433,6 +1687,9 @@ venus_free_saved_inputs(struct venus_saved_input *saved, unsigned count)
 static void
 venus_stream_handle_ebd(struct venus_stream_session *s, const uint32_t *pkt, unsigned words)
 {
+	if (s->empty_done++ == 0) {
+		hakios_say("venus: stream first EMPTY_BUFFER_DONE (status %#x)\n", words >= 4 ? pkt[3] : 0);
+	}
 	if (words < 9) {
 		return;
 	}
@@ -1472,19 +1729,29 @@ venus_stream_mark_decoded(struct venus_stream_session *s, uint64_t pts)
 }
 
 static void
-venus_stream_handle_fbd(struct venus_stream_session *s, const uint32_t *pkt, unsigned words)
+venus_stream_handle_fbd(struct venus_stream_session *s, const uint32_t *pkt, unsigned words, bool requeue)
 {
 	struct venus_frame_info info;
 	int r = venus_fill_done_ex(pkt, words, &s->plan, s->width, s->height, &info);
+	if (s->fill_done++ == 0) {
+		hakios_say("venus: stream first FILL_BUFFER_DONE (result %d, output2 %d, flags %#x, %ux%u, after %llu inputs)\n", r,
+		    r < 0 ? -1 : (int)info.is_output2, r < 0 ? 0 : info.flags, s->width, s->height,
+		    (unsigned long long)s->input_seq);
+	}
 	if (r < 0) {
+		if (s->fill_bad++ < 4) {
+			hakios_say("venus: stream FILL_BUFFER_DONE not usable (%d, %u words)\n", r, words);
+		}
 		if (words >= VENUS_FBD_WORDS && pkt[VENUS_FBD_TAG] < s->plan.count) {
 			uint32_t tag = pkt[VENUS_FBD_TAG];
 			const struct venus_decode_buffer *b = &s->plan.buffer[tag];
 			if (b->type == VENUS_BUFFER_OUTPUT || b->type == VENUS_BUFFER_OUTPUT2) {
 				s->output_queued[tag] = false;
-				const struct venus_hfi_ftb fill = venus_fill_buffer(s->session_id, b, tag);
-				if (venus_send(&venus_hw, fill.words)) {
-					s->output_queued[tag] = true;
+				if (requeue) {
+					const struct venus_hfi_ftb fill = venus_fill_buffer(s->session_id, b, tag);
+					if (venus_send(&venus_hw, fill.words)) {
+						s->output_queued[tag] = true;
+					}
 				}
 			}
 		}
@@ -1497,6 +1764,9 @@ venus_stream_handle_fbd(struct venus_stream_session *s, const uint32_t *pkt, uns
 		}
 		if (r > 0 && s->ready_count < VENUS_READY_FRAMES) {
 			venus_stream_mark_decoded(s, info.pts);
+			if (s->frames_ready++ == 0) {
+				hakios_say("venus: stream first decoded frame ready (pts %lld)\n", (long long)info.pts);
+			}
 			s->output_held[info.tag] = true;
 			s->ready[s->ready_tail] = info;
 			s->ready_tail = (s->ready_tail + 1) % VENUS_READY_FRAMES;
@@ -1513,67 +1783,192 @@ venus_stream_handle_fbd(struct venus_stream_session *s, const uint32_t *pkt, uns
 			s->ready_count++;
 		}
 	}
-	const struct venus_hfi_ftb fill = venus_fill_buffer(s->session_id, &s->plan.buffer[info.tag], info.tag);
-	if (venus_send(&venus_hw, fill.words)) {
-		s->output_queued[info.tag] = true;
+	if (requeue) {
+		const struct venus_hfi_ftb fill = venus_fill_buffer(s->session_id, &s->plan.buffer[info.tag], info.tag);
+		if (venus_send(&venus_hw, fill.words)) {
+			s->output_queued[info.tag] = true;
+		}
+	}
+}
+
+static void
+venus_enc_handle_ebd(struct venus_enc_session *s, const uint32_t *pkt, unsigned words)
+{
+	if (words < 9) {
+		return;
+	}
+	unsigned inputs = s->plan.counts[VENUS_BUFFER_INPUT];
+	if (inputs > s->plan.count) {
+		inputs = s->plan.count;
+	}
+	if (inputs > VENUS_MAX_DECODE_BUFFERS) {
+		inputs = VENUS_MAX_DECODE_BUFFERS;
+	}
+	for (unsigned i = 0; i < inputs; i++) {
+		if (s->plan.buffer[i].iova == pkt[7]) {
+			s->input_busy[i] = false;
+			break;
+		}
+	}
+}
+
+static void
+venus_enc_handle_fbd(struct venus_enc_session *s, const uint32_t *pkt, unsigned words, bool requeue)
+{
+	struct venus_enc_frame_info info;
+	int r = venus_enc_fill_done(pkt, words, &s->plan, &info);
+	if (r < 0) {
+		if (words >= VENUS_ENC_FBD_WORDS && pkt[VENUS_ENC_FBD_TAG] < s->plan.count) {
+			uint32_t tag = pkt[VENUS_ENC_FBD_TAG];
+			const struct venus_decode_buffer *b = &s->plan.buffer[tag];
+			if (b->type == VENUS_BUFFER_OUTPUT) {
+				s->output_queued[tag] = false;
+				if (requeue) {
+					const struct venus_hfi_ftb fill = venus_fill_buffer(s->session_id, b, tag);
+					if (venus_send(&venus_hw, fill.words)) {
+						s->output_queued[tag] = true;
+					}
+				}
+			}
+		}
+		return;
+	}
+	s->output_queued[info.tag] = false;
+	if (info.flags & VENUS_FLAG_EOS) {
+		s->eos_seen = true;
+	}
+	if (r > 0 && s->ready_count < VENUS_READY_FRAMES) {
+		s->output_held[info.tag] = true;
+		s->ready[s->ready_tail] = info;
+		s->ready_tail = (s->ready_tail + 1) % VENUS_READY_FRAMES;
+		s->ready_count++;
+		return;
+	}
+	if (r == 0 && (info.flags & VENUS_FLAG_DROP_FRAME) &&
+	    info.pts != 0 && s->ready_count < VENUS_READY_FRAMES) {
+		info.filled = 0;
+		s->ready[s->ready_tail] = info;
+		s->ready_tail = (s->ready_tail + 1) % VENUS_READY_FRAMES;
+		s->ready_count++;
+	}
+	if (requeue) {
+		const struct venus_hfi_ftb fill = venus_fill_buffer(s->session_id, &s->plan.buffer[info.tag], info.tag);
+		if (venus_send(&venus_hw, fill.words)) {
+			s->output_queued[info.tag] = true;
+		}
+	}
+}
+
+static void
+venus_dispatch_message(const uint32_t *pkt, unsigned words)
+{
+	if (words < 3) {
+		return;
+	}
+	struct venus_slot *slot = venus_find_slot_by_session(pkt[2]);
+	if (!slot) {
+		return;
+	}
+	if (pkt[1] == VENUS_EVENT_NOTIFY && words >= 6 && pkt[3] == 2) {
+		if (slot->kind == VENUS_SLOT_DECODE) {
+			slot->dec.faulted = true;
+		} else if (slot->kind == VENUS_SLOT_ENCODE) {
+			slot->enc.faulted = true;
+		}
+		return;
+	}
+	if (slot->kind == VENUS_SLOT_DECODE) {
+		struct venus_stream_session *s = &slot->dec;
+		switch (pkt[1]) {
+		case VENUS_EMPTY_BUFFER_DONE:
+			venus_stream_handle_ebd(s, pkt, words);
+			break;
+		case VENUS_FILL_BUFFER_DONE:
+			venus_stream_handle_fbd(s, pkt, words,
+			    venus_fbd_should_requeue(s->seq_change_pending, s->reconfiguring, s->flushing));
+			break;
+		case VENUS_EVENT_NOTIFY:
+			if (words >= 5 && pkt[3] == VENUS_EVENT_SEQUENCE_CHANGED) {
+				struct venus_seq_change seq;
+				venus_parse_seq_changed(pkt, words, &seq);
+				s->seq_change_pending = true;
+				s->seq_change_mode = pkt[4];
+				s->seq_change = seq;
+			}
+			break;
+		default:
+			break;
+		}
+	} else if (slot->kind == VENUS_SLOT_ENCODE) {
+		struct venus_enc_session *s = &slot->enc;
+		switch (pkt[1]) {
+		case VENUS_EMPTY_BUFFER_DONE:
+			venus_enc_handle_ebd(s, pkt, words);
+			break;
+		case VENUS_FILL_BUFFER_DONE:
+			venus_enc_handle_fbd(s, pkt, words, !s->flushing);
+			break;
+		default:
+			break;
+		}
 	}
 }
 
 static int
-venus_stream_receive_prop(struct venus_stream_session *s)
+venus_pump_messages(void)
 {
-	for (unsigned i = 0; i < 2000; i++) {
+	for (unsigned iter = 0; iter < 256; iter++) {
 		int n = venus_read_message(&venus_hw, venus_hw_packet);
 		if (n < 0) {
+			venus_mark_all_faulted();
 			return -1;
 		}
 		if (n == 0) {
-			sleep_us(1000);
-			continue;
+			return 0;
 		}
-		if (n < 3 || venus_hw_packet[2] != s->session_id) {
-			continue;
-		}
-		if (venus_hw_packet[1] == VENUS_SESSION_PROPERTY_INFO) {
-			return n;
-		}
-		if (venus_hw_packet[1] == VENUS_EMPTY_BUFFER_DONE) {
-			venus_stream_handle_ebd(s, venus_hw_packet, (unsigned)n);
-		} else if (venus_hw_packet[1] == VENUS_FILL_BUFFER_DONE) {
-			venus_stream_handle_fbd(s, venus_hw_packet, (unsigned)n);
-		}
+		venus_dispatch_message(venus_hw_packet, (unsigned)n);
 	}
-	return -1;
+	return 0;
 }
 
 static bool
-venus_stream_reconfigure(struct venus_stream_session *s, uint32_t mode)
+venus_stream_reconfigure(struct venus_slot *slot, uint32_t mode)
 {
+	struct venus_stream_session *s = &slot->dec;
 	const uint32_t resume[] = { 12, VENUS_SESSION_CONTINUE, s->session_id };
+	s->reconfiguring = true;
 	if (mode == VENUS_SEQUENCE_SUFFICIENT) {
+		s->reconfiguring = false;
+		(void)venus_queue_output_buffers(s);
 		return venus_send(&venus_hw, resume);
 	}
 	if (mode != VENUS_SEQUENCE_INSUFFICIENT || !venus_dims_valid(s->width, s->height)) {
+		s->reconfiguring = false;
 		return false;
 	}
 	const struct venus_h264_nv12 config = venus_nv12_config(s->session_id, s->codec, s->width, s->height, 128, 32);
 	const uint32_t requirements[] = { 20, VENUS_SESSION_GET_PROPERTY, s->session_id, 1, VENUS_BUFFER_REQUIREMENTS };
 	bool sent = venus_send(&venus_hw, config.output_size) && venus_send(&venus_hw, config.output_planes) &&
 	    venus_send(&venus_hw, requirements);
-	int n = sent ? venus_stream_receive_prop(s) : -1;
+	int n = sent ? venus_receive(&venus_hw, VENUS_SESSION_PROPERTY_INFO, s->session_id, venus_hw_packet) : -1;
 	if (n <= 0) {
+		s->reconfiguring = false;
 		return false;
 	}
 	struct venus_decode_plan *required = kalloc_data(sizeof(*required), Z_WAITOK);
 	if (!required) {
+		s->reconfiguring = false;
 		return false;
 	}
 	if (!venus_plan_decode_ex(required, venus_hw_packet, (unsigned)n, s->session_id, PAGE_SIZE, 0, s->width, s->height)) {
 		kfree_data(required, sizeof(*required));
+		s->reconfiguring = false;
 		return false;
 	}
+	venus_plan_rebase(required, slot->payload_iova);
 	if (venus_decode_plan_fits(&s->plan, required)) {
 		kfree_data(required, sizeof(*required));
+		s->reconfiguring = false;
 		(void)venus_queue_output_buffers(s);
 		return venus_send(&venus_hw, resume);
 	}
@@ -1591,6 +1986,7 @@ venus_stream_reconfigure(struct venus_stream_session *s, uint32_t mode)
 		void *copy = kalloc_data(s->saved_idr_bytes, Z_WAITOK);
 		if (!copy) {
 			kfree_data(required, sizeof(*required));
+			s->reconfiguring = false;
 			return false;
 		}
 		memcpy(copy, s->saved_idr, s->saved_idr_bytes);
@@ -1620,20 +2016,21 @@ venus_stream_reconfigure(struct venus_stream_session *s, uint32_t mode)
 				continue;
 			}
 			const struct venus_decode_buffer *b = &s->plan.buffer[i];
-			if (b->iova < VENUS_PAYLOAD_IOVA) {
+			if (b->iova < slot->payload_iova) {
 				continue;
 			}
-			uint64_t off = b->iova - VENUS_PAYLOAD_IOVA;
-			if (off > venus_hw.payload_bytes || rec->bytes > venus_hw.payload_bytes - off) {
+			uint64_t off = b->iova - slot->payload_iova;
+			if (off > slot->payload_bytes || rec->bytes > slot->payload_bytes - off) {
 				continue;
 			}
 			void *copy = kalloc_data(rec->bytes, Z_WAITOK);
 			if (!copy) {
 				venus_free_saved_inputs(saved, saved_count);
 				kfree_data(required, sizeof(*required));
+				s->reconfiguring = false;
 				return false;
 			}
-			memcpy(copy, (const void *)(venus_hw.payload + (vm_offset_t)off), rec->bytes);
+			memcpy(copy, (const void *)(slot->payload + (vm_offset_t)off), rec->bytes);
 			saved[saved_count++] = (struct venus_saved_input){
 				.data = copy,
 				.bytes = rec->bytes,
@@ -1653,10 +2050,14 @@ venus_stream_reconfigure(struct venus_stream_session *s, uint32_t mode)
 		saved[j] = key;
 	}
 	const struct venus_hfi_flush flush = venus_session_flush(s->session_id, VENUS_FLUSH_ALL);
-	if (!venus_send(&venus_hw, flush.words) ||
-	    venus_receive(&venus_hw, VENUS_FLUSH_DONE, s->session_id, venus_hw_packet) < 4 || venus_hw_packet[3]) {
+	s->flushing = true;
+	bool flush_ok = venus_send(&venus_hw, flush.words) &&
+	    venus_receive(&venus_hw, VENUS_FLUSH_DONE, s->session_id, venus_hw_packet) >= 4 && !venus_hw_packet[3];
+	s->flushing = false;
+	if (!flush_ok) {
 		venus_free_saved_inputs(saved, saved_count);
 		kfree_data(required, sizeof(*required));
+		s->reconfiguring = false;
 		return false;
 	}
 	unsigned first_internal = s->plan.counts[VENUS_BUFFER_INPUT] + s->plan.counts[VENUS_BUFFER_OUTPUT] +
@@ -1668,16 +2069,18 @@ venus_stream_reconfigure(struct venus_stream_session *s, uint32_t mode)
 		    venus_hw_packet[3]) {
 			venus_free_saved_inputs(saved, saved_count);
 			kfree_data(required, sizeof(*required));
+			s->reconfiguring = false;
 			return false;
 		}
 	}
-	venus_unmap_payload(&venus_hw);
-	if (!venus_map_payload(&venus_hw, required)) {
+	venus_unmap_slot_payload(slot);
+	if (!venus_map_slot_payload(slot, required)) {
 		venus_free_saved_inputs(saved, saved_count);
 		kfree_data(required, sizeof(*required));
+		s->reconfiguring = false;
 		return false;
 	}
-	hakios_cache_flush(venus_hw.payload, venus_hw.payload + venus_hw.payload_bytes);
+	hakios_cache_flush(slot->payload, slot->payload + slot->payload_bytes);
 	s->plan = *required;
 	kfree_data(required, sizeof(*required));
 	memset(s->input_busy, 0, sizeof(s->input_busy));
@@ -1687,6 +2090,7 @@ venus_stream_reconfigure(struct venus_stream_session *s, uint32_t mode)
 	memset(s->output_queued, 0, sizeof(s->output_queued));
 	memset(s->output_held, 0, sizeof(s->output_held));
 	s->ready_head = s->ready_tail = s->ready_count = 0;
+	s->reconfiguring = false;
 	if (!venus_decode_configure(&venus_hw, s->session_id, &s->plan) ||
 	    !venus_queue_output_buffers(s) ||
 	    !venus_send(&venus_hw, resume)) {
@@ -1704,14 +2108,14 @@ venus_stream_reconfigure(struct venus_stream_session *s, uint32_t mode)
 	unsigned replayed_count = 0;
 	for (unsigned i = 0; i < saved_count && i < max_replay; i++) {
 		const struct venus_decode_buffer *b = &s->plan.buffer[i];
-		if (saved[i].bytes > b->size || b->iova < VENUS_PAYLOAD_IOVA) {
+		if (saved[i].bytes > b->size || b->iova < slot->payload_iova) {
 			break;
 		}
-		uint64_t off = b->iova - VENUS_PAYLOAD_IOVA;
-		if (off > venus_hw.payload_bytes || saved[i].bytes > venus_hw.payload_bytes - off) {
+		uint64_t off = b->iova - slot->payload_iova;
+		if (off > slot->payload_bytes || saved[i].bytes > slot->payload_bytes - off) {
 			break;
 		}
-		vm_offset_t dst = venus_hw.payload + (vm_offset_t)off;
+		vm_offset_t dst = slot->payload + (vm_offset_t)off;
 		memcpy((void *)dst, saved[i].data, saved[i].bytes);
 		hakios_cache_flush(dst, dst + saved[i].bytes);
 		const struct venus_hfi_etb empty = venus_empty_buffer_ex(s->session_id, b,
@@ -1740,63 +2144,65 @@ venus_stream_reconfigure(struct venus_stream_session *s, uint32_t mode)
 	return true;
 }
 
-static int
-venus_stream_pump(struct venus_stream_session *s)
+static bool
+venus_stream_apply_seq_change(struct venus_slot *slot)
 {
-	for (unsigned iter = 0; iter < 256; iter++) {
-		int n = venus_read_message(&venus_hw, venus_hw_packet);
-		if (n < 0) {
-			s->faulted = true;
-			return -1;
-		}
-		if (n == 0) {
-			(void)venus_queue_output_buffers(s);
-			return 0;
-		}
-		if (n < 3 || venus_hw_packet[2] != s->session_id) {
-			continue;
-		}
-		switch (venus_hw_packet[1]) {
-		case VENUS_EMPTY_BUFFER_DONE:
-			venus_stream_handle_ebd(s, venus_hw_packet, (unsigned)n);
-			break;
-		case VENUS_FILL_BUFFER_DONE:
-			venus_stream_handle_fbd(s, venus_hw_packet, (unsigned)n);
-			break;
-		case VENUS_EVENT_NOTIFY:
-			if (n >= 5 && venus_hw_packet[3] == VENUS_EVENT_SEQUENCE_CHANGED) {
-				struct venus_seq_change seq;
-				venus_parse_seq_changed(venus_hw_packet, (unsigned)n, &seq);
-				if (seq.has_bit_depth && seq.bit_depth != VENUS_BITDEPTH_8) {
-					s->faulted = true;
-					return -1;
-				}
-				if (seq.has_size) {
-					if (!venus_dims_valid(seq.width, seq.height)) {
-						s->faulted = true;
-						return -1;
-					}
-					s->width = seq.width;
-					s->height = seq.height;
-				}
-				if (!venus_stream_reconfigure(s, venus_hw_packet[4])) {
-					s->faulted = true;
-					return -1;
-				}
-			}
-			break;
-		default:
-			break;
-		}
+	struct venus_stream_session *s = &slot->dec;
+	if (!s->seq_change_pending) {
+		return true;
 	}
-	(void)venus_queue_output_buffers(s);
+	struct venus_seq_change seq = s->seq_change;
+	uint32_t mode = s->seq_change_mode;
+	s->seq_change_pending = false;
+	enum venus_seq_step step = venus_seq_change_step(mode, &seq);
+	bool say = s->seq_changes++ < 4;
+	if (say) {
+		hakios_say("venus: stream slot %u sequence changed (mode %#x, size %d %ux%u, depth %d %u, step %d)\n",
+		    slot->slot_index, mode, seq.has_size, seq.width, seq.height, seq.has_bit_depth, seq.bit_depth,
+		    (int)step);
+	}
+	if (step == VENUS_SEQ_REJECT) {
+		return false;
+	}
+	if (seq.has_size) {
+		s->width = seq.width;
+		s->height = seq.height;
+	}
+	if (!venus_stream_reconfigure(slot, mode)) {
+		return false;
+	}
+	if (say) {
+		hakios_say("venus: stream slot %u resumed after sequence change (%u inputs, %u outputs filled)\n",
+		    slot->slot_index, s->empty_done, s->fill_done);
+	}
+	return true;
+}
+
+static int
+venus_stream_pump(struct venus_slot *slot)
+{
+	struct venus_stream_session *s = &slot->dec;
+	if (venus_pump_messages() < 0 || s->faulted) {
+		return -1;
+	}
+	if (s->seq_change_pending && !venus_stream_apply_seq_change(slot)) {
+		s->faulted = true;
+		return -1;
+	}
+	if (venus_fbd_should_requeue(s->seq_change_pending, s->reconfiguring, s->flushing)) {
+		(void)venus_queue_output_buffers(s);
+	}
 	return 0;
 }
 
 static void
-venus_stream_teardown(struct venus_stream_session *s)
+venus_stream_teardown(struct venus_slot *slot)
 {
-	bool clean = !s->faulted;
+	struct venus_stream_session *s = &slot->dec;
+	hakios_say("venus: stream teardown: %u inputs done, %u outputs filled (%u unusable), %u frames ready%s\n",
+	    s->empty_done, s->fill_done, s->fill_bad, s->frames_ready, s->faulted ? ", faulted" : "");
+	bool clean = venus_streaming_ready && !s->faulted;
+	s->flushing = true;
 	if (clean && s->started) {
 		clean = venus_session_command(&venus_hw, s->session_id, venus_hw_packet,
 		    VENUS_SESSION_STOP, VENUS_STOP_DONE);
@@ -1813,23 +2219,48 @@ venus_stream_teardown(struct venus_stream_session *s)
 		s->session_open = false;
 	}
 	if (clean) {
-		venus_unmap_payload(&venus_hw);
+		venus_unmap_slot_payload(slot);
 	} else {
 		venus_streaming_ready = false;
-		hakios_say("venus: stream faulted, disabling hardware streaming\n");
+		venus_needs_recovery = true;
+		hakios_say("venus: stream faulted, scheduling firmware recovery\n");
 	}
 	venus_clear_saved_idr(s);
 	memset(s, 0, sizeof(*s));
+	slot->kind = VENUS_SLOT_NONE;
+	slot->owner_pid = 0;
+	slot->last_activity_ns = 0;
+}
+
+static bool
+venus_try_preempt_idle_slot(struct venus_slot *slot, int caller_pid)
+{
+	if (slot->kind != VENUS_SLOT_DECODE || !slot->dec.active) {
+		return false;
+	}
+	if (slot->owner_pid == 0 || slot->owner_pid == caller_pid) {
+		return false;
+	}
+	if (!venus_fbd_should_requeue(slot->dec.seq_change_pending, slot->dec.reconfiguring, slot->dec.flushing)) {
+		return false;
+	}
+	uint64_t now = venus_now_ns();
+	uint64_t idle_ns = now > slot->last_activity_ns ? now - slot->last_activity_ns : 0;
+	if (idle_ns < VENUS_KERNEL_IDLE_EVICT_NS) {
+		return false;
+	}
+	hakios_say("venus: preempting idle decode slot %u (pid %d -> %d, idle %llu ms)\n",
+	    slot->slot_index, slot->owner_pid, caller_pid, (unsigned long long)(idle_ns / 1000000ULL));
+	venus_stream_teardown(slot);
+	return slot->kind == VENUS_SLOT_NONE;
 }
 
 static int
-venus_stream_create(struct venus_stream_session *s, struct venus_session_params *params)
+venus_stream_create(struct venus_slot *slot, struct venus_session_params *params, int caller_pid)
 {
-	if (!venus_streaming_ready || !venus_hw_packet || !venus_hw.hfi) {
+	struct venus_stream_session *s = &slot->dec;
+	if ((!venus_streaming_ready && !venus_needs_recovery) || !venus_hw_packet) {
 		return ENODEV;
-	}
-	if (s->active || venus_enc_state.active) {
-		return EBUSY;
 	}
 	uint32_t hfi_codec = 0;
 	if (params->codec == VENUS_CODEC_H264) {
@@ -1839,27 +2270,41 @@ venus_stream_create(struct venus_stream_session *s, struct venus_session_params 
 	} else {
 		return EINVAL;
 	}
-	if (!venus_dims_valid(params->width, params->height)) {
+	if (!params->width || !params->height) {
 		return EINVAL;
 	}
-
-	if (venus_hfi_fault(&venus_hw, rd(venus_hw.regs + WRAPPER + 0x0c))) {
-		venus_streaming_ready = false;
-		return EIO;
+	if (!venus_dims_valid(params->width, params->height)) {
+		return ENOTSUP;
 	}
-	for (unsigned i = 0; i < 64; i++) {
-		int drained = venus_read_message(&venus_hw, venus_hw_packet);
-		if (drained < 0) {
-			venus_streaming_ready = false;
+	if (slot->kind != VENUS_SLOT_NONE || s->active) {
+		if (!venus_try_preempt_idle_slot(slot, caller_pid)) {
+			return EBUSY;
+		}
+	}
+	if (!venus_streaming_ready && !venus_recover()) {
+		return ENODEV;
+	}
+	if (!venus_hw.hfi) {
+		return ENODEV;
+	}
+
+	bool stale_fault = venus_hfi_fault(&venus_hw, rd(venus_hw.regs + WRAPPER + 0x0c));
+	if (!stale_fault && venus_pump_messages() < 0) {
+		stale_fault = true;
+	}
+	if (stale_fault) {
+		venus_mark_all_faulted();
+		if (venus_any_slot_active() || !venus_recover()) {
 			return EIO;
 		}
-		if (drained == 0) {
-			break;
-		}
 	}
 
-	hakios_say("venus: stream create codec %u %ux%u\n", params->codec, params->width, params->height);
+	hakios_say("venus: stream create slot %u codec %u %ux%u\n", slot->slot_index,
+	    params->codec, params->width, params->height);
 	memset(s, 0, sizeof(*s));
+	slot->kind = VENUS_SLOT_DECODE;
+	slot->owner_pid = caller_pid;
+	slot->last_activity_ns = venus_now_ns();
 	venus_last_session_id = venus_next_session_id(venus_last_session_id);
 	s->session_id = venus_last_session_id;
 	s->codec = hfi_codec;
@@ -1871,15 +2316,17 @@ venus_stream_create(struct venus_stream_session *s, struct venus_session_params 
 	if (n < 5 || venus_hw_packet[3]) {
 		hakios_say("venus: stream session init failed (%d)\n", n);
 		s->faulted = true;
-		venus_stream_teardown(s);
+		venus_stream_teardown(slot);
 		return EIO;
 	}
 	s->session_open = true;
 
 	const struct venus_h264_nv12 config = venus_nv12_config(s->session_id, hfi_codec, s->width, s->height, 128, 32);
 	const uint32_t work_mode[] = { 24, VENUS_SESSION_SET_PROPERTY, s->session_id, 1, VENUS_WORK_MODE, 1 };
+	const struct venus_hfi_output_order order = venus_output_order(s->session_id, VENUS_OUTPUT_ORDER_DECODE);
 	const uint32_t requirements[] = { 20, VENUS_SESSION_GET_PROPERTY, s->session_id, 1, VENUS_BUFFER_REQUIREMENTS };
-	bool ok = venus_send(&venus_hw, work_mode) && venus_send(&venus_hw, config.input_size) &&
+	bool ok = venus_send(&venus_hw, work_mode) && venus_send(&venus_hw, order.words) &&
+	    venus_send(&venus_hw, config.input_size) &&
 	    venus_send(&venus_hw, config.output_size) && venus_send(&venus_hw, config.dpb_format) &&
 	    venus_send(&venus_hw, config.output_format) && venus_send(&venus_hw, config.output_planes) &&
 	    venus_send(&venus_hw, config.primary) && venus_send(&venus_hw, config.secondary) &&
@@ -1888,28 +2335,29 @@ venus_stream_create(struct venus_stream_session *s, struct venus_session_params 
 	if (n <= 0) {
 		hakios_say("venus: stream buffer requirements failed (%d words)\n", n);
 		s->faulted = true;
-		venus_stream_teardown(s);
+		venus_stream_teardown(slot);
 		return EIO;
 	}
 	if (!venus_plan_decode_ex(&s->plan, venus_hw_packet, (unsigned)n, s->session_id,
 	    PAGE_SIZE, 0, s->width, s->height)) {
 		hakios_say("venus: stream buffer plan failed (%d words)\n", n);
-		venus_stream_teardown(s);
+		venus_stream_teardown(slot);
 		return EIO;
 	}
+	venus_plan_rebase(&s->plan, slot->payload_iova);
 	hakios_say("venus: stream mapping payload %u bytes (%u buffers)\n", s->plan.bytes, s->plan.count);
-	if (!venus_map_payload(&venus_hw, &s->plan)) {
+	if (!venus_map_slot_payload(slot, &s->plan)) {
 		hakios_say("venus: stream payload map failed\n");
-		venus_stream_teardown(s);
+		venus_stream_teardown(slot);
 		return ENOMEM;
 	}
-	hakios_cache_flush(venus_hw.payload, venus_hw.payload + venus_hw.payload_bytes);
+	hakios_cache_flush(slot->payload, slot->payload + slot->payload_bytes);
 	if (!venus_decode_configure(&venus_hw, s->session_id, &s->plan) ||
 	    !venus_session_command(&venus_hw, s->session_id, venus_hw_packet,
 	    VENUS_SESSION_LOAD_RESOURCES, VENUS_LOAD_RESOURCES_DONE)) {
 		hakios_say("venus: stream load resources failed\n");
 		s->faulted = true;
-		venus_stream_teardown(s);
+		venus_stream_teardown(slot);
 		return EIO;
 	}
 	s->resources_loaded = true;
@@ -1917,28 +2365,31 @@ venus_stream_create(struct venus_stream_session *s, struct venus_session_params 
 	    VENUS_SESSION_START, VENUS_START_DONE)) {
 		hakios_say("venus: stream start failed\n");
 		s->faulted = true;
-		venus_stream_teardown(s);
+		venus_stream_teardown(slot);
 		return EIO;
 	}
 	s->started = true;
 	if (!venus_queue_output_buffers(s)) {
 		hakios_say("venus: stream output queue failed\n");
 		s->faulted = true;
-		venus_stream_teardown(s);
+		venus_stream_teardown(slot);
 		return EIO;
 	}
 	params->min_input_bytes = s->plan.buffer[0].size;
 	params->min_output_bytes = venus_nv12_frame_bytes(s->width, s->height);
 	s->active = true;
-	hakios_say("venus: stream ready (%ux%u, %u bytes)\n", s->width, s->height, s->plan.bytes);
+	slot->last_activity_ns = venus_now_ns();
+	hakios_say("venus: stream ready (slot %u, %ux%u, %u bytes, decode order)\n",
+	    slot->slot_index, s->width, s->height, s->plan.bytes);
 	return 0;
 }
 
 static int
-venus_stream_find_input(struct venus_stream_session *s)
+venus_stream_find_input(struct venus_slot *slot)
 {
+	struct venus_stream_session *s = &slot->dec;
 	for (unsigned wait = 0; wait < 10; wait++) {
-		if (venus_stream_pump(s) < 0) {
+		if (venus_stream_pump(slot) < 0) {
 			return -1;
 		}
 		unsigned inputs = s->plan.counts[VENUS_BUFFER_INPUT];
@@ -1963,24 +2414,25 @@ venus_stream_find_input(struct venus_stream_session *s)
 }
 
 static int
-venus_stream_decode(struct venus_stream_session *s, const struct venus_decode_req *req)
+venus_stream_decode(struct venus_slot *slot, const struct venus_decode_req *req)
 {
+	struct venus_stream_session *s = &slot->dec;
 	if (!s->active || !s->started) {
 		return EINVAL;
 	}
-	if (s->faulted || !venus_hw.payload) {
+	if (s->faulted || !slot->payload) {
 		return EIO;
 	}
 	if (!(req->flags & VENUS_FRAME_FLAG_EOS) && (s->draining || s->eos_seen)) {
-		int ferr = venus_stream_flush(s);
+		int ferr = venus_stream_flush(slot);
 		if (ferr) {
 			return ferr;
 		}
 	}
-	if (venus_stream_pump(s) < 0) {
+	if (venus_stream_pump(slot) < 0) {
 		return EIO;
 	}
-	int idx = venus_stream_find_input(s);
+	int idx = venus_stream_find_input(slot);
 	if (idx == -1) {
 		return EIO;
 	}
@@ -1994,14 +2446,14 @@ venus_stream_decode(struct venus_stream_session *s, const struct venus_decode_re
 	if (req->input_bytes > b->size) {
 		return EMSGSIZE;
 	}
-	if (b->iova < VENUS_PAYLOAD_IOVA) {
+	if (b->iova < slot->payload_iova) {
 		return EIO;
 	}
-	uint64_t off = b->iova - VENUS_PAYLOAD_IOVA;
-	if (off > venus_hw.payload_bytes || req->input_bytes > venus_hw.payload_bytes - off) {
+	uint64_t off = b->iova - slot->payload_iova;
+	if (off > slot->payload_bytes || req->input_bytes > slot->payload_bytes - off) {
 		return EIO;
 	}
-	vm_offset_t dst = venus_hw.payload + (vm_offset_t)off;
+	vm_offset_t dst = slot->payload + (vm_offset_t)off;
 	if (req->input_bytes > 0) {
 		if (!req->input_addr) {
 			return EINVAL;
@@ -2030,6 +2482,7 @@ venus_stream_decode(struct venus_stream_session *s, const struct venus_decode_re
 		return EIO;
 	}
 	s->input_busy[idx] = true;
+	slot->last_activity_ns = venus_now_ns();
 	uint64_t seq = ++s->input_seq;
 	s->input_rec[idx] = (struct venus_input_record){
 		.bytes = req->input_bytes,
@@ -2053,31 +2506,41 @@ venus_stream_decode(struct venus_stream_session *s, const struct venus_decode_re
 			s->saved_idr_decoded = false;
 		}
 	}
-	if (venus_stream_pump(s) < 0) {
+	if (venus_stream_pump(slot) < 0) {
 		return EIO;
 	}
 	return 0;
 }
 
 static int
-venus_stream_dequeue(struct venus_stream_session *s, struct venus_dequeue_req *req)
+venus_stream_dequeue(struct venus_slot *slot, struct venus_dequeue_req *req)
 {
+	struct venus_stream_session *s = &slot->dec;
 	if (!s->active || !s->started) {
 		return EINVAL;
 	}
-	if (s->faulted || !venus_hw.payload) {
+	if (s->faulted || !slot->payload) {
 		return EIO;
 	}
 	unsigned timeout_ms = req->timeout_ms > 5000 ? 5000 : req->timeout_ms;
+	uint32_t session_id = s->session_id;
 	for (unsigned elapsed = 0; elapsed <= timeout_ms; elapsed++) {
-		if (venus_stream_pump(s) < 0) {
+		if (venus_stream_pump(slot) < 0) {
 			return EIO;
 		}
 		if (s->ready_count > 0 || s->eos_seen) {
 			break;
 		}
 		if (elapsed < timeout_ms) {
+			lck_mtx_unlock(&venus_lock);
 			sleep_us(1000);
+			lck_mtx_lock(&venus_lock);
+			if (slot->kind != VENUS_SLOT_DECODE || !s->active || !s->started || s->session_id != session_id) {
+				return ESTALE;
+			}
+			if (s->faulted || !slot->payload) {
+				return EIO;
+			}
 		}
 	}
 	if (s->ready_count == 0) {
@@ -2125,16 +2588,16 @@ venus_stream_dequeue(struct venus_stream_session *s, struct venus_dequeue_req *r
 	if (!req->output_addr) {
 		return EINVAL;
 	}
-	if (b->iova < VENUS_PAYLOAD_IOVA) {
+	if (b->iova < slot->payload_iova) {
 		s->faulted = true;
 		return EIO;
 	}
-	uint64_t off = (uint64_t)(b->iova - VENUS_PAYLOAD_IOVA) + info->offset;
-	if (off > venus_hw.payload_bytes || bytes > venus_hw.payload_bytes - off) {
+	uint64_t off = (uint64_t)(b->iova - slot->payload_iova) + info->offset;
+	if (off > slot->payload_bytes || bytes > slot->payload_bytes - off) {
 		s->faulted = true;
 		return EIO;
 	}
-	vm_offset_t src = venus_hw.payload + (vm_offset_t)off;
+	vm_offset_t src = slot->payload + (vm_offset_t)off;
 	hakios_cache_invalidate(src, src + bytes);
 	int err = copyout((const void *)src, (user_addr_t)req->output_addr, bytes);
 	if (err) {
@@ -2157,6 +2620,9 @@ venus_stream_dequeue(struct venus_stream_session *s, struct venus_dequeue_req *r
 	if (info->flags & VENUS_FLAG_CORRUPT) {
 		req->flags |= VENUS_FRAME_FLAG_CORRUPT;
 	}
+	if (info->flags & VENUS_FLAG_DROP_FRAME) {
+		req->flags |= VENUS_FRAME_FLAG_DROP;
+	}
 
 	uint32_t tag = info->tag;
 	s->ready_head = (s->ready_head + 1) % VENUS_READY_FRAMES;
@@ -2166,24 +2632,30 @@ venus_stream_dequeue(struct venus_stream_session *s, struct venus_dequeue_req *r
 	if (venus_send(&venus_hw, fill.words)) {
 		s->output_queued[tag] = true;
 	}
+	slot->last_activity_ns = venus_now_ns();
 	return 0;
 }
 
 static int
-venus_stream_flush(struct venus_stream_session *s)
+venus_stream_flush(struct venus_slot *slot)
 {
+	struct venus_stream_session *s = &slot->dec;
 	if (!s->active || !s->started) {
 		return EINVAL;
 	}
-	if (s->faulted || !venus_hw.payload) {
+	if (s->faulted || !slot->payload) {
 		return EIO;
 	}
 	const struct venus_hfi_flush flush = venus_session_flush(s->session_id, VENUS_FLUSH_ALL);
-	if (!venus_send(&venus_hw, flush.words) ||
-	    venus_receive(&venus_hw, VENUS_FLUSH_DONE, s->session_id, venus_hw_packet) < 4 || venus_hw_packet[3]) {
+	s->flushing = true;
+	bool flush_ok = venus_send(&venus_hw, flush.words) &&
+	    venus_receive(&venus_hw, VENUS_FLUSH_DONE, s->session_id, venus_hw_packet) >= 4 && !venus_hw_packet[3];
+	s->flushing = false;
+	if (!flush_ok) {
 		s->faulted = true;
 		return EIO;
 	}
+	s->reconfiguring = false;
 	memset(s->input_busy, 0, sizeof(s->input_busy));
 	memset(s->input_rec, 0, sizeof(s->input_rec));
 	venus_clear_saved_idr(s);
@@ -2193,18 +2665,25 @@ venus_stream_flush(struct venus_stream_session *s)
 	s->ready_head = s->ready_tail = s->ready_count = 0;
 	s->draining = false;
 	s->eos_seen = false;
-	if (!venus_queue_output_buffers(s)) {
+	if (s->seq_change_pending) {
+		hakios_say("venus: stream slot %u flush finishing a pending sequence change\n", slot->slot_index);
+		if (!venus_stream_apply_seq_change(slot)) {
+			s->faulted = true;
+			return EIO;
+		}
+	} else if (!venus_queue_output_buffers(s)) {
 		s->faulted = true;
 		return EIO;
 	}
+	slot->last_activity_ns = venus_now_ns();
 	return 0;
 }
 
 static int
-venus_stream_drain(struct venus_stream_session *s)
+venus_stream_drain(struct venus_slot *slot)
 {
 	struct venus_decode_req eos = { .flags = VENUS_FRAME_FLAG_EOS };
-	return venus_stream_decode(s, &eos);
+	return venus_stream_decode(slot, &eos);
 }
 
 static bool
@@ -2252,82 +2731,24 @@ venus_enc_queue_outputs(struct venus_enc_session *s)
 }
 
 static int
-venus_enc_pump(struct venus_enc_session *s)
+venus_enc_pump(struct venus_slot *slot)
 {
-	for (unsigned iter = 0; iter < 256; iter++) {
-		int n = venus_read_message(&venus_hw, venus_hw_packet);
-		if (n < 0) {
-			s->faulted = true;
-			return -1;
-		}
-		if (n == 0) {
-			(void)venus_enc_queue_outputs(s);
-			return 0;
-		}
-		if (n < 3 || venus_hw_packet[2] != s->session_id) {
-			continue;
-		}
-		switch (venus_hw_packet[1]) {
-		case VENUS_EMPTY_BUFFER_DONE:
-			if (n >= 9) {
-				unsigned inputs = s->plan.counts[VENUS_BUFFER_INPUT];
-				if (inputs > VENUS_MAX_DECODE_BUFFERS) {
-					inputs = VENUS_MAX_DECODE_BUFFERS;
-				}
-				for (unsigned i = 0; i < inputs; i++) {
-					if (s->plan.buffer[i].iova == venus_hw_packet[7]) {
-						s->input_busy[i] = false;
-						break;
-					}
-				}
-			}
-			break;
-		case VENUS_FILL_BUFFER_DONE: {
-			struct venus_enc_frame_info info;
-			int r = venus_enc_fill_done(venus_hw_packet, (unsigned)n, &s->plan, &info);
-			if (r < 0) {
-				if (n >= VENUS_ENC_FBD_WORDS && venus_hw_packet[VENUS_ENC_FBD_TAG] < s->plan.count) {
-					uint32_t tag = venus_hw_packet[VENUS_ENC_FBD_TAG];
-					const struct venus_decode_buffer *b = &s->plan.buffer[tag];
-					if (b->type == VENUS_BUFFER_OUTPUT) {
-						s->output_queued[tag] = false;
-						const struct venus_hfi_ftb fill = venus_fill_buffer(s->session_id, b, tag);
-						if (venus_send(&venus_hw, fill.words)) {
-							s->output_queued[tag] = true;
-						}
-					}
-				}
-				break;
-			}
-			s->output_queued[info.tag] = false;
-			if (info.flags & VENUS_FLAG_EOS) {
-				s->eos_seen = true;
-			}
-			if (r > 0 && s->ready_count < VENUS_READY_FRAMES) {
-				s->output_held[info.tag] = true;
-				s->ready[s->ready_tail] = info;
-				s->ready_tail = (s->ready_tail + 1) % VENUS_READY_FRAMES;
-				s->ready_count++;
-				break;
-			}
-			const struct venus_hfi_ftb fill = venus_fill_buffer(s->session_id, &s->plan.buffer[info.tag], info.tag);
-			if (venus_send(&venus_hw, fill.words)) {
-				s->output_queued[info.tag] = true;
-			}
-			break;
-		}
-		default:
-			break;
-		}
+	struct venus_enc_session *s = &slot->enc;
+	if (venus_pump_messages() < 0 || s->faulted) {
+		return -1;
 	}
-	(void)venus_enc_queue_outputs(s);
+	if (!s->flushing) {
+		(void)venus_enc_queue_outputs(s);
+	}
 	return 0;
 }
 
 static void
-venus_enc_teardown(struct venus_enc_session *s)
+venus_enc_teardown(struct venus_slot *slot)
 {
-	bool clean = !s->faulted;
+	struct venus_enc_session *s = &slot->enc;
+	bool clean = venus_streaming_ready && !s->faulted;
+	s->flushing = true;
 	if (clean && s->started) {
 		clean = venus_session_command(&venus_hw, s->session_id, venus_hw_packet,
 		    VENUS_SESSION_STOP, VENUS_STOP_DONE);
@@ -2344,26 +2765,34 @@ venus_enc_teardown(struct venus_enc_session *s)
 		s->session_open = false;
 	}
 	if (clean) {
-		venus_unmap_payload(&venus_hw);
+		venus_unmap_slot_payload(slot);
 	} else {
 		venus_streaming_ready = false;
-		hakios_say("venus: encoder faulted, disabling hardware streaming\n");
+		venus_needs_recovery = true;
+		hakios_say("venus: encoder faulted, scheduling firmware recovery\n");
 	}
 	memset(s, 0, sizeof(*s));
+	slot->kind = VENUS_SLOT_NONE;
+	slot->owner_pid = 0;
+	slot->last_activity_ns = 0;
 }
 
 static int
-venus_enc_flush(struct venus_enc_session *s)
+venus_enc_flush(struct venus_slot *slot)
 {
+	struct venus_enc_session *s = &slot->enc;
 	if (!s->active || !s->started) {
 		return EINVAL;
 	}
-	if (s->faulted || !venus_hw.payload) {
+	if (s->faulted || !slot->payload) {
 		return EIO;
 	}
 	const struct venus_hfi_flush flush = venus_session_flush(s->session_id, VENUS_FLUSH_ALL);
-	if (!venus_send(&venus_hw, flush.words) ||
-	    venus_receive(&venus_hw, VENUS_FLUSH_DONE, s->session_id, venus_hw_packet) < 4 || venus_hw_packet[3]) {
+	s->flushing = true;
+	bool flush_ok = venus_send(&venus_hw, flush.words) &&
+	    venus_receive(&venus_hw, VENUS_FLUSH_DONE, s->session_id, venus_hw_packet) >= 4 && !venus_hw_packet[3];
+	s->flushing = false;
+	if (!flush_ok) {
 		s->faulted = true;
 		return EIO;
 	}
@@ -2378,33 +2807,42 @@ venus_enc_flush(struct venus_enc_session *s)
 		s->faulted = true;
 		return EIO;
 	}
+	slot->last_activity_ns = venus_now_ns();
 	return 0;
 }
 
 static int
-venus_enc_create(struct venus_enc_session *s, struct venus_enc_params *params)
+venus_enc_create(struct venus_slot *slot, struct venus_enc_params *params, int caller_pid)
 {
-	if (!venus_streaming_ready || !venus_hw_packet || !venus_hw.hfi) {
+	struct venus_enc_session *s = &slot->enc;
+	if ((!venus_streaming_ready && !venus_needs_recovery) || !venus_hw_packet) {
 		return ENODEV;
 	}
-	if (s->active || venus_stream_state.active) {
-		return EBUSY;
-	}
-	if (params->codec != VENUS_CODEC_H264 || !venus_dims_valid(params->width, params->height)) {
+	if (params->codec != VENUS_CODEC_H264 || !params->width || !params->height) {
 		return EINVAL;
 	}
-	if (venus_hfi_fault(&venus_hw, rd(venus_hw.regs + WRAPPER + 0x0c))) {
-		venus_streaming_ready = false;
-		return EIO;
+	if (!venus_dims_valid(params->width, params->height)) {
+		return ENOTSUP;
 	}
-	for (unsigned i = 0; i < 64; i++) {
-		int drained = venus_read_message(&venus_hw, venus_hw_packet);
-		if (drained < 0) {
-			venus_streaming_ready = false;
-			return EIO;
+	if (slot->kind != VENUS_SLOT_NONE || s->active) {
+		if (!venus_try_preempt_idle_slot(slot, caller_pid)) {
+			return EBUSY;
 		}
-		if (drained == 0) {
-			break;
+	}
+	if (!venus_streaming_ready && !venus_recover()) {
+		return ENODEV;
+	}
+	if (!venus_hw.hfi) {
+		return ENODEV;
+	}
+	bool stale_fault = venus_hfi_fault(&venus_hw, rd(venus_hw.regs + WRAPPER + 0x0c));
+	if (!stale_fault && venus_pump_messages() < 0) {
+		stale_fault = true;
+	}
+	if (stale_fault) {
+		venus_mark_all_faulted();
+		if (venus_any_slot_active() || !venus_recover()) {
+			return EIO;
 		}
 	}
 
@@ -2412,7 +2850,10 @@ venus_enc_create(struct venus_enc_session *s, struct venus_enc_params *params)
 	if (fps > 120u) {
 		fps = 120u;
 	}
-	uint32_t bitrate = params->bitrate ? params->bitrate : 4000000u;
+	uint64_t pixels = (uint64_t)params->width * (uint64_t)params->height;
+	uint32_t default_bitrate = pixels >= 1920ull * 1080ull ? 12000000u :
+	    (pixels >= 1280ull * 720ull ? 8000000u : 4000000u);
+	uint32_t bitrate = params->bitrate ? params->bitrate : default_bitrate;
 	if (bitrate < 64000u) {
 		bitrate = 64000u;
 	} else if (bitrate > 100000000u) {
@@ -2427,8 +2868,12 @@ venus_enc_create(struct venus_enc_session *s, struct venus_enc_params *params)
 	uint32_t hfi_rc = params->rc_mode == VENUS_ENC_RC_CBR ? VENUS_RC_CBR_CFR : VENUS_RC_VBR_CFR;
 	uint32_t keyint = params->keyframe_interval ? params->keyframe_interval : fps;
 
-	hakios_say("venus: enc create H.264 %ux%u @%ufps %ubps\n", params->width, params->height, fps, bitrate);
+	hakios_say("venus: enc create slot %u H.264 %ux%u @%ufps %ubps\n",
+	    slot->slot_index, params->width, params->height, fps, bitrate);
 	memset(s, 0, sizeof(*s));
+	slot->kind = VENUS_SLOT_ENCODE;
+	slot->owner_pid = caller_pid;
+	slot->last_activity_ns = venus_now_ns();
 	venus_last_session_id = venus_next_session_id(venus_last_session_id);
 	s->session_id = venus_last_session_id;
 	s->width = params->width;
@@ -2440,7 +2885,7 @@ venus_enc_create(struct venus_enc_session *s, struct venus_enc_params *params)
 	if (n < 5 || venus_hw_packet[3]) {
 		hakios_say("venus: enc session init failed (%d)\n", n);
 		s->faulted = true;
-		venus_enc_teardown(s);
+		venus_enc_teardown(slot);
 		return EIO;
 	}
 	s->session_open = true;
@@ -2453,34 +2898,36 @@ venus_enc_create(struct venus_enc_session *s, struct venus_enc_params *params)
 	    venus_send(&venus_hw, cfg.output_size) && venus_send(&venus_hw, cfg.input_format) &&
 	    venus_send(&venus_hw, cfg.input_planes) && venus_send(&venus_hw, cfg.framerate) &&
 	    venus_send(&venus_hw, cfg.profile_level) && venus_send(&venus_hw, cfg.rate_control) &&
-	    venus_send(&venus_hw, cfg.bitrate) && venus_send(&venus_hw, cfg.intra_period) &&
+	    venus_send(&venus_hw, cfg.bitrate) && venus_send(&venus_hw, cfg.max_bitrate) &&
+	    venus_send(&venus_hw, cfg.intra_period) &&
 	    venus_send(&venus_hw, cfg.idr_period) && venus_send(&venus_hw, cfg.seq_hdr) &&
 	    venus_send(&venus_hw, cfg.entropy) && venus_send(&venus_hw, requirements);
 	n = ok ? venus_receive(&venus_hw, VENUS_SESSION_PROPERTY_INFO, s->session_id, venus_hw_packet) : -1;
 	if (n <= 0) {
 		hakios_say("venus: enc buffer requirements failed (%d words)\n", n);
 		s->faulted = true;
-		venus_enc_teardown(s);
+		venus_enc_teardown(slot);
 		return EIO;
 	}
 	if (!venus_plan_encode(&s->plan, venus_hw_packet, (unsigned)n, s->session_id,
 	    PAGE_SIZE, s->width, s->height)) {
 		hakios_say("venus: enc buffer plan failed (%d words)\n", n);
-		venus_enc_teardown(s);
+		venus_enc_teardown(slot);
 		return EIO;
 	}
-	if (!venus_map_payload(&venus_hw, &s->plan)) {
+	venus_plan_rebase(&s->plan, slot->payload_iova);
+	if (!venus_map_slot_payload(slot, &s->plan)) {
 		hakios_say("venus: enc payload map failed\n");
-		venus_enc_teardown(s);
+		venus_enc_teardown(slot);
 		return ENOMEM;
 	}
-	hakios_cache_flush(venus_hw.payload, venus_hw.payload + venus_hw.payload_bytes);
+	hakios_cache_flush(slot->payload, slot->payload + slot->payload_bytes);
 	if (!venus_enc_configure(&venus_hw, s->session_id, &s->plan) ||
 	    !venus_session_command(&venus_hw, s->session_id, venus_hw_packet,
 	    VENUS_SESSION_LOAD_RESOURCES, VENUS_LOAD_RESOURCES_DONE)) {
 		hakios_say("venus: enc load resources failed\n");
 		s->faulted = true;
-		venus_enc_teardown(s);
+		venus_enc_teardown(slot);
 		return EIO;
 	}
 	s->resources_loaded = true;
@@ -2488,14 +2935,14 @@ venus_enc_create(struct venus_enc_session *s, struct venus_enc_params *params)
 	    VENUS_SESSION_START, VENUS_START_DONE)) {
 		hakios_say("venus: enc start failed\n");
 		s->faulted = true;
-		venus_enc_teardown(s);
+		venus_enc_teardown(slot);
 		return EIO;
 	}
 	s->started = true;
 	if (!venus_enc_queue_outputs(s)) {
 		hakios_say("venus: enc output queue failed\n");
 		s->faulted = true;
-		venus_enc_teardown(s);
+		venus_enc_teardown(slot);
 		return EIO;
 	}
 	unsigned first_out = s->plan.counts[VENUS_BUFFER_INPUT];
@@ -2504,15 +2951,18 @@ venus_enc_create(struct venus_enc_session *s, struct venus_enc_params *params)
 	params->input_stride = venus_nv12_stride(s->width);
 	params->input_scanlines = venus_nv12_scanlines(s->height);
 	s->active = true;
-	hakios_say("venus: enc ready (%ux%u, %u bytes)\n", s->width, s->height, s->plan.bytes);
+	slot->last_activity_ns = venus_now_ns();
+	hakios_say("venus: enc ready (slot %u, %ux%u, %u bytes)\n",
+	    slot->slot_index, s->width, s->height, s->plan.bytes);
 	return 0;
 }
 
 static int
-venus_enc_find_input(struct venus_enc_session *s)
+venus_enc_find_input(struct venus_slot *slot)
 {
+	struct venus_enc_session *s = &slot->enc;
 	for (unsigned wait = 0; wait < 10; wait++) {
-		if (venus_enc_pump(s) < 0) {
+		if (venus_enc_pump(slot) < 0) {
 			return -1;
 		}
 		unsigned inputs = s->plan.counts[VENUS_BUFFER_INPUT];
@@ -2537,24 +2987,25 @@ venus_enc_find_input(struct venus_enc_session *s)
 }
 
 static int
-venus_enc_encode(struct venus_enc_session *s, const struct venus_enc_req *req)
+venus_enc_encode(struct venus_slot *slot, const struct venus_enc_req *req)
 {
+	struct venus_enc_session *s = &slot->enc;
 	if (!s->active || !s->started) {
 		return EINVAL;
 	}
-	if (s->faulted || !venus_hw.payload) {
+	if (s->faulted || !slot->payload) {
 		return EIO;
 	}
 	if (!(req->flags & VENUS_FRAME_FLAG_EOS) && (s->draining || s->eos_seen)) {
-		int ferr = venus_enc_flush(s);
+		int ferr = venus_enc_flush(slot);
 		if (ferr) {
 			return ferr;
 		}
 	}
-	if (venus_enc_pump(s) < 0) {
+	if (venus_enc_pump(slot) < 0) {
 		return EIO;
 	}
-	int idx = venus_enc_find_input(s);
+	int idx = venus_enc_find_input(slot);
 	if (idx == -1) {
 		return EIO;
 	}
@@ -2568,14 +3019,14 @@ venus_enc_encode(struct venus_enc_session *s, const struct venus_enc_req *req)
 	if (req->input_bytes > b->size) {
 		return EMSGSIZE;
 	}
-	if (b->iova < VENUS_PAYLOAD_IOVA) {
+	if (b->iova < slot->payload_iova) {
 		return EIO;
 	}
-	uint64_t off = b->iova - VENUS_PAYLOAD_IOVA;
-	if (off > venus_hw.payload_bytes || req->input_bytes > venus_hw.payload_bytes - off) {
+	uint64_t off = b->iova - slot->payload_iova;
+	if (off > slot->payload_bytes || req->input_bytes > slot->payload_bytes - off) {
 		return EIO;
 	}
-	vm_offset_t dst = venus_hw.payload + (vm_offset_t)off;
+	vm_offset_t dst = slot->payload + (vm_offset_t)off;
 	if (req->input_bytes > 0) {
 		if (!req->input_addr) {
 			return EINVAL;
@@ -2596,6 +3047,9 @@ venus_enc_encode(struct venus_enc_session *s, const struct venus_enc_req *req)
 	uint32_t flags = 0;
 	if (req->flags & VENUS_FRAME_FLAG_EOS) {
 		flags |= VENUS_FLAG_EOS;
+		if (!req->input_bytes && !req->pts) {
+			flags |= VENUS_FLAG_TIMESTAMP_INVALID;
+		}
 		s->draining = true;
 	}
 	const struct venus_hfi_enc_etb empty = venus_enc_empty_buffer(s->session_id, b,
@@ -2605,24 +3059,26 @@ venus_enc_encode(struct venus_enc_session *s, const struct venus_enc_req *req)
 		return EIO;
 	}
 	s->input_busy[idx] = true;
-	if (venus_enc_pump(s) < 0) {
+	slot->last_activity_ns = venus_now_ns();
+	if (venus_enc_pump(slot) < 0) {
 		return EIO;
 	}
 	return 0;
 }
 
 static int
-venus_enc_dequeue(struct venus_enc_session *s, struct venus_enc_dequeue_req *req)
+venus_enc_dequeue(struct venus_slot *slot, struct venus_enc_dequeue_req *req)
 {
+	struct venus_enc_session *s = &slot->enc;
 	if (!s->active || !s->started) {
 		return EINVAL;
 	}
-	if (s->faulted || !venus_hw.payload) {
+	if (s->faulted || !slot->payload) {
 		return EIO;
 	}
 	unsigned timeout_ms = req->timeout_ms > 5000 ? 5000 : req->timeout_ms;
 	for (unsigned elapsed = 0; elapsed <= timeout_ms; elapsed++) {
-		if (venus_enc_pump(s) < 0) {
+		if (venus_enc_pump(slot) < 0) {
 			return EIO;
 		}
 		if (s->ready_count > 0 || s->eos_seen) {
@@ -2641,6 +3097,17 @@ venus_enc_dequeue(struct venus_enc_session *s, struct venus_enc_dequeue_req *req
 		return EAGAIN;
 	}
 	const struct venus_enc_frame_info *info = &s->ready[s->ready_head];
+	if (!info->filled && (info->flags & VENUS_FLAG_DROP_FRAME)) {
+		req->output_bytes = 0;
+		req->pts = (int64_t)info->pts;
+		req->flags = VENUS_FRAME_FLAG_DROP;
+		if (info->flags & VENUS_FLAG_EOS) {
+			req->flags |= VENUS_FRAME_FLAG_EOS;
+		}
+		s->ready_head = (s->ready_head + 1) % VENUS_READY_FRAMES;
+		s->ready_count--;
+		return 0;
+	}
 	if (info->tag >= s->plan.count) {
 		s->faulted = true;
 		return EIO;
@@ -2654,16 +3121,16 @@ venus_enc_dequeue(struct venus_enc_session *s, struct venus_enc_dequeue_req *req
 	if (!req->output_addr) {
 		return EINVAL;
 	}
-	if (b->iova < VENUS_PAYLOAD_IOVA) {
+	if (b->iova < slot->payload_iova) {
 		s->faulted = true;
 		return EIO;
 	}
-	uint64_t off = (uint64_t)(b->iova - VENUS_PAYLOAD_IOVA) + info->offset;
-	if (off > venus_hw.payload_bytes || info->filled > venus_hw.payload_bytes - off) {
+	uint64_t off = (uint64_t)(b->iova - slot->payload_iova) + info->offset;
+	if (off > slot->payload_bytes || info->filled > slot->payload_bytes - off) {
 		s->faulted = true;
 		return EIO;
 	}
-	vm_offset_t src = venus_hw.payload + (vm_offset_t)off;
+	vm_offset_t src = slot->payload + (vm_offset_t)off;
 	hakios_cache_invalidate(src, src + info->filled);
 	int err = copyout((const void *)src, (user_addr_t)req->output_addr, info->filled);
 	if (err) {
@@ -2685,6 +3152,9 @@ venus_enc_dequeue(struct venus_enc_session *s, struct venus_enc_dequeue_req *req
 	if (info->flags & VENUS_FLAG_CORRUPT) {
 		req->flags |= VENUS_FRAME_FLAG_CORRUPT;
 	}
+	if (info->flags & VENUS_FLAG_DROP_FRAME) {
+		req->flags |= VENUS_FRAME_FLAG_DROP;
+	}
 
 	uint32_t tag = info->tag;
 	s->ready_head = (s->ready_head + 1) % VENUS_READY_FRAMES;
@@ -2694,6 +3164,7 @@ venus_enc_dequeue(struct venus_enc_session *s, struct venus_enc_dequeue_req *req
 	if (venus_send(&venus_hw, fill.words)) {
 		s->output_queued[tag] = true;
 	}
+	slot->last_activity_ns = venus_now_ns();
 	return 0;
 }
 
@@ -2704,14 +3175,17 @@ venus_device_open(__unused dev_t dev, __unused int flags, __unused int type, __u
 }
 
 static int
-venus_device_close(__unused dev_t dev, __unused int flags, __unused int type, __unused struct proc *proc)
+venus_device_close(dev_t dev, __unused int flags, __unused int type, struct proc *proc)
 {
+	int caller_pid = proc ? proc_pid(proc) : 0;
 	lck_mtx_lock(&venus_lock);
-	if (venus_stream_state.active) {
-		venus_stream_teardown(&venus_stream_state);
-	}
-	if (venus_enc_state.active) {
-		venus_enc_teardown(&venus_enc_state);
+	struct venus_slot *slot = venus_slot_for_dev(dev);
+	if (slot && (!slot->owner_pid || slot->owner_pid == caller_pid)) {
+		if (slot->kind == VENUS_SLOT_DECODE) {
+			venus_stream_teardown(slot);
+		} else if (slot->kind == VENUS_SLOT_ENCODE) {
+			venus_enc_teardown(slot);
+		}
 	}
 	lck_mtx_unlock(&venus_lock);
 	return 0;
@@ -2735,47 +3209,62 @@ venus_device_read(__unused dev_t dev, struct uio *uio, __unused int flags)
 }
 
 static int
-venus_device_ioctl(__unused dev_t dev, u_long cmd, caddr_t arg, __unused int flags, __unused struct proc *proc)
+venus_device_ioctl(dev_t dev, u_long cmd, caddr_t arg, __unused int flags, struct proc *proc)
 {
 	int err = ENOTTY;
+	int caller_pid = proc ? proc_pid(proc) : 0;
 	lck_mtx_lock(&venus_lock);
+	struct venus_slot *slot = venus_slot_for_dev(dev);
+	if (!slot) {
+		lck_mtx_unlock(&venus_lock);
+		return ENXIO;
+	}
+	if (cmd != VENUS_IOC_CREATE_SESSION && cmd != VENUS_IOC_ENC_CREATE &&
+	    slot->kind != VENUS_SLOT_NONE && slot->owner_pid && slot->owner_pid != caller_pid) {
+		lck_mtx_unlock(&venus_lock);
+		return ESTALE;
+	}
 	switch (cmd) {
 	case VENUS_IOC_CREATE_SESSION:
-		err = arg ? venus_stream_create(&venus_stream_state, (struct venus_session_params *)arg) : EINVAL;
+		err = arg ? venus_stream_create(slot, (struct venus_session_params *)arg, caller_pid) : EINVAL;
 		break;
 	case VENUS_IOC_DECODE:
-		err = arg ? venus_stream_decode(&venus_stream_state, (const struct venus_decode_req *)arg) : EINVAL;
+		err = (arg && slot->kind == VENUS_SLOT_DECODE) ?
+		    venus_stream_decode(slot, (const struct venus_decode_req *)arg) : EINVAL;
 		break;
 	case VENUS_IOC_DEQUEUE:
-		err = arg ? venus_stream_dequeue(&venus_stream_state, (struct venus_dequeue_req *)arg) : EINVAL;
+		err = (arg && slot->kind == VENUS_SLOT_DECODE) ?
+		    venus_stream_dequeue(slot, (struct venus_dequeue_req *)arg) : EINVAL;
 		break;
 	case VENUS_IOC_FLUSH:
-		err = venus_stream_flush(&venus_stream_state);
+		err = slot->kind == VENUS_SLOT_DECODE ? venus_stream_flush(slot) : EINVAL;
 		break;
 	case VENUS_IOC_DRAIN:
-		err = venus_stream_drain(&venus_stream_state);
+		err = slot->kind == VENUS_SLOT_DECODE ? venus_stream_drain(slot) : EINVAL;
 		break;
 	case VENUS_IOC_DESTROY_SESSION:
-		if (venus_stream_state.active) {
-			venus_stream_teardown(&venus_stream_state);
+		if (slot->kind == VENUS_SLOT_DECODE) {
+			venus_stream_teardown(slot);
 		}
 		err = 0;
 		break;
 	case VENUS_IOC_ENC_CREATE:
-		err = arg ? venus_enc_create(&venus_enc_state, (struct venus_enc_params *)arg) : EINVAL;
+		err = arg ? venus_enc_create(slot, (struct venus_enc_params *)arg, caller_pid) : EINVAL;
 		break;
 	case VENUS_IOC_ENC_ENCODE:
-		err = arg ? venus_enc_encode(&venus_enc_state, (const struct venus_enc_req *)arg) : EINVAL;
+		err = (arg && slot->kind == VENUS_SLOT_ENCODE) ?
+		    venus_enc_encode(slot, (const struct venus_enc_req *)arg) : EINVAL;
 		break;
 	case VENUS_IOC_ENC_DEQUEUE:
-		err = arg ? venus_enc_dequeue(&venus_enc_state, (struct venus_enc_dequeue_req *)arg) : EINVAL;
+		err = (arg && slot->kind == VENUS_SLOT_ENCODE) ?
+		    venus_enc_dequeue(slot, (struct venus_enc_dequeue_req *)arg) : EINVAL;
 		break;
 	case VENUS_IOC_ENC_FLUSH:
-		err = venus_enc_flush(&venus_enc_state);
+		err = slot->kind == VENUS_SLOT_ENCODE ? venus_enc_flush(slot) : EINVAL;
 		break;
 	case VENUS_IOC_ENC_DESTROY:
-		if (venus_enc_state.active) {
-			venus_enc_teardown(&venus_enc_state);
+		if (slot->kind == VENUS_SLOT_ENCODE) {
+			venus_enc_teardown(slot);
 		}
 		err = 0;
 		break;
@@ -2798,9 +3287,25 @@ venus_publish_frame(uint8_t *frame)
 	int major = cdevsw_add(-1, &venus_cdevsw);
 	if (major >= 0) {
 		venus_probe_frame = frame;
-		if (devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "hakios-venus")) {
-			hakios_say("venus: device ready at %s\n", HAKIOS_VENUS_DEVICE);
+		void *nodes[VENUS_MAX_SESSIONS] = { 0 };
+		bool ok = true;
+		for (unsigned i = 0; i < VENUS_MAX_SESSIONS; i++) {
+			nodes[i] = i == 0 ?
+			    devfs_make_node(makedev(major, i), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "hakios-venus") :
+			    devfs_make_node(makedev(major, i), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "hakios-venus%u", i);
+			if (!nodes[i]) {
+				ok = false;
+				break;
+			}
+		}
+		if (ok) {
+			hakios_say("venus: device ready at %s (%u session slots)\n", HAKIOS_VENUS_DEVICE, VENUS_MAX_SESSIONS);
 			return true;
+		}
+		for (unsigned i = 0; i < VENUS_MAX_SESSIONS; i++) {
+			if (nodes[i]) {
+				devfs_remove(nodes[i]);
+			}
 		}
 		venus_probe_frame = NULL;
 		cdevsw_remove(major, &venus_cdevsw);
@@ -2881,6 +3386,15 @@ hakios_venus_init(void)
 		venus_hw = v;
 		venus_hw_packet = packet;
 		packet = NULL;
+		venus_fw_slot = slot;
+		venus_recovery_failures = 0;
+		venus_needs_recovery = false;
+		for (unsigned i = 0; i < VENUS_MAX_SESSIONS; i++) {
+			venus_slots[i].slot_index = i;
+			venus_slots[i].payload_iova = venus_slot_iova(i);
+			venus_slots[i].owner_pid = 0;
+			venus_slots[i].last_activity_ns = 0;
+		}
 		venus_streaming_ready = true;
 		published = venus_publish_frame(decoded ? frame : NULL);
 		if (!published) {
@@ -2900,4 +3414,7 @@ hakios_venus_init(void)
 		kfree_data(packet, VENUS_PACKET_WORDS * 4);
 	}
 	venus_firmware_free(&fw);
+	lck_mtx_lock(&venus_lock);
+	venus_idle_enabled = published;
+	lck_mtx_unlock(&venus_lock);
 }

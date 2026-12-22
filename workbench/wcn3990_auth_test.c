@@ -43,7 +43,7 @@ static uint32_t current_command, current_descriptor;
 static unsigned completion_delay_ms;
 static uint64_t command_time_us;
 static bool give_completion, give_peer, give_start, give_delete, give_assoc_confirm, rx_first;
-static unsigned suppressed_replies, start_status, assoc_status, tx_status, confirm_status;
+static unsigned suppressed_replies, start_status, assoc_status, tx_status, confirm_status, unacked_frames;
 
 static uint64_t now_us(void) { return time_us; }
 static void sleep_ms(unsigned ms) { time_us += ms * 1000; }
@@ -71,8 +71,13 @@ tx_complete(uint32_t descriptor)
 {
 	uint8_t body[20] = { 0 };
 	uint8_t *p = wcn3990_put_tlv(body, WMI_TAG_MGMT_TX_COMPLETE, 16);
+	uint32_t status = tx_status;
+	if (descriptor == current_descriptor && unacked_frames != 0) {
+		unacked_frames--;
+		status = WCN3990_MGMT_TX_NO_ACK;
+	}
 	wcn3990_wmi_put32(p, descriptor);
-	wcn3990_wmi_put32(p + 4, tx_status);
+	wcn3990_wmi_put32(p + 4, status);
 	wcn3990_auth_wmi_event(WCN3990_WMI_MGMT_TX_COMPLETE, body, sizeof(body));
 }
 
@@ -222,7 +227,7 @@ reset(void)
 	wcn3990_dma.sync_delete = wcn3990_dma.peer_assoc_conf = false;
 	commands = 0;
 	current_command = 0;
-	suppressed_replies = start_status = assoc_status = tx_status = confirm_status = 0;
+	suppressed_replies = start_status = assoc_status = tx_status = confirm_status = unacked_frames = 0;
 	wcn3990_sta.vdev_wait = 0;
 	polling = 0;
 	time_us = 0;
@@ -269,6 +274,29 @@ main(void)
 	tx_status = 1;
 	assert(wcn3990_join_probe(&ap, true, 0x52) == EIO && commands == 6 && wcn3990_auth.aid == 0);
 	assert(!wcn3990_auth.pending && wcn3990_auth.exchange == WCN3990_MLME_IDLE);
+	reset();
+	suppressed_replies = unacked_frames = 1;
+	assert(wcn3990_join_probe(&ap, true, 0x52) == 0 && commands == 7 && wcn3990_auth.aid == 0x123);
+	assert(time_us >= 25000 + WCN3990_MLME_RETRY_MS * 1000u);
+	reset();
+	rx_first = false;
+	unacked_frames = 2;
+	assert(wcn3990_join_probe(&ap, true, 0x52) == 0 && commands == 8 && wcn3990_auth.aid == 0x123);
+	reset();
+	suppressed_replies = unacked_frames = 3;
+	assert(wcn3990_join_probe(&ap, true, 0x52) == 0 && commands == 9 && wcn3990_auth.aid == 0x123);
+	assert(time_us >= 25000 + 7u * WCN3990_MLME_RETRY_MS * 1000u);
+	reset();
+	suppressed_replies = unacked_frames = WCN3990_MLME_NO_ACK_TRIES;
+	assert(wcn3990_join_probe(&ap, true, 0x52) == EIO && commands == 5 + WCN3990_MLME_NO_ACK_TRIES &&
+	    wcn3990_auth.aid == 0);
+	assert(time_us >= 25000 + 31u * WCN3990_MLME_RETRY_MS * 1000u);
+	assert(!wcn3990_auth.pending && wcn3990_auth.exchange == WCN3990_MLME_IDLE && !wcn3990_sta.scan_blocked);
+	reset();
+	suppressed_replies = 2;
+	unacked_frames = 1;
+	rx_first = true;
+	assert(wcn3990_join_probe(&ap, true, 0x52) == 0 && commands == 8 && wcn3990_auth.aid == 0x123);
 	reset();
 	give_completion = false;
 	assert(wcn3990_join_probe(&ap, true, 0x52) == ETIMEDOUT && commands == 6 && wcn3990_auth.pending);

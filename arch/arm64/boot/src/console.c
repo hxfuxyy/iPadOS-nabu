@@ -10,8 +10,12 @@ put_char(char c)
 {
 	char16 w[3] = { 0, 0, 0 };
 
-	if (log_len < sizeof(log_buf) - 1) {
-		log_buf[log_len++] = c;
+	uint32_t at = __atomic_load_n(&log_len, __ATOMIC_RELAXED);
+	while (at < sizeof(log_buf) - 1) {
+		if (__atomic_compare_exchange_n(&log_len, &at, at + 1, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+			log_buf[at] = c;
+			break;
+		}
 	}
 	if (ST->con_out != NULL && !screen_quiet) {
 		if (c == '\n') {
@@ -83,6 +87,17 @@ clean_dcache(uint64_t start, uint64_t end)
 	uint64_t line = 4ULL << ((READ_SYSREG(CTR_EL0) >> 16) & 0xF);
 	for (uint64_t p = start & ~(line - 1); p < end; p += line) {
 		__asm__ volatile ("dc cvac, %0" : : "r" (p) : "memory");
+	}
+	__asm__ volatile ("dsb sy" ::: "memory");
+}
+
+
+static void
+invalidate_dcache(uint64_t start, uint64_t end)
+{
+	uint64_t line = 4ULL << ((READ_SYSREG(CTR_EL0) >> 16) & 0xF);
+	for (uint64_t p = start & ~(line - 1); p < end; p += line) {
+		__asm__ volatile ("dc ivac, %0" : : "r" (p) : "memory");
 	}
 	__asm__ volatile ("dsb sy" ::: "memory");
 }

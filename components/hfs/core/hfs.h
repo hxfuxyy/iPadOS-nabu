@@ -198,6 +198,8 @@ typedef struct {
 /* This structure describes the HFS specific mount structure data. */
 typedef struct hfsmount {
 	u_int32_t     hfs_flags;              /* see below */
+	u_int32_t     hfs_stale_attrs[16];
+	unsigned      hfs_stale_attr_count;
 
 	/* Physical Description */
 	u_int32_t     hfs_logical_block_size;	/* Logical block size of the disk as reported by ioctl(DKIOCGETBLOCKSIZE), always a multiple of 512 */
@@ -903,6 +905,7 @@ extern u_int32_t  GetFileInfo(ExtendedVCB *vcb, u_int32_t dirid, const char *nam
 						   struct cat_attr *fattr, struct cat_fork *forkinfo);
 
 extern void hfs_remove_orphans(struct hfsmount *);
+extern void hfs_remove_stale_attrs(struct hfsmount *);
 
 u_int32_t GetLogicalBlockSize(struct vnode *vp);
 

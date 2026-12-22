@@ -125,16 +125,11 @@ traceLine(const char * format, ...)
 OSDefineMetaClassAndStructors(MiniIOSurface, OSObject);
 
 /*
- * The memory of the big surfaces is kept when they go, a few pieces of it, and given to the
- * next surface of the same size. CoreAnimation makes a surface of the whole display for every
- * frame and frees one: 14 MB got, cleared, entered into the kernel's map and taken out of it
- * again, sixty times a second -- 2.8 ms to make and 2 ms to free each, a quarter of the time
- * there is for a frame, on the thread that draws it. A piece that is kept is cleared again
- * before it is given out: a new surface is all zeroes, whoever makes it. The clearing is done
- * by the display's driver between two frames (MiniIOSurfaceClearKept(): while it copies a
- * frame to the panel the memory is busy enough, and the copy took half as long again when
- * this ran beside it), or a moment later by a thread of this file's if no frames are going
- * out, or by whoever asks for the memory if that comes first.
+ * The memory of big surfaces is kept when they are freed (a few pieces) and given to the next
+ * surface of the same size. CoreAnimation makes and frees a full-display surface every frame: 14
+ * MB, 2.8 ms to make and 2 ms to free. A kept piece is zeroed again before reuse: by the display
+ * driver between frames (MiniIOSurfaceClearKept()), by a thread here when no frames go out, or by
+ * the next requester, whichever comes first.
  */
 #define SURFACE_KEEP_FROM       (4u << 20)
 #define SURFACE_KEPT            8
@@ -154,9 +149,9 @@ static uint32_t         gSurfacesGivenAgain;
 static TUNABLE(uint32_t, gSurfaceClear, "surf_clear", 1);
 
 /*
- * Zeroes the processor wrote are in its cache, dirty, until they are written back: the GPU then draws into the memory
- * underneath, and the display's driver cleans and invalidates the surface before it copies it out -- which could write
- * those zeroes back OVER the GPU's frame. Memory a surface gets is written back to memory as soon as it has been zeroed.
+ * Zeroes written by the CPU sit dirty in its cache, and the display driver's clean and invalidate
+ * before scanout could write them back over the GPU's frame. So new surface memory is cleaned to
+ * RAM right after zeroing.
  */
 static void
 surfaceMemoryWriteBack(const void * from, vm_size_t bytes)
@@ -503,10 +498,9 @@ surfaceMemory(vm_size_t bytes, bool scanout, bool &poolBacked)
 }
 
 /*
- * A surface is gone: its memory is kept for the next, if it is big and nobody else has it. When
- * all the places are taken, it takes the place of the piece kept longest: pieces of a size nobody
- * asks for again (a big picture made once) once stayed there for good, and then no frame's memory
- * was kept any more -- each made afresh and freed (2 to 4 ms, and 1 to 2) instead of 0.3 and 0.05.
+ * A freed surface's memory is kept for the next one if it is big and not shared. When every place
+ * is taken it replaces the oldest kept piece; otherwise pieces of a size never asked for again
+ * stayed forever and nothing else could be kept.
  */
 static void
 surfaceMemoryBack(IOBufferMemoryDescriptor * memory)
@@ -1814,7 +1808,7 @@ IOSurfaceRootUserClient::methodLookupFromPort(IOExternalMethodArguments * args)
 	if (ret != kIOReturnSuccess || right == NULL || right->surface == NULL) {
 		static unsigned said;
 
-		if (said++ < 48) {
+		if (args->scalarInput[0] != 0 && said++ < 48) {
 			char procname[32] = "?";
 
 			proc_selfname(procname, sizeof(procname));

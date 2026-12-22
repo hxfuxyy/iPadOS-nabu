@@ -5,6 +5,7 @@
 
 #include "../drivers/board/venus_decode.h"
 #include "../drivers/board/smmu.h"
+#include "../components/videotoolbox/venus_enc_util.h"
 
 static void
 test_dma_tables(void)
@@ -247,6 +248,8 @@ test_streaming_pts_tags_and_resize(void)
 	assert(VENUS_FLAG_CODECCONFIG == 0x80);
 	const uint64_t pts = 0x0000000512345678ULL;
 	const uint32_t flags = VENUS_FLAG_END_OF_FRAME | VENUS_FLAG_SYNCFRAME;
+	assert(flags == 0x30);
+	assert(VENUS_FLAG_CODECCONFIG == 0x80);
 	const struct venus_hfi_etb etb = venus_empty_buffer_ex(7, &plan_720p.buffer[1], 4096, pts, flags, 77);
 	assert(etb.words[2] == 7);
 	assert(etb.words[3] == 5);
@@ -377,11 +380,17 @@ test_v4_buffer_config(void)
 static void
 test_seq_change_and_flags(void)
 {
+	assert(venus_dims_valid(96, 96));
+	assert(venus_dims_valid(854, 480));
 	assert(venus_dims_valid(1920, 1080));
 	assert(venus_dims_valid(3840, 2160));
 	assert(venus_dims_valid(2160, 3840));
 	assert(venus_dims_valid(4096, 2304));
+	assert(!venus_dims_valid(2, 2));
 	assert(!venus_dims_valid(15, 1080));
+	assert(!venus_dims_valid(64, 64));
+	assert(!venus_dims_valid(95, 96));
+	assert(!venus_dims_valid(5120, 1160));
 	assert(!venus_dims_valid(4096, 4096));
 	assert(!venus_dims_valid(8192, 1080));
 
@@ -444,6 +453,8 @@ static void
 test_h264_encode_hfi_and_buffers(void)
 {
 	assert(HFI_SESSION_TYPE_ENC == 1 && VENUS_ENCODER == 1);
+	assert(VENUS_H264_LEVEL_3 == 0x100 && VENUS_H264_LEVEL_31 == 0x200 &&
+	    VENUS_H264_LEVEL_32 == 0x400 && VENUS_H264_LEVEL_4 == 0x800);
 	assert(venus_h264_level_for_dims(1280, 720, 30) == VENUS_H264_LEVEL_31);
 	assert(venus_h264_level_for_dims(1920, 1080, 30) == VENUS_H264_LEVEL_4);
 	assert(venus_h264_level_for_dims(1920, 1080, 60) == VENUS_H264_LEVEL_42);
@@ -460,6 +471,7 @@ test_h264_encode_hfi_and_buffers(void)
 	const uint32_t exp_pl[] = { 28, 0x11001, 11, 1, 0x1005, 4, 0x800 };
 	const uint32_t exp_rc[] = { 24, 0x11001, 11, 1, 0x2005004, 0x1000005 };
 	const uint32_t exp_br[] = { 28, 0x11001, 11, 1, 0x2006001, 8000000, 0 };
+	const uint32_t exp_max_br[] = { 28, 0x11001, 11, 1, 0x2006007, 8000000, 0 };
 	const uint32_t exp_intra[] = { 28, 0x11001, 11, 1, 0x2006003, 59, 0 };
 	const uint32_t exp_idr[] = { 24, 0x11001, 11, 1, 0x2006002, 1 };
 	const uint32_t exp_seq[] = { 24, 0x11001, 11, 1, 0x2006008, 1 };
@@ -472,6 +484,7 @@ test_h264_encode_hfi_and_buffers(void)
 	assert(memcmp(cfg.profile_level, exp_pl, sizeof(exp_pl)) == 0);
 	assert(memcmp(cfg.rate_control, exp_rc, sizeof(exp_rc)) == 0);
 	assert(memcmp(cfg.bitrate, exp_br, sizeof(exp_br)) == 0);
+	assert(memcmp(cfg.max_bitrate, exp_max_br, sizeof(exp_max_br)) == 0);
 	assert(memcmp(cfg.intra_period, exp_intra, sizeof(exp_intra)) == 0);
 	assert(memcmp(cfg.idr_period, exp_idr, sizeof(exp_idr)) == 0);
 	assert(memcmp(cfg.seq_hdr, exp_seq, sizeof(exp_seq)) == 0);
@@ -483,6 +496,8 @@ test_h264_encode_hfi_and_buffers(void)
 	assert(memcmp(base_cfg.entropy, exp_cavlc, sizeof(exp_cavlc)) == 0);
 	assert(base_cfg.framerate[6] == (30u << 16));
 	assert(base_cfg.bitrate[5] == 4000000u);
+	assert(base_cfg.max_bitrate[5] == 6000000u);
+	assert(base_cfg.profile_level[6] == VENUS_H264_LEVEL_31);
 	assert(base_cfg.rate_control[5] == VENUS_RC_VBR_CFR);
 
 	const struct venus_hfi_request_sync sync = venus_enc_request_sync(11);
@@ -543,6 +558,17 @@ test_h264_encode_hfi_and_buffers(void)
 	assert((einfo.flags & VENUS_FLAG_SYNCFRAME) != 0);
 
 	fbd[VENUS_ENC_FBD_FILLED] = 0;
+	fbd[VENUS_ENC_FBD_FLAGS] = VENUS_FLAG_DROP_FRAME;
+	assert(venus_enc_fill_done(fbd, 18, &plan, &einfo) == 0);
+	assert((einfo.flags & VENUS_FLAG_DROP_FRAME) != 0 && einfo.pts == pts);
+
+	fbd[VENUS_ENC_FBD_FILLED] = 32;
+	fbd[VENUS_ENC_FBD_FLAGS] = VENUS_FLAG_CODECCONFIG;
+	fbd[VENUS_ENC_FBD_PICTYPE] = 0;
+	assert(venus_enc_fill_done(fbd, 18, &plan, &einfo) == 1);
+	assert((einfo.flags & VENUS_FLAG_CODECCONFIG) != 0 && !(einfo.flags & VENUS_FLAG_SYNCFRAME));
+
+	fbd[VENUS_ENC_FBD_FILLED] = 0;
 	fbd[VENUS_ENC_FBD_FLAGS] = VENUS_FLAG_EOS;
 	assert(venus_enc_fill_done(fbd, 18, &plan, &einfo) == 0);
 	assert((einfo.flags & VENUS_FLAG_EOS) != 0);
@@ -565,6 +591,231 @@ test_h264_encode_hfi_and_buffers(void)
 	    VENUS_IOC_ENC_DEQUEUE != 0 && VENUS_IOC_ENC_FLUSH != 0 && VENUS_IOC_ENC_DESTROY != 0);
 }
 
+static void
+test_encode_annexb_and_nv12_pack(void)
+{
+	struct venus_annexb_scan scan;
+	venus_annexb_scan_nals(venus_probe_idr, sizeof(venus_probe_idr), &scan);
+	assert(scan.sps != NULL && scan.sps_len == 22 && (scan.sps[0] & 0x1fu) == 7);
+	assert(scan.pps != NULL && scan.pps_len == 4 && (scan.pps[0] & 0x1fu) == 8);
+	assert(scan.has_idr && scan.has_vcl);
+	assert(scan.avcc_bytes == 4 + (sizeof(venus_probe_idr) - 37));
+
+	uint8_t avcc[256];
+	size_t written = 0;
+	assert(!venus_annexb_to_avcc(venus_probe_idr, sizeof(venus_probe_idr), avcc, scan.avcc_bytes - 1, &written));
+	assert(venus_annexb_to_avcc(venus_probe_idr, sizeof(venus_probe_idr), avcc, sizeof(avcc), &written));
+	assert(written == scan.avcc_bytes);
+	uint32_t nal_len = ((uint32_t)avcc[0] << 24) | ((uint32_t)avcc[1] << 16) |
+	    ((uint32_t)avcc[2] << 8) | avcc[3];
+	assert(nal_len == sizeof(venus_probe_idr) - 37);
+	assert(avcc[4] == 0x65);
+	assert(memcmp(avcc + 4, venus_probe_idr + 37, nal_len) == 0);
+
+	const uint8_t config_only[] = {
+		0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x1f, 0x00,
+		0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x0f, 0xc8, 0x00, 0x00,
+	};
+	venus_annexb_scan_nals(config_only, sizeof(config_only), &scan);
+	assert(scan.sps_len == 4 && scan.pps_len == 4 && scan.avcc_bytes == 0 && !scan.has_idr && !scan.has_vcl);
+
+	const uint8_t config_and_sei[] = {
+		0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x1f,
+		0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x0f, 0xc8,
+		0x00, 0x00, 0x00, 0x01, 0x06, 0x05, 0x01, 0x80,
+	};
+	venus_annexb_scan_nals(config_and_sei, sizeof(config_and_sei), &scan);
+	assert(scan.sps_len == 4 && scan.pps_len == 4 && scan.avcc_bytes == 8 && !scan.has_idr && !scan.has_vcl);
+
+	const uint8_t p_slice[] = { 0x00, 0x00, 0x01, 0x41, 0x9a, 0x01, 0x02, 0x00 };
+	venus_annexb_scan_nals(p_slice, sizeof(p_slice), &scan);
+	assert(!scan.sps && !scan.pps && !scan.has_idr && scan.has_vcl && scan.avcc_bytes == 8);
+	assert(venus_annexb_to_avcc(p_slice, sizeof(p_slice), avcc, sizeof(avcc), &written));
+	assert(written == 8 && avcc[3] == 4 && avcc[4] == 0x41 && avcc[7] == 0x02);
+
+	const uint32_t w = 20, h = 18;
+	const uint32_t stride = venus_nv12_stride(w);
+	const uint32_t scanlines = venus_nv12_scanlines(h);
+	const uint32_t frame_bytes = venus_nv12_frame_bytes(w, h);
+	assert(stride == 128 && scanlines == 32 && frame_bytes == 128u * (32u + 16u));
+	uint8_t src_y[18 * 24], src_uv[9 * 24];
+	memset(src_y, 0x55, sizeof(src_y));
+	memset(src_uv, 0x66, sizeof(src_uv));
+	uint8_t *dst = malloc(frame_bytes);
+	assert(dst != NULL);
+	memset(dst, 0xaa, frame_bytes);
+	assert(venus_pack_nv12(src_y, 24, src_uv, 24, w, h, stride, scanlines, dst, frame_bytes));
+	assert(dst[0] == 0x55 && dst[w - 1] == 0x55 && dst[w] == 0x00 && dst[stride - 1] == 0x00);
+	assert(dst[(h - 1) * stride + w - 1] == 0x55 && dst[h * stride] == 0x00);
+	const uint8_t *dst_uv = dst + stride * scanlines;
+	assert(dst_uv[0] == 0x66 && dst_uv[w - 1] == 0x66 && dst_uv[w] == 0x80 && dst_uv[stride - 1] == 0x80);
+	assert(dst_uv[9 * stride] == 0x80 && dst_uv[15 * stride + stride - 1] == 0x80);
+	assert(!venus_pack_nv12(src_y, 24, src_uv, 24, w, h, stride, scanlines, dst, frame_bytes - 1));
+	assert(!venus_pack_nv12(src_y, 24, src_uv, 24, w, h, 0, scanlines, dst, frame_bytes));
+	assert(!venus_pack_nv12(src_y, 16, src_uv, 24, w, h, stride, scanlines, dst, frame_bytes));
+	free(dst);
+
+	assert(venus_h264_profile_from_level_name("H264_Baseline_AutoLevel") == 1);
+	assert(venus_h264_profile_from_level_name("H264_ConstrainedBaseline_AutoLevel") == 1);
+	assert(venus_h264_profile_from_level_name("H264_Main_4_1") == 2);
+	assert(venus_h264_profile_from_level_name("H264_Extended_5_0") == 2);
+	assert(venus_h264_profile_from_level_name("H264_High_AutoLevel") == 3);
+	assert(venus_h264_profile_from_level_name("H264_ConstrainedHigh_AutoLevel") == 3);
+	assert(venus_h264_profile_from_level_name("HEVC_Main_AutoLevel") == 0);
+	assert(venus_h264_profile_from_level_name("") == 0);
+	assert(venus_h264_profile_from_level_name(NULL) == 0);
+}
+
+static void
+test_multi_session_slots(void)
+{
+	assert(VENUS_MAX_SESSIONS == 2);
+	assert(venus_slot_iova(0) == VENUS_PAYLOAD_IOVA);
+	assert(venus_slot_iova(1) == VENUS_PAYLOAD_IOVA + VENUS_PAYLOAD_LIMIT);
+	assert((venus_slot_iova(1) & (VENUS_SMMU_BLOCK - 1)) == 0);
+	assert(venus_slot_iova(0) + VENUS_PAYLOAD_LIMIT == venus_slot_iova(1));
+	assert(venus_slot_iova(1) + VENUS_PAYLOAD_LIMIT <= 0x40000000u);
+
+	uint32_t reply_s0[] = {
+		180, 0x221009, 10, 1, 0x202001,
+		0x1000005, 8192, 0, 0, 0, 1, 1, 256,
+		2, 49152, 0, 2, 1, 1, 1, 4096,
+		1, 32768, 0, 1, 1, 1, 1, 256,
+		3, 36864, 0, 2, 1, 1, 1, 65536,
+		0xb, 1024, 0, 0, 0, 1, 1, 4096,
+	};
+	uint32_t reply_s1[] = {
+		180, 0x221009, 11, 1, 0x202001,
+		0x1000005, 8192, 0, 0, 0, 1, 1, 256,
+		2, 49152, 0, 2, 1, 1, 1, 4096,
+		1, 32768, 0, 1, 1, 1, 1, 256,
+		3, 36864, 0, 2, 1, 1, 1, 65536,
+		0xb, 1024, 0, 0, 0, 1, 1, 4096,
+	};
+	const unsigned words = sizeof(reply_s0) / sizeof(reply_s0[0]);
+	struct venus_decode_plan p0, p1;
+	assert(venus_plan_decode_ex(&p0, reply_s0, words, 10, 16384, 0, 854, 480));
+	assert(venus_plan_decode_ex(&p1, reply_s1, words, 11, 16384, 0, 1920, 1080));
+	venus_plan_rebase(&p0, venus_slot_iova(0));
+	venus_plan_rebase(&p1, venus_slot_iova(1));
+
+	assert(p0.buffer[0].iova == venus_slot_iova(0));
+	assert(p1.buffer[0].iova == venus_slot_iova(1));
+	for (unsigned i = 0; i < p0.count; i++) {
+		assert(p0.buffer[i].iova >= venus_slot_iova(0));
+		assert(p0.buffer[i].iova + p0.buffer[i].size <= venus_slot_iova(1));
+	}
+	for (unsigned i = 0; i < p1.count; i++) {
+		assert(p1.buffer[i].iova >= venus_slot_iova(1));
+		assert(p1.buffer[i].iova + p1.buffer[i].size <= venus_slot_iova(1) + VENUS_PAYLOAD_LIMIT);
+		if (p1.buffer[i].alignment) {
+			assert((p1.buffer[i].iova & (p1.buffer[i].alignment - 1)) == 0);
+		}
+		if (p1.buffer[i].extra_size) {
+			assert(p1.buffer[i].extra_iova >= venus_slot_iova(1));
+			assert((p1.buffer[i].extra_iova & (p1.buffer[i].extra_alignment - 1)) == 0);
+		}
+	}
+	assert(venus_decode_plan_fits(&p1, &p0));
+	assert(!venus_decode_plan_fits(&p0, &p1));
+}
+
+static void
+test_requeue_and_eviction_policy(void)
+{
+	assert(venus_fbd_should_requeue(false, false, false));
+	assert(!venus_fbd_should_requeue(true, false, false));
+	assert(!venus_fbd_should_requeue(false, true, false));
+	assert(!venus_fbd_should_requeue(false, false, true));
+	assert(!venus_fbd_should_requeue(true, true, false));
+	assert(!venus_fbd_should_requeue(true, false, true));
+	assert(!venus_fbd_should_requeue(false, true, true));
+	assert(!venus_fbd_should_requeue(true, true, true));
+
+	assert(venus_is_tiny_thumbnail(128, 128));
+	assert(venus_is_tiny_thumbnail(256, 256));
+	assert(venus_is_tiny_thumbnail(320, 240));
+	assert(!venus_is_tiny_thumbnail(640, 360));
+	assert(!venus_is_tiny_thumbnail(854, 480));
+	assert(!venus_is_tiny_thumbnail(1280, 720));
+	assert(!venus_is_tiny_thumbnail(1920, 1080));
+
+	const uint64_t p480 = 854ULL * 480ULL;
+	const uint64_t p720 = 1280ULL * 720ULL;
+	const uint64_t p1080 = 1920ULL * 1080ULL;
+
+	struct venus_evict_candidate paused_preview[] = {
+		{ .eligible = true, .is_encoder = false, .pixels = p480, .idle_ns = VENUS_IDLE_EVICT_NS, .submitted = 1 },
+		{ .eligible = true, .is_encoder = false, .pixels = p1080, .idle_ns = 10000000ULL, .submitted = 120 },
+	};
+	assert(venus_pick_eviction_victim(paused_preview, 2, p1080, false, VENUS_IDLE_EVICT_NS) == 0);
+
+	struct venus_evict_candidate both_active[] = {
+		{ .eligible = true, .is_encoder = false, .pixels = p1080, .idle_ns = 10000000ULL, .submitted = 30 },
+		{ .eligible = true, .is_encoder = false, .pixels = p720, .idle_ns = 20000000ULL, .submitted = 40 },
+	};
+	assert(venus_pick_eviction_victim(both_active, 2, p1080, false, VENUS_IDLE_EVICT_NS) == -1);
+
+	struct venus_evict_candidate one_frame_preview[] = {
+		{ .eligible = true, .is_encoder = false, .pixels = p1080, .idle_ns = 5000000ULL, .submitted = 50 },
+		{ .eligible = true, .is_encoder = false, .pixels = p480, .idle_ns = 50000000ULL, .submitted = 1 },
+	};
+	assert(venus_pick_eviction_victim(one_frame_preview, 2, p1080, false, VENUS_IDLE_EVICT_NS) == 1);
+
+	struct venus_evict_candidate encoder_protected[] = {
+		{ .eligible = true, .is_encoder = true, .pixels = p1080, .idle_ns = 10000000000ULL, .submitted = 0 },
+		{ .eligible = false, .is_encoder = false, .pixels = p480, .idle_ns = 10000000000ULL, .submitted = 1 },
+	};
+	assert(venus_pick_eviction_victim(encoder_protected, 2, p1080, false, VENUS_IDLE_EVICT_NS) == -1);
+
+	struct venus_evict_candidate tie_break[] = {
+		{ .eligible = true, .is_encoder = false, .pixels = p1080, .idle_ns = 800000000ULL, .submitted = 10 },
+		{ .eligible = true, .is_encoder = false, .pixels = p480, .idle_ns = 800000000ULL, .submitted = 10 },
+	};
+	assert(venus_pick_eviction_victim(tie_break, 2, p720, false, VENUS_IDLE_EVICT_NS) == 1);
+
+	struct venus_evict_candidate idle_vs_active_for_enc[] = {
+		{ .eligible = true, .is_encoder = false, .pixels = p480, .idle_ns = VENUS_PREVIEW_EVICT_NS, .submitted = 1 },
+		{ .eligible = true, .is_encoder = false, .pixels = p1080, .idle_ns = VENUS_KERNEL_IDLE_EVICT_NS, .submitted = 100 },
+	};
+	assert(venus_pick_eviction_victim(idle_vs_active_for_enc, 2, p1080, true, VENUS_KERNEL_IDLE_EVICT_NS) == 1);
+}
+
+static void
+test_seq_change_resume_and_output_order(void)
+{
+	const struct venus_hfi_output_order order = venus_output_order(9, VENUS_OUTPUT_ORDER_DECODE);
+	const uint32_t expected[] = { 24, VENUS_SESSION_SET_PROPERTY, 9, 1, 0x1203005, 0x1000002 };
+	assert(memcmp(order.words, expected, sizeof(expected)) == 0);
+	assert(order.words[0] == sizeof(order.words));
+	assert(VENUS_OUTPUT_ORDER_DECODE != VENUS_OUTPUT_ORDER_DISPLAY);
+
+	uint32_t live_pkt[] = {
+		64, VENUS_EVENT_NOTIFY, 7, VENUS_EVENT_SEQUENCE_CHANGED, 16777217, 3,
+		VENUS_FRAME_SIZE, VENUS_BUFFER_OUTPUT, 1088, 1088,
+		VENUS_VDEC_PIXEL_BITDEPTH, VENUS_BUFFER_OUTPUT, VENUS_BITDEPTH_8,
+		VENUS_VDEC_PIC_STRUCT, 1,
+	};
+	struct venus_seq_change seq;
+	venus_parse_seq_changed(live_pkt, sizeof(live_pkt) / sizeof(live_pkt[0]), &seq);
+	assert(seq.has_size && seq.width == 1088 && seq.height == 1088);
+	assert(live_pkt[4] == VENUS_SEQUENCE_SUFFICIENT);
+	assert(venus_seq_change_step(live_pkt[4], &seq) == VENUS_SEQ_RESUME);
+	assert(venus_seq_change_step(VENUS_SEQUENCE_INSUFFICIENT, &seq) == VENUS_SEQ_REALLOC);
+	assert(venus_seq_change_step(0, &seq) == VENUS_SEQ_REJECT);
+	assert(venus_seq_change_step(VENUS_SEQUENCE_SUFFICIENT + 7, &seq) == VENUS_SEQ_REJECT);
+
+	struct venus_seq_change ten_bit = seq;
+	ten_bit.bit_depth = 2;
+	assert(venus_seq_change_step(VENUS_SEQUENCE_SUFFICIENT, &ten_bit) == VENUS_SEQ_REJECT);
+	struct venus_seq_change tiny = seq;
+	tiny.width = 16;
+	tiny.height = 16;
+	assert(venus_seq_change_step(VENUS_SEQUENCE_SUFFICIENT, &tiny) == VENUS_SEQ_REJECT);
+	struct venus_seq_change no_size = { 0 };
+	assert(venus_seq_change_step(VENUS_SEQUENCE_SUFFICIENT, &no_size) == VENUS_SEQ_RESUME);
+}
+
 int
 main(void)
 {
@@ -585,6 +836,10 @@ main(void)
 	test_v4_buffer_config();
 	test_seq_change_and_flags();
 	test_h264_encode_hfi_and_buffers();
+	test_encode_annexb_and_nv12_pack();
+	test_multi_session_slots();
+	test_requeue_and_eviction_policy();
+	test_seq_change_resume_and_output_order();
 	struct venus_hfi *hfi = calloc(1, sizeof(*hfi));
 	assert(hfi != NULL);
 	venus_hfi_init(hfi);

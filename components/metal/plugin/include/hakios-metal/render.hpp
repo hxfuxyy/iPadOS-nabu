@@ -371,6 +371,19 @@ uint32_t gmemNeeds(const Program& program, const RenderPass& pass);
 bool gmemTiles(GmemPlan* plan, const uint32_t area[4]);
 bool gmemShare(GmemPlan* plan, uint32_t touched);
 bool drawArea(const RenderPass& pass, const Draw& draw, uint32_t area[4]);
+
+struct Quad {
+    const uint8_t* matrix = nullptr;
+    const uint8_t* vertices = nullptr;
+    const uint8_t* indices = nullptr;
+    uint64_t vertexBytes = 0;
+    uint32_t stride = 0, indexSize = 0, width = 0, height = 0;
+    int64_t firstVertex = 0;
+    Viewport viewport{};
+};
+bool quadCovers(const Quad& quad);
+bool replacesTarget(const Program& program, const RenderPass& pass, const Draw& draw, const Bindings& vsBindings, Quad* quad);
+bool onlyColours(const Program& program, const Draw& draw);
 uint64_t tuneKeyOf(const RenderPass& pass);
 uint32_t drawnAttachments(const Program& program, const RenderPass& pass);
 bool gmemDrawOk(const Program& program, const RenderPass& pass, const Draw& draw, const Bindings& vsBindings, const Bindings& fsBindings, std::string* why);

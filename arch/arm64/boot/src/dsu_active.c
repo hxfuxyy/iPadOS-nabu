@@ -266,6 +266,15 @@ dsu_find_active(efi_block_io **userdata_out)
 
 #define APFS_NX_MAGIC 0x4253584Eu
 
+static void
+dsu_map_partition(struct dsu_map *map, uint64_t blocks)
+{
+	map->bytes = blocks * 4096;
+	map->n = 1;
+	map->extent[0].sector = 0;
+	map->extent[0].count = blocks * 8;
+}
+
 static int
 dsu_find_standalone(efi_block_io **system_out, efi_block_io **data_out)
 {
@@ -279,27 +288,17 @@ dsu_find_standalone(efi_block_io **system_out, efi_block_io **data_out)
 
 	memset(&dsu_maps, 0, sizeof(dsu_maps));
 	uint64_t super_blocks = super->media->last_block + 1;
-	uint64_t super_bytes = super_blocks * 4096;
-	dsu_maps.system.bytes = super_bytes;
-	dsu_maps.system.n = 1;
-	dsu_maps.system.extent[0].sector = 0;
-	dsu_maps.system.extent[0].count = super_blocks * 8;
+	dsu_map_partition(&dsu_maps.system, super_blocks);
 	*system_out = super;
 
 	efi_block_io *data = partition_named("userdata");
-	uint64_t data_bytes = 0;
 	*data_out = NULL;
 	if (data && data != super && data->media->block_size == 4096 &&
 	    data->media->last_block < ~0ULL / 4096) {
-		uint64_t data_blocks = data->media->last_block + 1;
-		data_bytes = data_blocks * 4096;
-		dsu_maps.data.bytes = data_bytes;
-		dsu_maps.data.n = 1;
-		dsu_maps.data.extent[0].sector = 0;
-		dsu_maps.data.extent[0].count = data_blocks * 8;
+		dsu_map_partition(&dsu_maps.data, data->media->last_block + 1);
 		*data_out = data;
 	}
 	print("standalone: APFS NXSB found on super (%d bytes); userdata (%d bytes)\n",
-	    super_bytes, data_bytes);
+	    dsu_maps.system.bytes, dsu_maps.data.bytes);
 	return 1;
 }

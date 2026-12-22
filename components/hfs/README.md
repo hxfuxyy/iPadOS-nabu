@@ -25,7 +25,12 @@ Writable mounts require the loader-authorized DSU block device and an
 unprotected, non-journaled HFS+ v4 or HFSX v5 volume. Dirty writable volumes
 run fsck-lite before HFS opens its metadata vnodes. It validates the
 extents overflow, catalog and attributes B-trees, then rebuilds the bitmap
-from the system and file forks and refreshes catalog counters. Update mounts,
+from the system and file forks and refreshes catalog counters. An extent of a
+user file, attribute fork or overflow record that lands on blocks another file
+already holds gets its own copy in free space, and the extent is pointed at it
+(up to 32 per mount); cross-links in system files still refuse the mount. A
+volume carrying the runtime Inconsistent mark is checked the same way, clean or
+not, and the mark is cleared when no tree node is damaged. Update mounts,
 content protection, journal replay and legacy HFS ioctl/fsctl controls are disabled.
 
 ## KPI/configuration changes and stubs
@@ -49,7 +54,7 @@ content protection, journal replay and legacy HFS ioctl/fsctl controls are disab
   protection-class hints without storing them. Legacy encoding kexts are not
   built; HFS+ Unicode tables/wrappers are compiled in core/.
 - A fresh mount enables the XNU extended-security fallback for HFS+ ACLs.
-  The vnode ioctl entry accepts the same advisory purgeable mark as ramfs
+  The vnode ioctl entry accepts the advisory purgeable mark the wallpaper store asks for
   and handles full and barrier fsync through HFS and the block device.
 - Rename supports `RENAME_EXCL` and `RENAME_SWAP`. Swap exchanges the catalog
   names of two files or two directories, keeping their CNIDs, data, children and
@@ -68,7 +73,7 @@ XNU_SRC=/path/to/xnu-nabu components/hfs/build.sh
 python3 workbench/hfs_check.py \
   --xnu /path/to/xnu-nabu \
   --kernel /path/to/xnu-nabu/BUILD/obj/mach.development.bcm2837 \
-  --kernel-command /path/to/xnu-nabu/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT/ramfs.o.json \
+  --kernel-command /path/to/xnu-nabu/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT/vfs_conf.o.json \
   --ld64 /path/to/xnu-nabu-deps/host/bin/ld64
 python3 workbench/hfs_image_test.py
 # Optional on a host that can handle a full 30 GiB image:
@@ -76,7 +81,7 @@ HFS_LARGE_TEST=1 python3 workbench/hfs_image_test.py
 ```
 
 Set XNU_SDK for a different Kernel.framework header directory's SDK root.
-The second check also recompiles every HFS unit with the **exact existing ramfs
+The second check also recompiles every HFS unit with the **exact existing vfs_conf
 compiler arguments**, changing only input/output and adding the SDK header path.
 It combines the HFS objects with `ld64 -r`, inventories undefined symbols against
 an existing kernel (including localized private externs), checks duplicate
@@ -155,13 +160,17 @@ the dirty header. A power cut during an active metadata transaction can
 still leave a partially applied operation.
 
 If fsck-lite finds damaged nodes, the kernel refuses the writable mount and
-init falls back to ramfs. The log reports `hfs: fsck-lite found N damaged nodes;
+init halts: RESET DATA in the boot menu starts the volume anew. The log reports `hfs: fsck-lite found N damaged nodes;
 volume kept read-only (data preserved)`. With `hfs=1 dsudata=1 ufs_write=1`,
 `hfs_wipe_damaged=1` explicitly allows fsck-lite to replace the DSU filesystem
 with an empty HFSX volume after it confirms B-tree damage. This discards access
-to the old filesystem's files. An existing Inconsistent flag alone still
-causes fallback.
+to the old filesystem's files. An Inconsistent mark on a volume whose trees
+are sound no longer stops the boot; with damaged nodes it still does.
+
+When the primary volume header is lost or damaged and the alternate is sane,
+the loader copies the alternate over it with the unmounted bit cleared, so the
+mount runs fsck-lite. With both headers damaged nothing is written.
 
 With `hfs=1 dsudata=1 hfs_repair=1`, init requests a read-only HFS+ mount at
 /private/var for diagnostics. Successful diagnostics skip seeding. If the
-damaged volume cannot mount, init falls back to ramfs.
+damaged volume cannot mount, init halts.

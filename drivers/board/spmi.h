@@ -49,11 +49,15 @@
 #define ARB_V8_TABLE_SIZE       0x8000UL
 #define ARB_V8_OBSERVER_CHANNEL 0x20UL
 #define ARB_V8_WRITE_CHANNEL    0x200UL
+#define ARB_V5_IRQ_ACCESS       0x100u
+#define ARB_V5_IRQ_CLEAR        0x108u
+#define ARB_IRQ_ACCESS_ENABLE   1u
 
 /* a channel's registers, in the observer block (reads) and in the channels block (writes) alike */
 #define CHANNEL_COMMAND         0x00
 #define CHANNEL_STATUS          0x08
 #define CHANNEL_WDATA0          0x10
+#define CHANNEL_WDATA1          0x14
 #define OBSERVER_DATA0          0x18
 #define OBSERVER_DATA1          0x1c
 #define STATUS_DONE             0x1
@@ -160,6 +164,36 @@ hakios_spmi_map_write(uint32_t n)
 	return ml_io_map(board->spmi.channels + ARB_WRITE_CHANNEL * n, ARB_WRITE_SIZE);
 }
 
+static inline bool
+hakios_spmi_irq_apid(const struct hakios_spmi *arb, uint32_t peripheral, uint32_t *apid)
+{
+	if (arb->version < ARB_VERSION_5 || arb->version >= ARB_VERSION_7 || arb->map) {
+		return false;
+	}
+	for (uint32_t n = arb->channels; n > 0; n--) {
+		uint32_t map = hakios_spmi_channel_map(arb, n - 1u);
+		if (SPMI_ID_OF(map) == peripheral && (map & ARB_CHANNEL_INTERRUPTS)) {
+			*apid = n - 1u;
+			return hakios_spmi_channel_owner(arb, *apid) == arb->system;
+		}
+	}
+	return false;
+}
+
+static inline bool
+hakios_spmi_mask_irq_delivery(vm_offset_t channel, uint8_t irqs)
+{
+	if (!channel) {
+		return false;
+	}
+	wr(channel + ARB_V5_IRQ_ACCESS, 0);
+	if (rd(channel + ARB_V5_IRQ_ACCESS) & ARB_IRQ_ACCESS_ENABLE) {
+		return false;
+	}
+	wr(channel + ARB_V5_IRQ_CLEAR, irqs);
+	return true;
+}
+
 /* what a transfer's status says went wrong, or NULL */
 static inline const char *
 hakios_spmi_problem(uint32_t status)
@@ -204,13 +238,30 @@ hakios_spmi_read(vm_offset_t channel, uint8_t reg, uint8_t *bytes, uint32_t coun
 	return problem;
 }
 
+static inline const char *
+hakios_spmi_write_bytes(vm_offset_t channel, uint8_t reg, const uint8_t *bytes, uint32_t count)
+{
+	uint32_t data[2] = { 0, 0 };
+
+	if (!count || count > sizeof(data) || count > 0x100u - reg) {
+		return SPMI_SAYS_FAILED;
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		data[i / 4] |= (uint32_t)bytes[i] << (8 * (i % 4));
+	}
+	wr(channel + CHANNEL_WDATA0, data[0]);
+	if (count > 4) {
+		wr(channel + CHANNEL_WDATA1, data[1]);
+	}
+	wr(channel + CHANNEL_COMMAND, COMMAND_WRITE | (uint32_t)reg << 4 | (count - 1));
+	return hakios_spmi_problem(hakios_spmi_wait(channel));
+}
+
 /* One write of one register, through a channel mapped for writing. The caller holds the bus. */
 static inline const char *
 hakios_spmi_write(vm_offset_t channel, uint8_t reg, uint8_t value)
 {
-	wr(channel + CHANNEL_WDATA0, value);
-	wr(channel + CHANNEL_COMMAND, COMMAND_WRITE | (uint32_t)reg << 4);
-	return hakios_spmi_problem(hakios_spmi_wait(channel));
+	return hakios_spmi_write_bytes(channel, reg, &value, 1);
 }
 
 #endif

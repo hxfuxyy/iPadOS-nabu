@@ -6,14 +6,14 @@ Work from the repository root. Prepare the [UEFI inputs](../arch/arm64/boot/uefi
 
 ## Unified build
 
-No Apple files are stored in this repository. `scripts/build-all.sh` downloads the official `iPad12,1` (24B119) IPSW from Apple's CDN and builds everything locally:
+No Apple files are stored in this repository. `scripts/build-all.sh` downloads the official `iPad12,1` (22G100) IPSW from Apple's CDN and builds everything locally:
 
 ```bash
 export TOUCH_FW=/path/to/novatek_nt36523_k82_fw01.bin
 bash scripts/build-all.sh --all
 ```
 
-`bash scripts/build-all.sh --help` lists the individual steps (`--fetch-ipsw`, `--kernel`, `--apfs`, `--boot-img`, `--apk`, `--uefi`), `--with-jb` to include Procursus, Sileo and TrollStore, and the environment variables it reads. The outputs are `build/system27-ipad.apfs` and `build/hakios.img`. To download only the IPSW:
+`bash scripts/build-all.sh --help` lists the individual steps (`--fetch-ipsw`, `--kernel`, `--apfs`, `--boot-img`, `--apk`, `--uefi`), `--with-jb` to include Procursus, Sileo and TrollStore, and the environment variables it reads. The outputs are `build/system18-ipad.apfs` and `build/hakios.img`. To download only the IPSW:
 
 ```bash
 bash darwin/tools/fetch-ipsw.sh ../ios27
@@ -49,11 +49,11 @@ python3 darwin/tools/fips26.py "$IOS/dyld-strip" \
   E05C14D4745AA088DBEEEC3C37C0934872C3FC2B009D9856816B3F624CAB637C \
   55F9D1DDDC388A35EEED07734F6BD0310D23E34119D9815DB0CC8F61A08ABABA
 
-BUILD=24B119 PRODUCT=iPad12,1 bash darwin/userland/inj26.sh
+BUILD=22G100 PRODUCT=iPad12,1 bash darwin/userland/inj26.sh
 bash darwin/userland/metal.sh
 bash darwin/userland/root26-darwin.sh
 LAUNCHDAEMONS="$IOS/jobs26" WORK="$IOS/image-tree-ipad" \
-  python3 darwin/tools/mkimage26.py --prune --metal "$PWD/build/system27-ipad.apfs"
+  python3 darwin/tools/mkimage26.py --prune --metal "$PWD/build/system18-ipad.apfs"
 
 IDENTITY="$IOS/DeviceTree.bin" arch/arm64/boot/build.sh
 mkdir -p build
@@ -64,4 +64,4 @@ python3 darwin/tools/mk-hakios-img.py \
   --root "$IOS/root26-dsu.apfs" -o build/hakios.img
 ```
 
-Reuse the same identity seed for that tablet on subsequent builds. Install the generated `build/system27-ipad.apfs` as DSU via `bash scripts/install-dsu.sh`, then boot `build/hakios.img` with `bash scripts/boot.sh` (see [Booting HakiOS on Nabu](booting-nabu.md)). The `WALLPAPER` variable selects the [first-boot wallpaper](ipados27-wallpaper.md).
+Reuse the same identity seed for that tablet on subsequent builds. Install the generated `build/system18-ipad.apfs` as DSU via `bash scripts/install-dsu.sh`, then boot `build/hakios.img` with `bash scripts/boot.sh` (see [Booting HakiOS on Nabu](booting-nabu.md)). The `WALLPAPER` variable selects the [first-boot wallpaper](ipados27-wallpaper.md).

@@ -40,6 +40,7 @@
 #include <vm/vm_kern_xnu.h>
 
 #include "kernel.h"
+#include "display_power.h"
 
 #define CHUNK_FRAMES    1024
 #define QUIET_MS        500
@@ -78,6 +79,14 @@ static struct audio_sink_entry audio_sink_stack[AUDIO_SINK_STACK_MAX];
 static uint32_t audio_sink_depth;
 static struct hakios_audio_clock audio_clock;
 static uint32_t clock_pending;
+
+static hakios_audio_sink_t usb_audio_sink;
+static hakios_audio_source_t usb_audio_source;
+static struct hakios_audio_clock usb_audio_clock;
+static uint32_t usb_clock_pending;
+static struct hakios_usb_audio_info usb_audio_info;
+static uint32_t usb_volume_below, usb_volume_generation;
+static bool usb_volume_muted;
 
 static uint8_t *rec_base;
 static bool rec_fed;                    /* boot-arg rec_sound_fed=1: what the guard let through is recorded, not what was written */
@@ -324,12 +333,39 @@ hakios_audio_pop_sink(hakios_audio_sink_fn sink)
 }
 
 void
+hakios_audio_sink_period_complete(hakios_audio_sink_fn sink, uint32_t frames)
+{
+	uint64_t completed_at = mach_absolute_time();
+
+	lck_mtx_lock(&audio_lock);
+	if (audio_clock.attached && audio_sink == sink) {
+		clock_pending += frames;
+		if (clock_pending >= HAKIOS_AUDIO_CLOCK_FRAMES) {
+			uint32_t whole = (clock_pending / HAKIOS_AUDIO_CLOCK_FRAMES) *
+			    HAKIOS_AUDIO_CLOCK_FRAMES;
+			uint32_t rem = clock_pending - whole;
+			uint64_t rem_ticks = 0;
+
+			if (rem > 0u) {
+				nanoseconds_to_absolutetime(((uint64_t)rem * NSEC_PER_SEC) /
+				    HAKIOS_AUDIO_RATE, &rem_ticks);
+			}
+			audio_clock.frames += whole;
+			audio_clock.host_time = completed_at > rem_ticks ?
+			    completed_at - rem_ticks : completed_at;
+			clock_pending = rem;
+		}
+	}
+	lck_mtx_unlock(&audio_lock);
+}
+
+void
 hakios_audio_period_complete(uint32_t frames)
 {
 	uint64_t completed_at = mach_absolute_time();
 
 	lck_mtx_lock(&audio_lock);
-	if (audio_clock.attached) {
+	if (audio_clock.attached && audio_sink_depth == 0) {
 		clock_pending += frames;
 		if (clock_pending >= HAKIOS_AUDIO_CLOCK_FRAMES) {
 			audio_clock.frames += clock_pending;
@@ -340,6 +376,107 @@ hakios_audio_period_complete(uint32_t frames)
 	lck_mtx_unlock(&audio_lock);
 }
 
+void
+hakios_usb_audio_attach(const char *name, uint32_t vid_pid, uint32_t rate,
+    uint32_t out_channels, hakios_audio_sink_t out_sink,
+    uint32_t in_channels, hakios_audio_source_t in_source)
+{
+	const char *label = (name != NULL && name[0] != '\0') ? name : "USB Audio";
+
+	lck_mtx_lock(&audio_lock);
+	hakios_audio_session(1, false);
+	usb_audio_sink = out_sink;
+	usb_audio_source = in_source;
+	usb_audio_clock.frames = 0;
+	usb_audio_clock.host_time = 0;
+	usb_audio_clock.generation++;
+	usb_audio_clock.attached = out_sink != NULL ? 1u : 0u;
+	usb_clock_pending = 0;
+	usb_audio_info.connected = 1u;
+	usb_audio_info.generation++;
+	usb_audio_info.has_output = out_sink != NULL ? 1u : 0u;
+	usb_audio_info.has_input = in_source != NULL ? 1u : 0u;
+	usb_audio_info.rate = rate != 0u ? rate : HAKIOS_AUDIO_RATE;
+	usb_audio_info.out_channels = out_channels;
+	usb_audio_info.in_channels = in_channels;
+	usb_audio_info.vid_pid = vid_pid;
+	snprintf(usb_audio_info.name, sizeof(usb_audio_info.name), "%s", label);
+	lck_mtx_unlock(&audio_lock);
+	printf("hakios-audio: USB audio attached: %s (out=%uch in=%uch)\n",
+	    label, out_channels, in_channels);
+}
+
+void
+hakios_usb_audio_detach(hakios_audio_sink_t out_sink)
+{
+	bool detached = false;
+
+	lck_mtx_lock(&audio_lock);
+	if (usb_audio_info.connected && (out_sink == NULL || usb_audio_sink == out_sink)) {
+		usb_audio_sink = NULL;
+		usb_audio_source = NULL;
+		hakios_audio_session(1, false);
+		usb_audio_clock.frames = 0;
+		usb_audio_clock.host_time = 0;
+		usb_audio_clock.generation++;
+		usb_audio_clock.attached = 0u;
+		usb_clock_pending = 0;
+		usb_audio_info.connected = 0u;
+		usb_audio_info.generation++;
+		usb_audio_info.has_output = 0u;
+		usb_audio_info.has_input = 0u;
+		usb_audio_info.out_channels = 0u;
+		usb_audio_info.in_channels = 0u;
+		usb_audio_info.vid_pid = 0u;
+		usb_audio_info.name[0] = '\0';
+		detached = true;
+	}
+	lck_mtx_unlock(&audio_lock);
+	if (detached) {
+		printf("hakios-audio: USB audio detached\n");
+	}
+}
+
+void
+hakios_usb_audio_period_complete(hakios_audio_sink_t out_sink, uint32_t frames)
+{
+	uint64_t completed_at = mach_absolute_time();
+
+	lck_mtx_lock(&audio_lock);
+	if (usb_audio_clock.attached && usb_audio_sink == out_sink) {
+		usb_clock_pending += frames;
+		if (usb_clock_pending >= HAKIOS_AUDIO_CLOCK_FRAMES) {
+			uint32_t whole = (usb_clock_pending / HAKIOS_AUDIO_CLOCK_FRAMES) *
+			    HAKIOS_AUDIO_CLOCK_FRAMES;
+			uint32_t rem = usb_clock_pending - whole;
+			uint32_t rate = usb_audio_info.rate != 0u ?
+			    usb_audio_info.rate : HAKIOS_AUDIO_RATE;
+			uint64_t rem_ticks = 0;
+
+			if (rem > 0u) {
+				nanoseconds_to_absolutetime(((uint64_t)rem * NSEC_PER_SEC) / rate,
+				    &rem_ticks);
+			}
+			usb_audio_clock.frames += whole;
+			usb_audio_clock.host_time = completed_at > rem_ticks ?
+			    completed_at - rem_ticks : completed_at;
+			usb_clock_pending = rem;
+		}
+	}
+	lck_mtx_unlock(&audio_lock);
+}
+
+bool
+hakios_usb_audio_volume(uint32_t *below, bool *muted, uint32_t *generation)
+{
+	lck_mtx_lock(&audio_lock);
+	*below = usb_volume_below;
+	*muted = usb_volume_muted;
+	*generation = usb_volume_generation;
+	lck_mtx_unlock(&audio_lock);
+	return *generation != 0;
+}
+
 static int
 audio_open(__unused dev_t dev, __unused int flags, __unused int devtype, __unused struct proc *p)
 {
@@ -347,16 +484,80 @@ audio_open(__unused dev_t dev, __unused int flags, __unused int devtype, __unuse
 }
 
 static int
-audio_close(__unused dev_t dev, __unused int flags, __unused int devtype, __unused struct proc *p)
+audio_close(dev_t dev, __unused int flags, __unused int devtype, __unused struct proc *p)
 {
+	lck_mtx_lock(&audio_lock);
+	hakios_audio_session(minor(dev) == 1, false);
+	lck_mtx_unlock(&audio_lock);
 	return 0;
 }
 
 static int
-audio_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+audio_read(dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	if (minor(dev) != 1) {
+		return ENODEV;
+	}
+	if (uio_resid(uio) >= (user_ssize_t)sizeof(int16_t)) hakios_audio_activity();
+	int16_t samples[CHUNK_FRAMES];
+	int error = 0;
+
+	while (uio_resid(uio) >= (user_ssize_t)sizeof(int16_t)) {
+		user_ssize_t want_bytes = uio_resid(uio);
+		if (want_bytes > (user_ssize_t)sizeof(samples)) {
+			want_bytes = (user_ssize_t)sizeof(samples);
+		}
+		uint32_t max_frames = (uint32_t)(want_bytes / (user_ssize_t)sizeof(int16_t));
+		uint32_t got = 0;
+
+		lck_mtx_lock(&audio_lock);
+		if (usb_audio_source != NULL) {
+			got = usb_audio_source(samples, max_frames);
+		}
+		lck_mtx_unlock(&audio_lock);
+		if (got == 0u) {
+			break;
+		}
+		error = uiomove((caddr_t)samples, (int)(got * sizeof(int16_t)), uio);
+		if (error != 0) {
+			break;
+		}
+	}
+	return error;
+}
+
+static int
+audio_write(dev_t dev, struct uio *uio, __unused int ioflag)
 {
 	int16_t frames[CHUNK_FRAMES * HAKIOS_AUDIO_CHANNELS];
 	int error = 0;
+
+	if (uio_resid(uio) >= HAKIOS_AUDIO_FRAME) hakios_audio_activity();
+	if (minor(dev) == 1) {
+		while (uio_resid(uio) >= HAKIOS_AUDIO_FRAME) {
+			user_ssize_t bytes = uio_resid(uio);
+
+			if (bytes > (user_ssize_t)sizeof(frames)) {
+				bytes = sizeof(frames);
+			}
+			bytes -= bytes % HAKIOS_AUDIO_FRAME;
+			error = uiomove((caddr_t)frames, (int)bytes, uio);
+			if (error) {
+				break;
+			}
+			lck_mtx_lock(&audio_lock);
+			if (usb_audio_sink != NULL) {
+				(void)usb_audio_sink(frames, (uint32_t)(bytes / HAKIOS_AUDIO_FRAME));
+			} else {
+				error = ENXIO;
+			}
+			lck_mtx_unlock(&audio_lock);
+			if (error) {
+				break;
+			}
+		}
+		return error;
+	}
 
 	while (uio_resid(uio) >= HAKIOS_AUDIO_FRAME) {
 		user_ssize_t bytes = uio_resid(uio);
@@ -379,13 +580,35 @@ static uint32_t volume_below, volume_generation;
 static bool volume_muted;
 
 static int
-audio_ioctl(__unused dev_t dev, u_long command, caddr_t data, __unused int flags, __unused struct proc *p)
+audio_ioctl(dev_t dev, u_long command, caddr_t data, __unused int flags, __unused struct proc *p)
 {
 	const struct hakios_audio_volume *volume = (const struct hakios_audio_volume *)data;
+	bool is_usb = minor(dev) == 1;
 
+	if (command == HAKIOS_AUDIO_SET_IO) {
+		const struct hakios_audio_io *io = (const struct hakios_audio_io *)data;
+
+		lck_mtx_lock(&audio_lock);
+		if (is_usb && (!usb_audio_info.connected || io->generation != usb_audio_info.generation)) {
+			lck_mtx_unlock(&audio_lock);
+			return ENXIO;
+		}
+		hakios_audio_session(is_usb, io->running != 0);
+		lck_mtx_unlock(&audio_lock);
+		if (io->running) {
+			hakios_audio_activity();
+		}
+		return 0;
+	}
+	if (command == HAKIOS_AUDIO_GET_USB_INFO) {
+		lck_mtx_lock(&audio_lock);
+		*(struct hakios_usb_audio_info *)data = usb_audio_info;
+		lck_mtx_unlock(&audio_lock);
+		return 0;
+	}
 	if (command == HAKIOS_AUDIO_GET_CLOCK) {
 		lck_mtx_lock(&audio_lock);
-		*(struct hakios_audio_clock *)data = audio_clock;
+		*(struct hakios_audio_clock *)data = is_usb ? usb_audio_clock : audio_clock;
 		lck_mtx_unlock(&audio_lock);
 		return 0;
 	}
@@ -393,11 +616,18 @@ audio_ioctl(__unused dev_t dev, u_long command, caddr_t data, __unused int flags
 		return ENOTTY;
 	}
 	lck_mtx_lock(&audio_lock);
-	volume_below = volume->below;
-	volume_muted = volume->muted != 0;
-	volume_generation++;
+	if (is_usb) {
+		usb_volume_below = volume->below;
+		usb_volume_muted = volume->muted != 0;
+		usb_volume_generation++;
+	} else {
+		volume_below = volume->below;
+		volume_muted = volume->muted != 0;
+		volume_generation++;
+	}
 	lck_mtx_unlock(&audio_lock);
-	printf("hakios-audio: the volume: %s%u.%03u dB under the loudest\n", volume->muted ? "muted; " : "", volume->below / 8,
+	printf("hakios-audio: %s volume: %s%u.%03u dB under the loudest\n",
+	    is_usb ? "USB" : "the", volume->muted ? "muted; " : "", volume->below / 8,
 	    volume->below % 8 * 125);
 	return 0;
 }
@@ -414,7 +644,7 @@ hakios_audio_volume(uint32_t *below, bool *muted, uint32_t *generation)
 }
 
 static const struct cdevsw audio_cdevsw = {
-	.d_open = audio_open, .d_close = audio_close, .d_read = eno_rdwrt, .d_write = audio_write,
+	.d_open = audio_open, .d_close = audio_close, .d_read = audio_read, .d_write = audio_write,
 	.d_ioctl = audio_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_select = eno_select,
 	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_type = 0
 };
@@ -471,6 +701,9 @@ hakios_audio_init(void)
 	if (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "hakios-audio") == NULL) {
 		printf("hakios-audio: cannot create the device\n");
 		return;
+	}
+	if (devfs_make_node(makedev(major, 1), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "hakios-usb-audio") == NULL) {
+		printf("hakios-audio: cannot create /dev/hakios-usb-audio\n");
 	}
 	report_call = thread_call_allocate(audio_report, NULL);
 	audio_recording_init();

@@ -76,12 +76,9 @@ apfs_dev_read(void *ctx, uint64_t off, void *buf, size_t len)
 }
 
 /*
- * A file's contents, straight into the caller's memory: one buffer header of our own and
- * one VNOP_STRATEGY a request, past the buffer cache.  apfs_lib calls this without the
- * volume's lock, from several threads at once; nothing here is shared but the device.
- * (Tried once before, in QEMU, in place of the block cache for the middle of a request and
- * with the lock held, it was slower there; here it is the device reads coming out from
- * under the lock, on a device where one costs a memory copy -- see apfs_lib.c.)
+ * A file's contents straight into the caller's memory: one buffer header of our own and one
+ * VNOP_STRATEGY per request, bypassing the buffer cache. apfs_lib calls this without the volume
+ * lock, from several threads; only the device is shared.
  */
 #define APFS_DATA_MAX (128 * 1024)
 
@@ -261,10 +258,9 @@ apfs_lock_report(struct apfs_mount *am, char *buf, size_t len)
 }
 
 /*
- * kern.apfs_stats: reading it says where the time went, writing anything zeroes the
- * counters.  The point is to tell apart, on one road through the driver, the time spent
- * waiting for the device, the time spent decompressing, and the rest -- which is the
- * driver's own work and the paging machinery above it.
+ * kern.apfs_stats: reading reports where the time went; writing anything zeroes the counters. It
+ * separates device wait, decompression, and the rest (the driver's own work and the paging above
+ * it).
  */
 static int
 sysctl_apfs_stats SYSCTL_HANDLER_ARGS
@@ -887,11 +883,10 @@ apfs_parallel(__unused void *ctx, uint32_t items, uint32_t workers,
 }
 
 /*
- * The helpers, once, at the first mount.  Four threads on one request at most unless
- * apfs_par says otherwise: on this phone one reader with 1 MB reads took 765 ms over the
- * restore ramdisk with two, 612 with four or five, 714 with all eight -- the four small
- * cores take two and a half times as long over a piece, and a request waits for its
- * slowest one.
+ * The helpers, once, at the first mount. At most four threads per request unless apfs_par says
+ * otherwise: one reader with 1 MB reads took 765 ms over the restore ramdisk with two, 612 with
+ * four or five, 714 with all eight, since the four small cores are 2.5 times slower per piece and a
+ * request waits for its slowest.
  */
 static void
 apfs_pool_start(void)
@@ -950,11 +945,10 @@ apfs_free_mount(struct apfs_mount *am)
 }
 
 /*
- * Which container of the device and which volume of it: containers lie back to back, each
- * saying in its superblock how big it is (nx_block_count blocks of nx_block_size), so the
- * N-th starts where the one before it ends -- the RAM disks of this port hold several (the
- * boot volume, a cryptex) and so may the phone's darwin partition.  volume < 0: the first
- * that has a root directory.
+ * Which container of the device and which volume. Containers lie back to back, each giving its size
+ * in its superblock (nx_block_count blocks of nx_block_size), so the N-th starts where the previous
+ * ends; the RAM disks hold several (boot volume, cryptex), and so may the darwin partition. volume
+ * < 0: the first with a root directory.
  */
 static int
 apfs_mount_common(mount_t mp, vnode_t devvp, vfs_context_t ctx, uint32_t container, int volume)
@@ -1176,10 +1170,9 @@ apfs_mountroot(mount_t mp, vnode_t devvp, vfs_context_t ctx)
 }
 
 /*
- * mount(2), and kernel_mount().  The mount data is the path of the block device holding
- * the container, as a string.  VFS does not resolve it for us the way it does for a
- * filesystem marked VFC_VFSLOCALARGS -- see the note in vfs_conf.c for why this one is
- * not -- so it is looked up and opened here, and closed again in apfs_unmount().
+ * mount(2) and kernel_mount(). The mount data is the block device path as a string. VFS does not
+ * resolve it (this filesystem is not VFC_VFSLOCALARGS; see vfs_conf.c), so it is looked up and
+ * opened here and closed in apfs_unmount().
  */
 static int
 apfs_mount(mount_t mp, vnode_t devvp, user_addr_t data, vfs_context_t ctx)

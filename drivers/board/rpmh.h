@@ -120,4 +120,52 @@ hakios_rpmh_send_rsc(vm_offset_t rsc, uint32_t tcs_offset, const uint32_t *addre
 	           address, data, count);
 }
 
+static inline const char *
+hakios_rpmh_program_tcs_with(vm_offset_t tcs, struct hakios_rpmh_layout l, const uint32_t *address, const uint32_t *data,
+    unsigned count)
+{
+	uint32_t enabled;
+
+	if (count == 0 || count > RPMH_MOST_COMMANDS) {
+		return RPMH_SAYS_NOT_ONE;
+	}
+	enabled = rd(tcs + l.cmd_enable);
+	for (unsigned i = 0; i < count; i++) {
+		unsigned slot = RPMH_MOST_COMMANDS;
+
+		for (unsigned c = 0; c < RPMH_MOST_COMMANDS; c++) {
+			if ((enabled & (1u << c)) != 0 && rd(tcs + l.msgid + l.stride * c + 4) == address[i]) {
+				slot = c;
+				break;
+			}
+		}
+		if (slot == RPMH_MOST_COMMANDS) {
+			for (unsigned c = 0; c < RPMH_MOST_COMMANDS; c++) {
+				if ((enabled & (1u << c)) == 0) {
+					slot = c;
+					break;
+				}
+			}
+		}
+		if (slot == RPMH_MOST_COMMANDS) {
+			return RPMH_SAYS_BUSY;
+		}
+		wr(tcs + l.msgid + l.stride * slot, MSGID_WRITE_4_BYTES);
+		wr(tcs + l.msgid + l.stride * slot + 4, address[i]);
+		wr(tcs + l.msgid + l.stride * slot + 8, data[i]);
+		enabled |= 1u << slot;
+	}
+	wr(tcs + l.cmd_enable, enabled);
+	return NULL;
+}
+
+static inline const char *
+hakios_rpmh_program_tcs_rsc(vm_offset_t rsc, uint32_t tcs_offset, unsigned tcs_index, const uint32_t *address,
+    const uint32_t *data, unsigned count)
+{
+	struct hakios_rpmh_layout l = RSC_MAJOR(rd(rsc + RSC_DRV_ID)) >= 3 ? RPMH_LAYOUT_V3 : RPMH_LAYOUT_V2;
+
+	return hakios_rpmh_program_tcs_with(rsc + tcs_offset + 0x2a0u * tcs_index, l, address, data, count);
+}
+
 #endif

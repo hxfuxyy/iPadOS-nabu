@@ -1,15 +1,8 @@
 /*
- * MiniIONetworkStack: a stand-in for IONetworkStack of Apple's IONetworkingFamily, as seen by
- * configd's interface namer.
- *
- * The real one gives the BSD names (en0, en1, ...) to the IONetworkInterface objects of the
- * drivers, when the interface namer asks. Here interfaces are made with the BSD interface KPI
- * (bsd/dev/board/net.c) and are born with their names, so there is never anything to name.
- * But the namer wants this object all the same: until it has opened it, it does not say in
- * configd's store that the registry has gone quiet (the key Plugin:InterfaceNamer, "*QUIET*"),
- * and gives up only after five minutes ("*TIMEOUT*"). SystemConfiguration's
- * SCNetworkInterfaceCopyAll() waits for one of the two, and with it whoever asks for the list of
- * interfaces: wifid as soon as it has a device, and behind wifid SpringBoard.
+ * MiniIONetworkStack: a stand-in for IONetworkStack, for configd's interface namer. Interfaces here
+ * are born with their BSD names, so nothing is ever named, but the namer must open this service
+ * before it reports the registry quiet (Plugin:InterfaceNamer "*QUIET*"). Otherwise it waits five
+ * minutes ("*TIMEOUT*"), and SCNetworkInterfaceCopyAll(), wifid and SpringBoard wait with it.
  *
  * So: the service, a user client that can be opened, and a refusal of the naming request.
  */

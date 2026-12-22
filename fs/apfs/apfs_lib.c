@@ -1,14 +1,12 @@
 /*
- * Reading the Apple File System.  See apfs_lib.h for what this does and does not do, and
- * apfs_format.h for the layout.  Nothing here writes to the device.
+ * Reading APFS. See apfs_lib.h for scope and apfs_format.h for the layout. Nothing here writes to
+ * the device.
  *
- * Everything on disk is little-endian and is read with memcpy through the le* helpers, so
- * none of this depends on the alignment of a field inside a block.
+ * All on-disk fields are little-endian and read with memcpy through the le* helpers, so field
+ * alignment does not matter.
  *
- * Validation is the point of most of the code that is not a struct field being copied: a
- * block that fails its Fletcher-64, an offset that leaves its node, a length that does not
- * fit the record it came from, a tree deeper than APFS_MAX_LEVELS -- each ends the call
- * with EIO rather than being followed.
+ * Most non-copying code is validation: a bad Fletcher-64, an offset outside its node, a length that
+ * does not fit its record, a tree deeper than APFS_MAX_LEVELS all end the call with EIO.
  */
 
 #include "apfs_lib.h"
@@ -629,22 +627,18 @@ static int
 tree_node_addr(struct apfs_btree *tree, uint64_t oid, uint64_t *addr);
 
 /*
- * Read a node that is already known by block address.
+ * Read a node already known by block address.
  *
- * Everything that walks a tree keeps block addresses, never object identifiers: the root
- * is only ever an address, so a cursor that mixed the two would resolve the root's
- * address through the object map as though it were an identifier.  That lookup fails with
- * ENOENT, which a caller scanning for records reads as "there are no more" -- the records
- * of the object quietly go missing instead of the read failing.
+ * Tree walkers keep block addresses, never object ids: the root is only an address, and resolving
+ * it through the object map as an id fails with ENOENT, which a scanning caller would read as "no
+ * more records".
  */
 /*
  * A sealed volume (the Darwin cryptexes) keeps its file-system tree in nodes without an object
- * header -- no Fletcher checksum -- and each parent keeps the SHA-256 of each child's whole
- * block instead.  Checked once per block the cache brings in (b->checked, which for such a
- * block means "its hash was right"); `len` is 32 on the way down, 8 when a cursor comes back
- * to a node it had left (apfs_cursor.hash8).  The root has no parent: Apple checks it against
- * the volume's root hash, which is kept outside the image (the IPSW's .root_hash), and
- * nothing here has that.
+ * header or Fletcher checksum; each parent holds the SHA-256 of each child's block instead. Checked
+ * once per block the cache brings in (b->checked); `len` is 32 on the way down, 8 when a cursor
+ * returns to a node it left (apfs_cursor.hash8). The root has no parent: Apple checks it against
+ * the root hash kept outside the image (the IPSW's .root_hash), which is not available here.
  */
 static void
 apfs_sha256(const uint8_t *data, size_t len, uint8_t out[32])
@@ -1688,14 +1682,12 @@ lookup_cb(void *ctx, const char *name, size_t name_len, uint64_t file_id, uint8_
 }
 
 /*
- * The hash in a directory record's key: CRC-32C over the name as little-endian 32-bit code
- * points, started at all ones and not inverted at the end, low 22 bits -- the name taken after
- * Unicode canonical decomposition (NFD), and on a case-insensitive volume in its canonical
- * caseless form (case-folded NFD), Unicode 9.0 as APFS has it. For the decomposition and folding
- * the kernel's own (bsd/vfs/vfs_unicode.c, utf8_normalizeOptCaseFoldAndHash, which is APFS's);
- * a name of plain ASCII needs neither and is hashed directly. Checked against the hash stored
- * with every name of the Darwin 16.5 root volume, ASCII and not (tools/apfs/test_namehash.py,
- * apfs-tool namehash).
+ * The hash in a directory record's key: CRC-32C over the name as little-endian 32-bit code points,
+ * seeded with all ones and not inverted at the end, low 22 bits. The name is NFD-decomposed, and
+ * case-folded on a case-insensitive volume (Unicode 9.0, as APFS has it), using the kernel's
+ * utf8_normalizeOptCaseFoldAndHash (bsd/vfs/vfs_unicode.c); plain ASCII is hashed directly. Checked
+ * against every stored hash of the Darwin 16.5 root volume (tools/apfs/test_namehash.py, apfs-tool
+ * namehash).
  */
 static const uint32_t crc32c_nibble[16] = {
 	0x00000000, 0x105ec76f, 0x20bd8ede, 0x30e349b1,
@@ -2444,13 +2436,10 @@ apfs_read_stream(struct apfs_vol *vol, uint64_t stream_id, uint64_t stream_size,
 }
 
 /*
- * File contents without the lock.  apfs_read_stream above fetches a file's data a block
- * at a time through the block cache, with the caller's lock held all the while: one
- * request to the device per 4096 bytes, each block copied in and copied out again, and
- * the cache filled with data that pushes the B-tree nodes out of it.  Reading a stream is
- * split in two here instead.  stream_plan(), with the lock, turns the extent records into
- * runs of blocks on the device; stream_fetch(), without it, reads those runs with
- * dev.read_data -- one request a run, whole blocks straight into the destination.
+ * File contents without the lock. Reading a stream through the block cache would mean one 4 KB
+ * device request per block under the caller's lock, and data pushing B-tree nodes out of the cache.
+ * Instead stream_plan(), with the lock, turns extent records into device runs, and stream_fetch(),
+ * without it, reads each run with dev.read_data in one request straight into the destination.
  */
 struct apfs_run {
 	uint64_t at;
@@ -2683,13 +2672,11 @@ apfs_cfile_fini(struct apfs_cfile *cf)
 }
 
 /*
- * Read the resource fork's table of pieces, once.  The fork is an HFS-Plus resource fork:
- * sixteen big-endian bytes giving the offset and length of the resource data and of the
- * resource map.  At that data offset sits a four-byte big-endian length, and the table
- * starts right after it -- a little-endian count, then an (offset, length) pair per piece,
- * the offsets measured from the start of the table.  The table is not at a fixed place:
- * the data offset is 256 in every file here, so the table lands at 260, but it has to be
- * read rather than assumed.
+ * Read the resource fork's piece table, once. The fork is an HFS-Plus resource fork: 16 big-endian
+ * bytes give offset and length of the resource data and map. At the data offset sits a 4-byte
+ * big-endian length, then the table: a little-endian count and an (offset, length) pair per piece,
+ * offsets from the table start. The data offset is 256 in every file here (table at 260) but is
+ * read, not assumed.
  */
 /*
  * The table of an LZBITMAP resource fork (type 14): no resource-fork header, but straight
@@ -2943,11 +2930,9 @@ apfs_deflate_free(void *ptr)
 }
 
 /*
- * zlib asks for its own working memory through these.  The kernel's copy of zlib has no
- * allocator of its own -- a zeroed z_stream leaves zalloc NULL and inflateInit_ then calls
- * through it -- so they have to be set, and they are set on both sides so that the kernel
- * and the program on the build machine run the same code.  zfree is told only an address,
- * so each block carries its own length in front of it.
+ * zlib's allocator hooks. The kernel's zlib has no allocator of its own (a zeroed z_stream leaves
+ * zalloc NULL and inflateInit_ calls through it), so they are set, on both kernel and host builds.
+ * zfree gets only an address, so each block stores its length in front.
  */
 static voidpf
 apfs_zalloc(voidpf opaque, unsigned items, unsigned size)
@@ -2987,14 +2972,11 @@ apfs_zfree(voidpf opaque, voidpf address)
 }
 
 /*
- * One zlib stream through libdeflate; a leading 0xff means the piece was stored, not
- * compressed.  libdeflate takes the whole stream at once and decodes with large tables:
- * over all 19149 pieces of the restore ramdisk, 740 MB/s on the build machine against
- * zlib's 344, and on the phone 1248 ms against 3834 for one reader (856 once its Adler-32
- * is the NEON one).  It checks the stream's Adler-32 just as zlib does.  A stream it will
- * not take is handed to zlib instead and counted, so that such a thing cannot go by
- * unnoticed -- none of the pieces in either Darwin volume is one.  `d` is the caller's
- * decompressor, NULL for one made here for this call alone.
+ * One zlib stream through libdeflate; a leading 0xff means stored, not compressed. libdeflate
+ * decodes the whole stream at once: over the restore ramdisk's 19149 pieces, 740 MB/s against
+ * zlib's 344 on the build machine, and 1248 ms against 3834 on the phone (856 with NEON Adler-32).
+ * It checks Adler-32 as zlib does. A stream it rejects goes to zlib and is counted (none in either
+ * Darwin volume). `d` is the caller's decompressor, or NULL for a one-off.
  */
 static int apfs_inflate_counted(struct apfs_nx *nx, const uint8_t *src, size_t src_len,
     uint8_t *dst, size_t dst_len, size_t *out);
@@ -3085,13 +3067,11 @@ apfs_inflate_counted(struct apfs_nx *nx, const uint8_t *src, size_t src_len, uin
 }
 
 /*
- * The contents of a file whose bytes are in the com.apple.decmpfs attribute, from the
- * bytes after the header.
+ * Contents of a file whose bytes are in the com.apple.decmpfs attribute, after the header.
  *
- * Type 9 means they were stored as they are, with one marker byte in front.  All 23947
- * type-9 files in the Darwin 16.5 root file system have 0xcc there and exactly `want` bytes
- * after it, which is how the marker's length was settled; a payload that is already
- * exactly the right length is taken whole.
+ * Type 9: stored as is, behind one marker byte. All 23947 type-9 files in the Darwin 16.5 root have
+ * 0xcc there and exactly `want` bytes after it; a payload already of the right length is taken
+ * whole.
  */
 /*
  * One piece of a compressed file by the file's method: zlib (types 3 and 4) as above;
@@ -3268,21 +3248,17 @@ out:
  * same 64 KB again.
  */
 /*
- * What reading a compressed piece needs besides the file's own state: a decompressor, room
- * for the compressed bytes, and room for a piece when it goes to the file's cache.  Made
- * and thrown away on every read before, which was three allocations a read -- with the
- * lock held, and the 64 KB one big enough that the kernel goes to the VM for it.  They are
- * kept on the container now, taken and given back with the lock held, a few at most.
+ * What reading a compressed piece needs besides the file's state: a decompressor, room for the
+ * compressed bytes, and room for a piece going into the file's cache. Kept on the container (a few
+ * at most), taken and returned under the lock, instead of three allocations per read.
  */
 #define APFS_PIECE_CAP    (APFS_DECMPFS_BLOCK_SIZE + 1024)
 #define APFS_SCRATCH_KEEP 16
 
 /*
- * A whole piece of a request, planned with the lock and lying in one run on the device:
- * what one thread needs to read it and decompress it into the caller's buffer, with no
- * lock and nothing shared.  Up to APFS_BATCH of them are done together, on as many
- * threads as nx->parallel brings -- one reader's request of many pieces no longer waits
- * on one processor while the others idle.
+ * A whole piece of a request, planned under the lock and lying in one device run: what one thread
+ * needs to read and decompress it into the caller's buffer, with no lock and nothing shared. Up to
+ * APFS_BATCH are done together on the threads nx->parallel provides.
  */
 struct apfs_piece_job {
 	uint64_t addr;
@@ -3443,11 +3419,10 @@ batch_one(void *arg, uint32_t item, uint32_t worker)
 }
 
 /*
- * Pieces of a batch that lie one right after the other on the device -- the pieces of one
- * file, as a rule -- are read in one request, into sc->group, and the jobs decompress from
- * there.  From the phone's flash a request costs some 25 us besides the bytes (four of
- * 16 KB took 160 us, one of 64 KB 96), and a batch is up to 32 pieces.  A piece that has
- * no neighbour, or does not fit, is left to read itself.  Without the lock.
+ * Pieces of a batch that are adjacent on the device (usually one file's) are read in one request
+ * into sc->group and decompressed from there. A flash request costs about 25 us besides the bytes
+ * (four of 16 KB took 160 us, one of 64 KB 96 us); a batch is up to 32 pieces. A piece with no
+ * neighbour, or that does not fit, is read on its own. Without the lock.
  */
 static void
 batch_group(struct apfs_nx *nx, struct apfs_scratch *sc, uint32_t n, uint64_t *calls,
@@ -3886,7 +3861,8 @@ read_plain(struct apfs_vol *vol, uint64_t stream_id, uint64_t stream_size, uint6
     uint8_t *buf, size_t len, size_t *out)
 {
 	struct apfs_run runs[APFS_MAX_RUNS];
-	struct apfs_scratch *sc;
+	uint32_t bs = vol->nx->block_size;
+	uint8_t *bounce = NULL;
 	size_t done = 0;
 	int error = 0;
 
@@ -3896,10 +3872,6 @@ read_plain(struct apfs_vol *vol, uint64_t stream_id, uint64_t stream_size, uint6
 	}
 	if (len > stream_size - off) {
 		len = (size_t)(stream_size - off);
-	}
-	sc = scratch_get(vol->nx);
-	if (sc == NULL) {
-		return ENOMEM;
 	}
 	while (done < len) {
 		uint32_t nruns = 0;
@@ -3914,9 +3886,16 @@ read_plain(struct apfs_vol *vol, uint64_t stream_id, uint64_t stream_size, uint6
 			error = EIO;
 			break;
 		}
+		for (uint32_t i = 0; bounce == NULL && i < nruns; i++) {
+			if (runs[i].skew != 0 || runs[i].len % bs != 0) {
+				bounce = apfs_alloc(bs);
+				if (bounce == NULL)
+					return ENOMEM;
+			}
+		}
 		t0 = apfs_ticks();
 		nx_unlock(vol->nx);
-		error = stream_fetch(vol->nx, runs, nruns, covered, buf + done, sc->raw, &calls,
+		error = stream_fetch(vol->nx, runs, nruns, covered, buf + done, bounce, &calls,
 		    &bytes);
 		nx_relock(vol->nx);
 		vol->nx->data_calls += calls;
@@ -3927,7 +3906,8 @@ read_plain(struct apfs_vol *vol, uint64_t stream_id, uint64_t stream_size, uint6
 		}
 		done += (size_t)covered;
 	}
-	scratch_put(vol->nx, sc);
+	if (bounce != NULL)
+		apfs_free(bounce, bs);
 	if (error == 0) {
 		*out = done;
 	}

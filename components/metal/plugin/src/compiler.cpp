@@ -2,6 +2,7 @@
 #include "hakios-metal/compiler.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <chrono>
@@ -18,6 +19,7 @@
 #include <unistd.h>
 
 #ifdef HAKIOS_METAL_MESA
+#include "cache_compile_lock.hpp"
 #include "nir.h"
 #include "nir_air.h"
 #include "ir3/ir3_compiler.h"
@@ -32,6 +34,17 @@ namespace hakios::metal {
 
 namespace {
 thread_local std::vector<LinkedFunction> tLinked;
+std::atomic<uint64_t> stageHits{0}, stageMisses{0}, stageMissUs{0}, stageSharedHits{0};
+}
+
+uint64_t stageSharedCacheHits() { return stageSharedHits.load(std::memory_order_relaxed); }
+
+void stageMemoryHit() { stageHits.fetch_add(1, std::memory_order_relaxed); }
+
+void stageStats(uint64_t* hits, uint64_t* misses, uint64_t* missUs) {
+    *hits = stageHits.load(std::memory_order_relaxed);
+    *misses = stageMisses.load(std::memory_order_relaxed);
+    *missUs = stageMissUs.load(std::memory_order_relaxed);
 }
 
 LinkedScope::LinkedScope(std::vector<LinkedFunction> functions) : saved_(std::move(tLinked)) { tLinked = std::move(functions); }
@@ -744,8 +757,9 @@ bool usesSubgroup(nir_shader* nir) {
 
 bool usesGlassPrecision(const Translation& t) {
     if (t.nir->info.stage != MESA_SHADER_FRAGMENT || a6xx::deviceProfile().chipId != a6xx::kA640Profile.chipId) return false;
-    for (const char* name : {"glass_background_all_lph", "glass_background_sdf_all_lph",
-                             "glass_background_sdf_cr_lph", "glass_foreground_sdf_lph"}) {
+    for (const char* name : {"glass_background_all_lph", "glass_background_cr_lph",
+                             "glass_background_sdf_all_lph", "glass_background_sdf_cr_lph",
+                             "glass_foreground_sdf_lph"}) {
         if (strcmp(t.name(), name) == 0) return true;
     }
     return false;
@@ -1188,6 +1202,7 @@ const char* const kCacheBuildDefault = HAKIOS_METAL_CACHE_BUILD;
 const char* const kCacheBuildDefault = __DATE__ " " __TIME__;
 #endif
 std::mutex gCacheLock;
+std::mutex gIndexSaveLock;
 std::string gCacheBuildOverride;
 std::map<std::string, uint64_t> gCacheUsed;
 
@@ -1326,7 +1341,7 @@ bool cacheConfigured() {
     return (dir != nullptr && dir[0] != 0) || (seed != nullptr && seed[0] != 0);
 }
 
-CacheHash cacheHashOf(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase) {
+CacheHash cacheHashOf(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, bool canonical = false) {
     CacheHash c;
     const std::string build = cacheBuild();
     const uint32_t layout[3] = {uint32_t(sizeof(Stage)), uint32_t(sizeof(Kernel)), iboBase};
@@ -1339,16 +1354,18 @@ CacheHash cacheHashOf(const void* bitcode, size_t size, const FunctionConstants&
         c.mix(l.name.data(), l.name.size() + 1);
         c.mix(l.bitcode.data(), l.bitcode.size());
     }
-    for (const FunctionConstant& k : constants) {
+    FunctionConstants ordered = constants;
+    if (canonical) std::stable_sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) { return a.index < b.index; });
+    for (const FunctionConstant& k : ordered) {
         c.mix(&k.index, sizeof(k.index));
         c.mix(&k.bits, sizeof(k.bits));
     }
     return c;
 }
 
-std::string stageCacheName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, const KnownBuffer* known) {
+std::string stageCacheName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, const KnownBuffer* known, bool canonical = true) {
     if (!cacheConfigured()) return {};
-    CacheHash c = cacheHashOf(bitcode, size, constants, iboBase);
+    CacheHash c = cacheHashOf(bitcode, size, constants, iboBase, canonical);
     if (known != nullptr) {
         c.mix(&known->binding, sizeof(known->binding));
         if (known->fold.empty()) {
@@ -1366,9 +1383,9 @@ std::string stageCacheName(const void* bitcode, size_t size, const FunctionConst
     return c.name(".stage");
 }
 
-std::string specialisationIndexName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, uint32_t binding, size_t length) {
+std::string specialisationIndexName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, uint32_t binding, size_t length, bool canonical = true) {
     if (!cacheConfigured()) return {};
-    CacheHash c = cacheHashOf(bitcode, size, constants, iboBase);
+    CacheHash c = cacheHashOf(bitcode, size, constants, iboBase, canonical);
     static const char tag[] = "keys";
     const uint32_t shape[2] = {binding, uint32_t(length)};
     c.mix(tag, sizeof(tag));
@@ -1616,7 +1633,10 @@ void stageCacheBuildOverride(const char* build) {
 
 std::unique_ptr<CompiledStage> stageCacheLookup(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase,
                                                 const KnownBuffer* known) {
-    return stageCacheFind(stageCacheName(bitcode, size, constants, iboBase, known));
+    const std::string name = stageCacheName(bitcode, size, constants, iboBase, known);
+    if (auto hit = stageCacheFind(name)) return hit;
+    if (std::is_sorted(constants.begin(), constants.end(), [](const auto& a, const auto& b) { return a.index < b.index; })) return nullptr;
+    return stageCacheFind(stageCacheName(bitcode, size, constants, iboBase, known, false));
 }
 
 bool specialisationIndexLoad(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, uint32_t binding, size_t length,
@@ -1624,10 +1644,15 @@ bool specialisationIndexLoad(const void* bitcode, size_t size, const FunctionCon
     if (out == nullptr || length == 0 || length > kMaxSpecialisationBytes) return false;
     const std::string name = specialisationIndexName(bitcode, size, constants, iboBase, binding, length);
     if (name.empty()) return false;
+    const std::string legacy = std::is_sorted(constants.begin(), constants.end(), [](const auto& a, const auto& b) { return a.index < b.index; })
+                                   ? name : specialisationIndexName(bitcode, size, constants, iboBase, binding, length, false);
     const std::string dir = cacheWritableDir();
-    if (!dir.empty() && specialisationIndexRead(dir + name, binding, length, out)) return true;
-    for (const std::string& seed : cacheSeedDirs()) {
-        if (specialisationIndexRead(seed + name, binding, length, out)) return true;
+    for (const auto& key : {name, legacy}) {
+        if (!dir.empty() && specialisationIndexRead(dir + key, binding, length, out)) return true;
+        for (const std::string& seed : cacheSeedDirs()) {
+            if (specialisationIndexRead(seed + key, binding, length, out)) return true;
+        }
+        if (legacy == name) break;
     }
     return false;
 }
@@ -1638,6 +1663,7 @@ bool specialisationIndexSave(const void* bitcode, size_t size, const FunctionCon
     const std::string dir = cacheWritableDir();
     const std::string name = specialisationIndexName(bitcode, size, constants, iboBase, binding, length);
     if (dir.empty() || name.empty()) return false;
+    std::lock_guard<std::mutex> hold(gIndexSaveLock);
     CacheWriter w;
     w.u32(kIndexMagic);
     w.str(cacheBuild());
@@ -1732,7 +1758,24 @@ std::unique_ptr<CompiledStage> compileStage(const void* bitcode, size_t size, st
         return nullptr;
     }
     const std::string name = stageCacheName(bitcode, size, constants, iboBase, known);
-    if (std::unique_ptr<CompiledStage> s = stageCacheFind(name)) return s;
+    if (std::unique_ptr<CompiledStage> s = stageCacheFind(name)) {
+        stageHits.fetch_add(1, std::memory_order_relaxed);
+        return s;
+    }
+    if (!std::is_sorted(constants.begin(), constants.end(), [](const auto& a, const auto& b) { return a.index < b.index; })) {
+        if (auto hit = stageCacheFind(stageCacheName(bitcode, size, constants, iboBase, known, false))) {
+            stageCacheSave(name, *hit);
+            stageHits.fetch_add(1, std::memory_order_relaxed);
+            return hit;
+        }
+    }
+    CacheCompileLock lock(cacheWritableDir(), name);
+    if (std::unique_ptr<CompiledStage> s = stageCacheFind(name)) {
+        stageSharedHits.fetch_add(1, std::memory_order_relaxed);
+        stageHits.fetch_add(1, std::memory_order_relaxed);
+        return s;
+    }
+    const auto start = std::chrono::steady_clock::now();
     bool glassOccupancy = false;
     std::unique_ptr<CompiledStage> with = compileStageOnce(bitcode, size, why, constants, iboBase, known, &glassOccupancy);
     std::unique_ptr<CompiledStage> chosen;
@@ -1746,6 +1789,9 @@ std::unique_ptr<CompiledStage> compileStage(const void* bitcode, size_t size, st
         chosen = without != nullptr && preferWithoutPreamble(with->stage.k, without->stage.k) ? std::move(without) : std::move(with);
     }
     if (chosen != nullptr && !name.empty()) stageCacheSave(name, *chosen);
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    stageMissUs.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count(), std::memory_order_relaxed);
+    stageMisses.fetch_add(1, std::memory_order_relaxed);
     return chosen;
 }
 
@@ -1784,30 +1830,36 @@ std::unique_ptr<CompiledStage> compileStageOnce(const void* bitcode, size_t size
         out->iboBase = iboBase;
     }
     phase("walks before lowering");
+    Translation bounded;
+    Translation* compiled = &t;
     if (glassOccupancy != nullptr && usesGlassPrecision(t)) {
+        bounded.mem = ralloc_context(nullptr);
+        bounded.nir = nir_shader_clone(bounded.mem, t.nir);
+        bounded.info = t.info;
         std::string boundedError;
-        if (!compileVariant(t, PassOrder::kGraphics, &boundedError, kGlassMergedRegLimit) ||
-            t.v->info.max_waves < kGlassMinWaves || t.v->pvtmem_size > 512) {
-            return compileStageOnce(bitcode, size, why, constants, iboBase, known);
+        if (compileVariant(bounded, PassOrder::kGraphics, &boundedError, kGlassMergedRegLimit) &&
+            bounded.v->info.max_waves >= kGlassMinWaves && bounded.v->pvtmem_size <= 512) {
+            compiled = &bounded;
+            *glassOccupancy = true;
         }
-        *glassOccupancy = true;
-    } else if (!compileVariant(t, PassOrder::kGraphics, why)) {
+    }
+    if (compiled == &t && !compileVariant(t, PassOrder::kGraphics, why)) {
         return nullptr;
     }
     phase("compileVariant (NIR, ir3)");
     KernelHome home{out->stage.k, out->words, out->immediates, out->resources, out->name, out->listing};
-    if (!fillKernel(t, home, highestSampler, why)) return nullptr;
-    if (!fillStage(t, classes, out->stage, why)) return nullptr;
+    if (!fillKernel(*compiled, home, highestSampler, why)) return nullptr;
+    if (!fillStage(*compiled, classes, out->stage, why)) return nullptr;
     phase("fillKernel, fillStage");
     for (uint32_t i = 0; i < kMaxTextureSlots; i++) {
-        if (t.fbTargets[i] == 0) continue;
+        if (compiled->fbTargets[i] == 0) continue;
         KernelTexture& kt = out->stage.k.textures[i];
         kt = KernelTexture{};
         kt.kind = kTexSampled;
         kt.dim = kTexDim2D;
         kt.element = kElemFloat;
         kt.read = 1;
-        kt.fbTarget = t.fbTargets[i];
+        kt.fbTarget = compiled->fbTargets[i];
         out->stage.k.numTextureSlots = std::max(out->stage.k.numTextureSlots, i + 1);
         out->stage.fbRead = 1;
     }

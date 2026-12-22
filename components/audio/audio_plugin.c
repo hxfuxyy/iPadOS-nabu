@@ -17,6 +17,9 @@
 #include <unistd.h>
 
 #include "../../userland/userland/src/board/audio.h"
+#include "audio_zero_stamp.h"
+#include "audio_usb_objects.h"
+#include "mic_beam_delay.h"
 
 /* ---- the AudioServerPlugIn interface (macOS: CoreAudio/AudioServerPlugIn.h, AudioHardwareBase.h) ---- */
 
@@ -118,6 +121,7 @@ enum {
 	kAudioDevicePropertyZeroTimeStampPeriod = 'ring', kAudioDevicePropertyClockAlgorithm = 'clok',
 	kAudioDevicePropertyClockIsStable = 'cstb', kAudioDeviceClockAlgorithmSimpleIIR = 'iirf',
 	kAudioDevicePropertyAllowsAutoRoute = 'auto', DEVICE_ROUTE_OVERRIDE = 'drte',
+	kAudioDevicePropertyDataSource = 'ssrc', kAudioDevicePropertyDataSources = 'ssc#',
 	kAudioObjectPropertyCustomPropertyInfoList = 'cust',
 	kAudioSelectorControlClassID = 'slct', kAudioDataSourceControlClassID = 'dsrc',
 	kAudioSelectorControlPropertyCurrentItem = 'scci', kAudioSelectorControlPropertyAvailableItems = 'scai',
@@ -128,7 +132,8 @@ enum {
 	kAudioStreamPropertyVirtualFormat = 'sfmt', kAudioStreamPropertyAvailableVirtualFormats = 'sfma',
 	kAudioStreamPropertyPhysicalFormat = 'pft ', kAudioStreamPropertyAvailablePhysicalFormats = 'pfta',
 
-	kAudioStreamTerminalTypeSpeaker = 'spkr', kAudioStreamTerminalTypeMicrophone = 'micr',
+	kAudioStreamTerminalTypeSpeaker = 'spkr', kAudioStreamTerminalTypeHeadphones = 'hdph',
+	kAudioStreamTerminalTypeMicrophone = 'micr',
 
 	kAudioServerPlugInIOOperationReadInput = 'read', kAudioServerPlugInIOOperationWriteMix = 'rite',
 
@@ -143,10 +148,7 @@ enum {
 
 /* ---- the devices ---------------------------------------------------------------------------------- */
 
-/*
- * Object numbers are ours to choose. A device's streams follow it: its output (if it has one),
- * then its input.
- */
+/* Object numbers are ours to choose. A device's streams follow it: output first, then input. */
 enum {
 	OBJECT_PLUGIN = 1,
 	OBJECT_SPEAKER, OBJECT_SPEAKER_OUTPUT,
@@ -156,6 +158,13 @@ enum {
 	OBJECT_CODEC, OBJECT_CODEC_INPUT,
 	OBJECT_SPEAKER_VOLUME,
 	OBJECT_CODEC_SOURCE,
+	OBJECT_USB_AUDIO,
+	OBJECT_USB_OUTPUT,
+	OBJECT_USB_INPUT,
+	OBJECT_USB_VOLUME,
+	OBJECT_USB_MUTE,
+	OBJECT_USB_OUTPUT_SOURCE,
+	OBJECT_USB_INPUT_SOURCE,
 #ifdef HAKIOS_IOS27
 	OBJECT_SPEAKER_MUTE,
 #ifdef HAKIOS_AUDIO_IPAD9
@@ -165,13 +174,14 @@ enum {
 	OBJECT_LAST = OBJECT_SPEAKER_MUTE
 #endif
 #else
-	OBJECT_LAST = OBJECT_CODEC_SOURCE
+	OBJECT_LAST = OBJECT_USB_INPUT_SOURCE
 #endif
 };
 
 #define VOLUME_RANGE_DB         48.0
 #define SPEAKER_SOURCE          'ispk'
 #define STREAM_IS_TAP           'taps'
+#define DEVICE_SUPPORTS_ISOLATED_IO 'siso'
 
 struct device {
 	AudioObjectID object;
@@ -187,18 +197,18 @@ struct device {
 	UInt32 dma_generation;
 	Boolean dma_active;
 	Boolean dma_progress_logged;
+	struct hakios_zero_stamp dma_stamp;
+	UInt64 dma_first_host, dma_first_sample, dma_next_check;
+	unsigned dma_checks;
 	UInt64 written, refused;
 };
 
 /*
- * iOS 26/27 (HAKIOS_IOS27; the identity an iPhone 11, N104): VirtualAudio takes the device "Codec" for the built-in
- * microphone and makes its port of the product's four microphones (bottom, back, front, the second bottom one:
- * 'imic', 'smic', 'fmic', 'lmic', from its transducer database, not from us), whose chains take four channels
- * (Library/Audio/Tunings/N104/VAD: busChannelCounts 4, an AUChannelSelector). A route with more microphones than the
- * codec says it has input channels is refused ("could not get input device"), and the codec says so only through the
- * custom property 'MCCs' (MaxInputChannelCount; 2 when not said). So here the codec has four input channels, each the
- * same samples of the phone's one microphone, declares 'MCCs' with 4, and its data source control has the four and
- * takes any of them as the current ones (VirtualAudio sets all four at once: 16 bytes).
+ * iOS 26/27 (N104 identity): VirtualAudio routes the built-in microphone through four ports
+ * ('imic', 'smic', 'fmic', 'lmic') with four-channel chains, and refuses a route with more
+ * microphones than the codec's 'MCCs' (MaxInputChannelCount, 2 when absent). So the codec has four
+ * input channels carrying the same samples, declares 'MCCs' = 4, and its data source control takes
+ * all four at once (16 bytes).
  */
 #if defined(HAKIOS_AUDIO_IPAD9)
 #define SPEAKER_CHANNELS        4
@@ -235,6 +245,7 @@ static UInt32 mic_selected_count = 1;
 #endif
 #define CUSTOM_MAX_INPUT_CHANNELS 'MCCs'
 #define CUSTOM_TYPE_PROPERTY_LIST 'plst'
+#define USB_LOCATION_ID 'lcID'
 
 static struct device devices[] = {
 	/* (iPad 9: the input is the tap stream; initialize() takes it away again with audio_tap=0) */
@@ -258,12 +269,11 @@ static struct device devices[] = {
 static unsigned published_devices = DEVICES;
 
 #define TRANSPORT_BUILT_IN      'bltn'
+#define kAudioDeviceTransportTypeUSB 'usb '
 /*
- * The codec's input has data sources, one for each microphone, and the virtual audio device will not
- * take a codec without them (VirtualAudio asks for kAudioDevicePropertyDataSources on its input, and
- * keeps those it knows: 'imic', 'smic', 'fmic', 'lmic', 'tmic', 'umic', 'imi1' to 'imi4'). A plug-in
- * has them as a data source control on the input, which the HAL answers those properties from. There
- * is one microphone here, at the bottom: 'imic', the iPhone's internal (bottom) one.
+ * VirtualAudio needs kAudioDevicePropertyDataSources on the codec's input and keeps only ids it
+ * knows ('imic', 'smic', 'fmic', 'lmic', 'tmic', 'umic', 'imi1' to 'imi4'). The one microphone here
+ * is 'imic', the bottom one.
  */
 #define MANUFACTURER            CFSTR("HakiOS")
 #define SOFTWARE_TIMESTAMP_PERIOD 16384
@@ -272,11 +282,50 @@ static unsigned published_devices = DEVICES;
 static AudioServerPlugInHostRef host;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int sink = -1;
+static int usb_sink = -1;
+static struct device usb_device = {
+	.object = OBJECT_USB_AUDIO,
+	.uid = CFSTR("HakiosUSBAudio"),
+	.output = OBJECT_USB_OUTPUT,
+	.output_channels = HAKIOS_AUDIO_CHANNELS,
+	.input = 0,
+	.input_channels = 1,
+};
+_Static_assert(OBJECT_USB_INPUT_SOURCE - OBJECT_USB_AUDIO + 1 == USB_OBJECT_COUNT, "USB object count");
+_Static_assert((unsigned)OBJECT_LAST < USB_OBJECT_FIRST, "USB object range");
+static bool usb_connected;
+static uint32_t usb_object_base;
+static uint32_t usb_generation;
+static struct usb_device_notice usb_notice;
+#if defined(HAKIOS_IOS27) && defined(HAKIOS_AUDIO_NABU)
+static struct usb_route_notice usb_route;
+#endif
+static CFStringRef usb_name_cf;
+static CFStringRef usb_uid_cf;
+static CFStringRef usb_model_uid_cf;
+#ifdef HAKIOS_IOS27
+static CFNumberRef usb_location_cf;
+#endif
+static Float32 usb_volume = 1.0f;
+static bool usb_muted;
+static bool usb_last_volume_sent;
+static uint32_t usb_last_volume_below;
+static uint32_t usb_last_volume_muted;
 static Float64 ticks_per_frame;
 static Boolean inactive[OBJECT_LAST + 1];
 static Float32 volume = 1.0f;
 static bool muted;
 static bool trace_io;
+
+static bool
+speaker_output_selected(void)
+{
+#if defined(HAKIOS_IOS27) && defined(HAKIOS_AUDIO_NABU)
+	return !__atomic_load_n(&usb_connected, __ATOMIC_ACQUIRE);
+#else
+	return true;
+#endif
+}
 
 #define FOURCC_FORMAT "'%c%c%c%c'"
 #define FOURCC(x) (int)((x) >> 24 & 0xff), (int)((x) >> 16 & 0xff), \
@@ -558,6 +607,10 @@ db_to_scalar(Float32 db)
 	return scalar < 0 ? 0 : scalar > 1 ? 1 : scalar;
 }
 
+static bool last_volume_sent;
+static uint32_t last_volume_below;
+static uint32_t last_volume_muted;
+
 /* The volume, to the kernel. With the lock held. */
 static void
 volume_to_kernel(void)
@@ -565,15 +618,62 @@ volume_to_kernel(void)
 	struct hakios_audio_volume v = { (uint32_t)lround(-scalar_to_db(volume) * 8), muted || volume <= 0 };
 
 	if (sink < 0) {
+		last_volume_sent = false;
 		say("hakios: audio: Speaker volume %.3f queued until %s opens\n", volume, HAKIOS_AUDIO_DEVICE);
+		return;
+	}
+	if (last_volume_sent && v.below == last_volume_below && v.muted == last_volume_muted) {
 		return;
 	}
 	if (ioctl(sink, HAKIOS_AUDIO_SET_VOLUME, &v) < 0) {
 		say("hakios: audio: the volume %.3f could not be given to the kernel (%s)\n", volume, strerror(errno));
 		return;
 	}
+	last_volume_sent = true;
+	last_volume_below = v.below;
+	last_volume_muted = v.muted;
 	say("hakios: audio: the volume is %.3f: %s%.1f dB under the loudest\n", volume, v.muted ? "silence, " : "",
 	    v.below / 8.0);
+}
+
+static void
+usb_volume_to_kernel(void)
+{
+	struct hakios_audio_volume v = {
+		(uint32_t)lround(-scalar_to_db(usb_volume) * 8),
+		usb_muted || usb_volume <= 0,
+	};
+
+	if (usb_sink < 0) {
+		usb_last_volume_sent = false;
+		return;
+	}
+	if (usb_last_volume_sent && v.below == usb_last_volume_below && v.muted == usb_last_volume_muted) {
+		return;
+	}
+	if (ioctl(usb_sink, HAKIOS_AUDIO_SET_VOLUME, &v) < 0) {
+		return;
+	}
+	usb_last_volume_sent = true;
+	usb_last_volume_below = v.below;
+	usb_last_volume_muted = v.muted;
+	say("hakios: audio: USB volume is %.3f: %s%.1f dB under the loudest\n", usb_volume,
+	    v.muted ? "silence, " : "", v.below / 8.0);
+}
+
+static AudioObjectID
+local_object(AudioObjectID object)
+{
+	AudioObjectID local = usb_object_local(object, usb_connected ? usb_object_base : 0, OBJECT_USB_AUDIO);
+	if ((local == OBJECT_USB_INPUT || local == OBJECT_USB_INPUT_SOURCE) && usb_device.input == 0)
+		return 0;
+	return local;
+}
+
+static AudioObjectID
+published_usb_object(AudioObjectID object)
+{
+	return usb_object_base + (object - OBJECT_USB_AUDIO);
 }
 
 /* The device with this object number, or the one this stream belongs to; NULL = neither. */
@@ -585,6 +685,12 @@ device_of(AudioObjectID object)
 			return &devices[i];
 		}
 	}
+	if (object >= OBJECT_USB_AUDIO && object <= OBJECT_USB_INPUT && usb_connected &&
+	    (object == OBJECT_USB_AUDIO ||
+	    (usb_device.output != 0 && object == usb_device.output) ||
+	    (usb_device.input != 0 && object == usb_device.input))) {
+		return &usb_device;
+	}
 	return NULL;
 }
 
@@ -595,7 +701,7 @@ format_of(AudioObjectID stream, Boolean virtual)
 	const struct device *d = device_of(stream);
 	UInt32 channels = stream == d->output ? d->output_channels : d->input_channels;
 #ifdef HAKIOS_IOS27
-	Boolean floating = stream == OBJECT_SPEAKER_OUTPUT && virtual;
+	Boolean floating = (stream == OBJECT_SPEAKER_OUTPUT || stream == OBJECT_USB_OUTPUT) && virtual;
 #else
 	Boolean floating = false;
 	(void)virtual;
@@ -637,6 +743,7 @@ release(__unused void *driver)
 }
 
 static void watch_start(void);
+static void watch_usb(bool notify);
 
 static OSStatus
 initialize(__unused AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef the_host)
@@ -652,7 +759,6 @@ initialize(__unused AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef 
 #endif
 	mach_timebase_info(&timebase);
 	ticks_per_frame = 1e9 * timebase.denom / timebase.numer / HAKIOS_AUDIO_RATE;
-	watch_start();
 	sink = open(HAKIOS_AUDIO_DEVICE, O_WRONLY | O_NONBLOCK);
 	say("hakios: audio: published Speaker (bltn, 48000 Hz, %u output channels, volume control, %s: %s)\n",
 	    SPEAKER_CHANNELS, HAKIOS_AUDIO_DEVICE, sink < 0 ? strerror(errno) : "open");
@@ -680,6 +786,8 @@ initialize(__unused AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef 
 	    devices[0].input != 0 ? ", tap stream: 2 input channels, 'taps' 1" : ", no tap stream: audio_tap=0",
 	    published_devices == DEVICES ? "Actuator published: audio_actuator=1" : "no Actuator (no Taptic Engine on J181)");
 #endif
+	watch_usb(false);
+	watch_start();
 	return 0;
 }
 
@@ -701,14 +809,22 @@ static OSStatus
 add_device_client(__unused AudioServerPlugInDriverRef driver, AudioObjectID object,
     const AudioServerPlugInClientInfo *client)
 {
-	const struct device *d = device_of(object);
+	lock_take(__func__);
+	AudioObjectID local = local_object(object);
+	const struct device *d = device_of(local);
 
-	if (d != NULL && object == d->object && client != NULL) {
-		const char *uid = CFStringGetCStringPtr(d->uid, kCFStringEncodingUTF8);
+	if (d == NULL || local != d->object) {
+		lock_give();
+		return kAudioHardwareBadObjectError;
+	}
+	if (client != NULL) {
+		const char *uid = CFStringGetCStringPtr(d == &usb_device && usb_uid_cf != NULL ? usb_uid_cf : d->uid,
+		    kCFStringEncodingUTF8);
 
 		say("hakios: audio: %s AddDeviceClient %u (pid %d, local object %u)\n",
 		    uid == NULL ? "-" : uid, (unsigned)client->mClientID, (int)client->mProcessID, (unsigned)object);
 	}
+	lock_give();
 	return 0;
 }
 
@@ -729,13 +845,15 @@ configuration_change(__unused AudioServerPlugInDriverRef driver, __unused AudioO
 /* A property's value: `size` bytes of it, or a list with nothing in it, or (neither) no such property. */
 struct value {
 	UInt32 size;
+	UInt32 usb_generation;
+	AudioObjectID usb_device_id;
 	bool empty;
-	bool string;
+	bool cf_object;
 	union {
-		UInt32 words[4];
+		UInt32 words[8];
 		Float64 number;
 		Float32 decimal;
-		CFStringRef string;
+		CFTypeRef cf;
 		AudioValueRange range;
 		AudioStreamBasicDescription format;
 		AudioStreamRangedDescription ranged;
@@ -758,23 +876,28 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 	memset(&v, 0, sizeof(v));
 #define WORD(x)         (v.u.words[0] = (x), v.size = sizeof(UInt32))
 #define LIST(x)         (v.u.words[v.size / sizeof(UInt32)] = (x), v.size += sizeof(UInt32))
-#define STRING(x)       (v.u.string = (x), v.string = true, v.size = sizeof(CFStringRef))
+#define CF_VALUE(x)     (v.u.cf = (x), v.cf_object = true, v.size = sizeof(CFTypeRef))
 #define FLOAT(x)        (v.u.decimal = (x), v.size = sizeof(Float32))
 #ifdef HAKIOS_IOS27
 	if (selector == kAudioObjectPropertyCustomPropertyInfoList && scope == kAudioObjectPropertyScopeGlobal &&
 	    address->mElement == 0 && object >= OBJECT_PLUGIN && object <= OBJECT_LAST) {
-		if (object == OBJECT_CODEC) {
-			v.u.words[0] = CUSTOM_MAX_INPUT_CHANNELS;
-			v.u.words[1] = CUSTOM_TYPE_PROPERTY_LIST;
-			v.u.words[2] = 0;
-			v.size = 3 * sizeof(UInt32);
+		if (object == OBJECT_CODEC || (object == OBJECT_USB_AUDIO && usb_connected)) {
+			LIST(object == OBJECT_CODEC ? CUSTOM_MAX_INPUT_CHANNELS : USB_LOCATION_ID);
+			LIST(CUSTOM_TYPE_PROPERTY_LIST);
+			LIST(0);
 		} else {
 			v.empty = true;
 		}
 		return v;
 	}
 #endif
-	if (object == OBJECT_SPEAKER_VOLUME) {
+	if (object == OBJECT_SPEAKER_VOLUME || object == OBJECT_USB_VOLUME) {
+		bool is_usb = object == OBJECT_USB_VOLUME;
+		Float32 cur_vol = is_usb ? usb_volume : volume;
+
+		if (is_usb && !usb_connected && usb_device.running == 0) {
+			return v;
+		}
 		switch (selector) {
 		case kAudioObjectPropertyBaseClass:
 			WORD(kAudioLevelControlClassID);
@@ -783,7 +906,7 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			WORD(kAudioVolumeControlClassID);
 			break;
 		case kAudioObjectPropertyOwner:
-			WORD(OBJECT_SPEAKER);
+			WORD(is_usb ? published_usb_object(OBJECT_USB_AUDIO) : OBJECT_SPEAKER);
 			break;
 		case kAudioObjectPropertyOwnedObjects:
 			v.empty = true;
@@ -795,10 +918,10 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			WORD(0);
 			break;
 		case kAudioLevelControlPropertyScalarValue:
-			FLOAT(volume);
+			FLOAT(cur_vol);
 			break;
 		case kAudioLevelControlPropertyDecibelValue:
-			FLOAT(scalar_to_db(volume));
+			FLOAT(scalar_to_db(cur_vol));
 			break;
 		case kAudioLevelControlPropertyDecibelRange:
 			v.u.range.mMinimum = -VOLUME_RANGE_DB;
@@ -808,6 +931,35 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 		case kAudioLevelControlPropertyConvertScalarToDecibels:
 		case kAudioLevelControlPropertyConvertDecibelsToScalar:
 			FLOAT(0);
+			break;
+		}
+		return v;
+	}
+	if (object == OBJECT_USB_MUTE) {
+		if (!usb_connected && usb_device.running == 0) {
+			return v;
+		}
+		switch (selector) {
+		case kAudioObjectPropertyBaseClass:
+			WORD(kAudioBooleanControlClassID);
+			break;
+		case kAudioObjectPropertyClass:
+			WORD(kAudioMuteControlClassID);
+			break;
+		case kAudioObjectPropertyOwner:
+			WORD(published_usb_object(OBJECT_USB_AUDIO));
+			break;
+		case kAudioObjectPropertyOwnedObjects:
+			v.empty = true;
+			break;
+		case kAudioControlPropertyScope:
+			WORD(kAudioObjectPropertyScopeOutput);
+			break;
+		case kAudioControlPropertyElement:
+			WORD(0);
+			break;
+		case kAudioBooleanControlPropertyValue:
+			WORD(usb_muted);
 			break;
 		}
 		return v;
@@ -840,7 +992,11 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 		return v;
 	}
 #endif
-	if (object == OBJECT_CODEC_SOURCE || speaker_source) {
+	bool usb_source = object == OBJECT_USB_INPUT_SOURCE || object == OBJECT_USB_OUTPUT_SOURCE;
+	if (usb_source && (!usb_connected ||
+	    (object == OBJECT_USB_INPUT_SOURCE ? usb_device.input == 0 : usb_device.output == 0)))
+		return v;
+	if (object == OBJECT_CODEC_SOURCE || speaker_source || usb_source) {
 		switch (selector) {
 		case kAudioObjectPropertyBaseClass:
 			WORD(kAudioSelectorControlClassID);
@@ -849,18 +1005,24 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			WORD(kAudioDataSourceControlClassID);
 			break;
 		case kAudioObjectPropertyOwner:
-			WORD(speaker_source ? OBJECT_SPEAKER : OBJECT_CODEC);
+			WORD(usb_source ? published_usb_object(OBJECT_USB_AUDIO) :
+			    speaker_source ? OBJECT_SPEAKER : OBJECT_CODEC);
 			break;
 		case kAudioObjectPropertyOwnedObjects:
 			v.empty = true;
 			break;
 		case kAudioControlPropertyScope:
-			WORD(speaker_source ? kAudioObjectPropertyScopeOutput : kAudioObjectPropertyScopeInput);
+			WORD(speaker_source || object == OBJECT_USB_OUTPUT_SOURCE ?
+			    kAudioObjectPropertyScopeOutput : kAudioObjectPropertyScopeInput);
 			break;
 		case kAudioControlPropertyElement:
 			WORD(0);
 			break;
 		case kAudioSelectorControlPropertyCurrentItem:
+			if (usb_source) {
+				WORD(kAudioDeviceTransportTypeUSB);
+				break;
+			}
 			if (speaker_source) {
 				WORD(SPEAKER_SOURCE);
 				break;
@@ -870,6 +1032,10 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			}
 			break;
 		case kAudioSelectorControlPropertyAvailableItems:
+			if (usb_source) {
+				WORD(kAudioDeviceTransportTypeUSB);
+				break;
+			}
 			if (speaker_source) {
 				WORD(SPEAKER_SOURCE);
 				break;
@@ -878,11 +1044,22 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 				LIST(mic_sources[i]);
 			}
 			break;
+		case kAudioSelectorControlPropertyItemKind:
+			if (usb_source && (qualifier_size == 0 || (qualifier_size == sizeof(UInt32) &&
+			    qualifier != NULL && *(const UInt32 *)qualifier == kAudioDeviceTransportTypeUSB)))
+				WORD(kAudioDeviceTransportTypeUSB);
+			break;
 		case kAudioSelectorControlPropertyItemName:
-			STRING(CFSTR(""));
+			if (usb_source) {
+				if (qualifier_size == 0 || (qualifier_size == sizeof(UInt32) && qualifier != NULL &&
+				    *(const UInt32 *)qualifier == kAudioDeviceTransportTypeUSB))
+					CF_VALUE(usb_name_cf != NULL ? usb_name_cf : CFSTR("USB Audio"));
+				break;
+			}
+			CF_VALUE(CFSTR(""));
 			if (speaker_source) {
 				if (qualifier_size == sizeof(UInt32) && qualifier != NULL && *(const UInt32 *)qualifier == SPEAKER_SOURCE) {
-					STRING(CFSTR("Built-In Speaker"));
+					CF_VALUE(CFSTR("Built-In Speaker"));
 				}
 				break;
 			}
@@ -893,7 +1070,7 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 					if (names[i] == NULL) {
 						names[i] = CFStringCreateWithCString(NULL, mic_names[i], kCFStringEncodingUTF8);
 					}
-					STRING(names[i]);
+					CF_VALUE(names[i]);
 				}
 			}
 			break;
@@ -911,18 +1088,22 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 		WORD(object == OBJECT_PLUGIN ? kAudioPlugInClassID : object == d->object ? kAudioDeviceClassID : kAudioStreamClassID);
 		return v;
 	case kAudioObjectPropertyOwner:
-		WORD(object == OBJECT_PLUGIN ? 0 : object == d->object ? OBJECT_PLUGIN : d->object);
+		WORD(object == OBJECT_PLUGIN ? 0 : object == d->object ? OBJECT_PLUGIN :
+	    d == &usb_device ? published_usb_object(OBJECT_USB_AUDIO) : d->object);
 		return v;
 	}
 	if (object == OBJECT_PLUGIN) {
 		switch (selector) {
 		case kAudioObjectPropertyManufacturer:
-			STRING(MANUFACTURER);
+			CF_VALUE(MANUFACTURER);
 			break;
 		case kAudioObjectPropertyOwnedObjects:
 		case kAudioPlugInPropertyDeviceList:
 			for (unsigned i = 0; i < published_devices; i++) {
 				LIST(devices[i].object);
+			}
+			if (usb_connected) {
+				LIST(published_usb_object(OBJECT_USB_AUDIO));
 			}
 			break;
 		case kAudioPlugInPropertyBoxList:
@@ -940,28 +1121,58 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 					WORD(devices[i].object);
 				}
 			}
+			if (usb_connected && qualifier_size == sizeof(CFStringRef) && qualifier != NULL &&
+			    *(const CFStringRef *)qualifier != NULL &&
+			    CFEqual(*(const CFStringRef *)qualifier, usb_uid_cf != NULL ? usb_uid_cf : usb_device.uid)) {
+				WORD(published_usb_object(OBJECT_USB_AUDIO));
+			}
 			break;
 		case kAudioPlugInPropertyResourceBundle:
-			STRING(CFSTR(""));
+			CF_VALUE(CFSTR(""));
 			break;
 		}
 	} else if (object == d->object) {
 		switch (selector) {
 		case kAudioObjectPropertyManufacturer:
-			STRING(MANUFACTURER);
+			CF_VALUE(MANUFACTURER);
 			break;
 		case kAudioObjectPropertyName:
+			if (object == OBJECT_USB_AUDIO) {
+				CF_VALUE(usb_name_cf != NULL ? usb_name_cf : CFSTR("USB Audio"));
+			} else {
+				CF_VALUE(d->uid);
+			}
+			break;
 		case kAudioDevicePropertyDeviceUID:
+			if (object == OBJECT_USB_AUDIO) {
+				CF_VALUE(usb_uid_cf != NULL ? usb_uid_cf : d->uid);
+			} else {
+				CF_VALUE(d->uid);
+			}
+			break;
 		case kAudioDevicePropertyModelUID:
-			STRING(d->uid);
+			CF_VALUE(d == &usb_device && usb_model_uid_cf != NULL ? usb_model_uid_cf : d->uid);
 			break;
 		case kAudioDevicePropertyTransportType:
-			WORD(TRANSPORT_BUILT_IN);
+			WORD(object == OBJECT_USB_AUDIO ? kAudioDeviceTransportTypeUSB : TRANSPORT_BUILT_IN);
 			break;
 #ifdef HAKIOS_IOS27
+		case USB_LOCATION_ID:
+			if (object == OBJECT_USB_AUDIO && usb_connected &&
+			    scope == kAudioObjectPropertyScopeGlobal && address->mElement == 0) {
+				if (usb_location_cf == NULL) {
+					int64_t location = usb_location_id(usb_object_base, usb_connected);
+
+					usb_location_cf = CFNumberCreate(NULL, kCFNumberSInt64Type, &location);
+				}
+				if (usb_location_cf != NULL)
+					CF_VALUE(usb_location_cf);
+			}
+			break;
 		case kAudioDevicePropertyAllowsAutoRoute:
 			if (scope == kAudioObjectPropertyScopeGlobal && address->mElement == 0) {
-				WORD(object == OBJECT_SPEAKER || object == OBJECT_CODEC);
+				WORD((object == OBJECT_SPEAKER && speaker_output_selected()) ||
+				    object == OBJECT_CODEC || object == OBJECT_USB_AUDIO);
 			}
 			break;
 		case DEVICE_ROUTE_OVERRIDE:
@@ -971,10 +1182,14 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			break;
 #endif
 		case kAudioDevicePropertyRelatedDevices:
-			WORD(d->object);
+			WORD(d == &usb_device ? published_usb_object(OBJECT_USB_AUDIO) : d->object);
 			break;
 		case kAudioDevicePropertyClockDomain:
 			WORD(object == OBJECT_SPEAKER ? SPEAKER_CLOCK_DOMAIN : 0);
+			break;
+		case DEVICE_SUPPORTS_ISOLATED_IO:
+			if (object == OBJECT_USB_AUDIO && scope == kAudioObjectPropertyScopeGlobal && address->mElement == 0)
+				WORD(0);
 			break;
 		case kAudioDevicePropertyLatency:
 		case kAudioDevicePropertySafetyOffset:
@@ -988,17 +1203,28 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 #endif
 			break;
 		case kAudioDevicePropertyDeviceIsAlive:
+			if (object == OBJECT_USB_AUDIO) {
+				WORD(usb_connected && usb_sink >= 0);
+			} else {
 #ifdef HAKIOS_IOS27
-			WORD(object != OBJECT_SPEAKER || sink >= 0);
+				WORD(object != OBJECT_SPEAKER || (sink >= 0 && speaker_output_selected()));
 #else
-			WORD(1);
+				WORD(1);
 #endif
+			}
 			break;
 		case kAudioDevicePropertyDeviceCanBeDefaultDevice:
-			WORD(scope == kAudioObjectPropertyScopeInput ? object == OBJECT_CODEC : object == OBJECT_SPEAKER);
+			if (object == OBJECT_USB_AUDIO) {
+				WORD(scope == kAudioObjectPropertyScopeInput ? d->input != 0 : d->output != 0);
+			} else {
+				WORD(scope == kAudioObjectPropertyScopeInput ? object == OBJECT_CODEC :
+				    object == OBJECT_SPEAKER && speaker_output_selected());
+			}
 			break;
 		case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
-			WORD(scope != kAudioObjectPropertyScopeInput && object == OBJECT_SPEAKER);
+			WORD(scope != kAudioObjectPropertyScopeInput &&
+			    ((object == OBJECT_SPEAKER && speaker_output_selected()) ||
+			    (object == OBJECT_USB_AUDIO && d->output != 0)));
 			break;
 		case kAudioDevicePropertyDeviceIsRunning:
 			WORD(d->running != 0);
@@ -1008,10 +1234,10 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 		case kAudioObjectPropertyControlList:
 			if (selector != kAudioObjectPropertyControlList) {
 				if (scope != kAudioObjectPropertyScopeInput && d->output != 0) {
-					LIST(d->output);
+					LIST(d == &usb_device ? published_usb_object(d->output) : d->output);
 				}
 				if (scope != kAudioObjectPropertyScopeOutput && d->input != 0) {
-					LIST(d->input);
+					LIST(d == &usb_device ? published_usb_object(d->input) : d->input);
 				}
 			}
 			if (selector != kAudioDevicePropertyStreams) {
@@ -1024,11 +1250,26 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 #endif
 #endif
 				}
+				if (d == &usb_device) {
+					if (d->output != 0 && scope != kAudioObjectPropertyScopeInput) {
+						LIST(published_usb_object(OBJECT_USB_VOLUME));
+						LIST(published_usb_object(OBJECT_USB_MUTE));
+						LIST(published_usb_object(OBJECT_USB_OUTPUT_SOURCE));
+					}
+					if (d->input != 0 && scope != kAudioObjectPropertyScopeOutput)
+						LIST(published_usb_object(OBJECT_USB_INPUT_SOURCE));
+				}
 				if (object == OBJECT_CODEC && scope != kAudioObjectPropertyScopeOutput) {
 					LIST(OBJECT_CODEC_SOURCE);
 				}
 			}
 			v.empty = v.size == 0;
+			break;
+		case kAudioDevicePropertyDataSource:
+		case kAudioDevicePropertyDataSources:
+			if (d == &usb_device && ((scope == kAudioObjectPropertyScopeOutput && d->output != 0) ||
+			    (scope == kAudioObjectPropertyScopeInput && d->input != 0)))
+				WORD(kAudioDeviceTransportTypeUSB);
 			break;
 		case kAudioDevicePropertyNominalSampleRate:
 			v.u.number = HAKIOS_AUDIO_RATE;
@@ -1052,14 +1293,14 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 					    &kCFTypeDictionaryValueCallBacks);
 					CFRelease(count);
 				}
-				STRING((CFStringRef)channels);
+				CF_VALUE(channels);
 			}
 			break;
 #endif
 		case kAudioDevicePropertyPreferredChannelsForStereo:
 			if ((scope == kAudioObjectPropertyScopeInput ? d->input_channels : d->output_channels) >= 2) {
 				v.u.words[0] = 1;
-				v.u.words[1] = scope == kAudioObjectPropertyScopeInput ? 2 : SPEAKER_RIGHT_CHANNEL;
+				v.u.words[1] = (scope == kAudioObjectPropertyScopeInput || object == OBJECT_USB_AUDIO) ? 2 : SPEAKER_RIGHT_CHANNEL;
 				v.size = 2 * sizeof(UInt32);
 			}
 			break;
@@ -1067,10 +1308,14 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			if (object == OBJECT_SPEAKER && scope == kAudioObjectPropertyScopeOutput) {
 				v.u.layout.mChannelLayoutTag = SPEAKER_LAYOUT;
 				v.size = offsetof(AudioChannelLayout, mChannelDescriptions);
+			} else if (object == OBJECT_USB_AUDIO && scope == kAudioObjectPropertyScopeOutput) {
+				v.u.layout.mChannelLayoutTag = kAudioChannelLayoutTag_Stereo;
+				v.size = offsetof(AudioChannelLayout, mChannelDescriptions);
 			}
 			break;
 		case kAudioDevicePropertyZeroTimeStampPeriod:
-			WORD(object == OBJECT_SPEAKER ? HAKIOS_AUDIO_CLOCK_FRAMES : SOFTWARE_TIMESTAMP_PERIOD);
+			WORD(object == OBJECT_SPEAKER || object == OBJECT_CODEC || object == OBJECT_USB_AUDIO ?
+			    HAKIOS_AUDIO_CLOCK_FRAMES : SOFTWARE_TIMESTAMP_PERIOD);
 			break;
 		case kAudioDevicePropertyClockAlgorithm:
 			WORD(kAudioDeviceClockAlgorithmSimpleIIR);
@@ -1094,15 +1339,20 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 				break;
 			}
 #endif
+			if (object == OBJECT_USB_OUTPUT) {
+				WORD(kAudioStreamTerminalTypeHeadphones);
+				break;
+			}
 			WORD(object == d->input ? kAudioStreamTerminalTypeMicrophone : kAudioStreamTerminalTypeSpeaker);
 			break;
-#ifdef HAKIOS_AUDIO_IPAD9
 		case STREAM_IS_TAP:
-			if (object == OBJECT_SPEAKER_INPUT && scope == kAudioObjectPropertyScopeGlobal) {
+			if (object == OBJECT_USB_INPUT && scope == kAudioObjectPropertyScopeGlobal && address->mElement == 0)
+				WORD(0);
+#ifdef HAKIOS_AUDIO_IPAD9
+			if (object == OBJECT_SPEAKER_INPUT && scope == kAudioObjectPropertyScopeGlobal)
 				WORD(1);
-			}
-			break;
 #endif
+			break;
 		case kAudioStreamPropertyStartingChannel:
 			WORD(1);
 			break;
@@ -1124,7 +1374,7 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 	}
 #undef WORD
 #undef LIST
-#undef STRING
+#undef CF_VALUE
 #undef FLOAT
 	return v;
 }
@@ -1135,12 +1385,38 @@ property_exists(const struct value *v)
 	return v->size != 0 || v->empty;
 }
 
+#define QUERY_SEEN_SLOTS 1024
+
+static bool
+query_first_seen(const char *operation, AudioObjectID object, const AudioObjectPropertyAddress *address, uint64_t value)
+{
+	static uint64_t seen[QUERY_SEEN_SLOTS];
+	const uint64_t fields[] = { object, address->mSelector, address->mScope, address->mElement, value };
+	uint64_t key = 14695981039346656037ULL;
+	for (const char *c = operation; *c; c++) {
+		key = (key ^ (uint8_t)*c) * 1099511628211ULL;
+	}
+	for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+		key = (key ^ fields[i]) * 1099511628211ULL;
+	}
+	key = key ? key : 1;
+	unsigned slot = (unsigned)((key * 0x9e3779b97f4a7c15ULL) >> 54) % QUERY_SEEN_SLOTS;
+	for (unsigned probe = 0; probe < QUERY_SEEN_SLOTS; probe++, slot = (slot + 1) % QUERY_SEEN_SLOTS) {
+		if (seen[slot] == key) {
+			return false;
+		}
+		if (seen[slot] == 0) {
+			seen[slot] = key;
+			return true;
+		}
+	}
+	return false;
+}
+
 static struct value
 query_property(const char *operation, AudioObjectID object, pid_t client,
-    const AudioObjectPropertyAddress *address, UInt32 qualifier_size, const void *qualifier)
+    const AudioObjectPropertyAddress *address, UInt32 qualifier_size, const void *qualifier, bool retain_cf, AudioObjectID *local_out)
 {
-	const struct device *d = device_of(object);
-	const char *name = d == NULL ? NULL : CFStringGetCStringPtr(d->uid, kCFStringEncodingUTF8);
 	struct value v = { 0 };
 
 	if (address == NULL) {
@@ -1148,8 +1424,22 @@ query_property(const char *operation, AudioObjectID object, pid_t client,
 		return v;
 	}
 	lock_take(__func__);
-	v = property(object, address, qualifier_size, qualifier);
+	AudioObjectID local = local_object(object);
+	const struct device *d = device_of(local);
+	const char *name = d == NULL ? NULL : CFStringGetCStringPtr(d->uid, kCFStringEncodingUTF8);
+	v = property(local, address, qualifier_size, qualifier);
+	v.usb_generation = usb_notice.generation;
+	v.usb_device_id = usb_notice.object;
+	if (local_out != NULL)
+		*local_out = local;
+	if (retain_cf && v.cf_object && v.u.cf != NULL) {
+		CFRetain(v.u.cf);
+	}
+	bool first = query_first_seen(operation, local, address, property_exists(&v));
 	lock_give();
+	if (!first) {
+		return v;
+	}
 	say("hakios: audio: %s object %u (%s) pid %d " FOURCC_FORMAT " (%#x) " FOURCC_FORMAT
 	    " element %u %s (%u bytes)\n", operation, (unsigned)object, name == NULL ? "-" : name, (int)client,
 	    FOURCC(address->mSelector), (unsigned)address->mSelector, FOURCC(address->mScope),
@@ -1162,7 +1452,7 @@ has_property(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, p
     const AudioObjectPropertyAddress *address)
 {
 	WATCH("HasProperty", object, address != NULL ? address->mSelector : 0);
-	struct value v = query_property("HasProperty", object, client, address, 0, NULL);
+	struct value v = query_property("HasProperty", object, client, address, 0, NULL, false, NULL);
 
 	return property_exists(&v);
 }
@@ -1170,17 +1460,18 @@ has_property(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, p
 static bool
 property_settable(AudioObjectID object, UInt32 selector)
 {
-	const struct device *d = device_of(object);
-
-	if (object == OBJECT_SPEAKER_VOLUME) {
+	if (object == OBJECT_SPEAKER_VOLUME || object == OBJECT_USB_VOLUME) {
 		return selector == kAudioLevelControlPropertyScalarValue || selector == kAudioLevelControlPropertyDecibelValue;
+	}
+	if (object == OBJECT_USB_MUTE) {
+		return selector == kAudioBooleanControlPropertyValue;
 	}
 #ifdef HAKIOS_IOS27
 	if (object == OBJECT_SPEAKER_MUTE) {
 		return selector == kAudioBooleanControlPropertyValue;
 	}
 #endif
-	if (object == OBJECT_CODEC_SOURCE) {
+	if (object == OBJECT_CODEC_SOURCE || object == OBJECT_USB_OUTPUT_SOURCE || object == OBJECT_USB_INPUT_SOURCE) {
 		return selector == kAudioSelectorControlPropertyCurrentItem;
 	}
 #if defined(HAKIOS_IOS27) && defined(HAKIOS_AUDIO_IPAD9)
@@ -1188,6 +1479,12 @@ property_settable(AudioObjectID object, UInt32 selector)
 		return selector == kAudioSelectorControlPropertyCurrentItem;
 	}
 #endif
+	if (object == OBJECT_USB_AUDIO)
+		return selector == kAudioDevicePropertyNominalSampleRate || selector == kAudioDevicePropertyDataSource;
+	if (object == OBJECT_USB_OUTPUT || object == OBJECT_USB_INPUT)
+		return selector == kAudioStreamPropertyIsActive || selector == kAudioStreamPropertyVirtualFormat ||
+		       selector == kAudioStreamPropertyPhysicalFormat;
+	const struct device *d = device_of(object);
 	if (d == NULL) {
 		return false;
 	}
@@ -1203,12 +1500,13 @@ is_property_settable(__unused AudioServerPlugInDriverRef driver, AudioObjectID o
     const AudioObjectPropertyAddress *address, Boolean *settable)
 {
 	WATCH("IsPropertySettable", object, address != NULL ? address->mSelector : 0);
-	struct value v = query_property("IsPropertySettable", object, client, address, 0, NULL);
+	AudioObjectID local = 0;
+	struct value v = query_property("IsPropertySettable", object, client, address, 0, NULL, false, &local);
 
 	if (settable == NULL || !property_exists(&v)) {
 		return kAudioHardwareUnknownPropertyError;
 	}
-	*settable = property_settable(object, address->mSelector);
+	*settable = property_settable(local, address->mSelector);
 	return 0;
 }
 
@@ -1217,10 +1515,11 @@ get_property_data_size(__unused AudioServerPlugInDriverRef driver, AudioObjectID
     const AudioObjectPropertyAddress *address, UInt32 qualifier_size, const void *qualifier, UInt32 *size)
 {
 	WATCH("GetPropertyDataSize", object, address != NULL ? address->mSelector : 0);
-	struct value v = query_property("GetPropertyDataSize", object, client, address, qualifier_size, qualifier);
+	AudioObjectID local = 0;
+	struct value v = query_property("GetPropertyDataSize", object, client, address, qualifier_size, qualifier, false, &local);
 
 	if (size == NULL || !property_exists(&v)) {
-		return object < OBJECT_PLUGIN || object > OBJECT_LAST ? kAudioHardwareBadObjectError : kAudioHardwareUnknownPropertyError;
+		return local < OBJECT_PLUGIN || local > OBJECT_LAST ? kAudioHardwareBadObjectError : kAudioHardwareUnknownPropertyError;
 	}
 	*size = v.size;
 	return 0;
@@ -1232,12 +1531,17 @@ get_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
     void *data)
 {
 	WATCH("GetPropertyData", object, address != NULL ? address->mSelector : 0);
-	struct value v = query_property("GetPropertyData", object, client, address, qualifier_size, qualifier);
+	AudioObjectID local = 0;
+	struct value v = query_property("GetPropertyData", object, client, address, qualifier_size, qualifier, true, &local);
 
 	if (size == NULL || !property_exists(&v)) {
-		return object < OBJECT_PLUGIN || object > OBJECT_LAST ? kAudioHardwareBadObjectError : kAudioHardwareUnknownPropertyError;
+		if (v.cf_object && v.u.cf != NULL) {
+			CFRelease(v.u.cf);
+		}
+		return local < OBJECT_PLUGIN || local > OBJECT_LAST ? kAudioHardwareBadObjectError : kAudioHardwareUnknownPropertyError;
 	}
-	if (object == OBJECT_SPEAKER_VOLUME && (address->mSelector == kAudioLevelControlPropertyConvertScalarToDecibels ||
+	if ((local == OBJECT_SPEAKER_VOLUME || local == OBJECT_USB_VOLUME) &&
+	    (address->mSelector == kAudioLevelControlPropertyConvertScalarToDecibels ||
 	    address->mSelector == kAudioLevelControlPropertyConvertDecibelsToScalar)) {
 		if (room < sizeof(Float32) || data == NULL) {
 			return kAudioHardwareBadPropertySizeError;
@@ -1255,23 +1559,47 @@ get_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 		v.size = sizeof(UInt32);
 	}
 #endif
-	if (v.size > room) {
+	bool complete = v.size <= room;
+	if (!complete) {
 		if (address->mSelector != kAudioObjectPropertyOwnedObjects && address->mSelector != kAudioDevicePropertyStreams &&
-		    address->mSelector != kAudioPlugInPropertyDeviceList) {
+		    address->mSelector != kAudioPlugInPropertyDeviceList && address->mSelector != kAudioObjectPropertyControlList) {
+			if (v.cf_object && v.u.cf != NULL) {
+				CFRelease(v.u.cf);
+			}
 			return kAudioHardwareBadPropertySizeError;
 		}
 		v.size = room - room % sizeof(UInt32);
 	}
 	if (v.size != 0) {
 		if (data == NULL) {
+			if (v.cf_object && v.u.cf != NULL) {
+				CFRelease(v.u.cf);
+			}
 			return kAudioHardwareBadPropertySizeError;
 		}
 		memcpy(data, &v.u, v.size);
 	}
-	if (v.string) {
-		CFRetain(v.u.string);
-	}
 	*size = v.size;
+	bool device_list = local == OBJECT_PLUGIN && address->mSelector == kAudioPlugInPropertyDeviceList;
+	bool usb_uid = local == OBJECT_USB_AUDIO && address->mSelector == kAudioDevicePropertyDeviceUID;
+	if (complete && (device_list || usb_uid) && v.usb_generation != 0) {
+		lock_take(__func__);
+		bool first = usb_notice_observe(&usb_notice, v.usb_generation, v.usb_device_id, usb_uid);
+		lock_give();
+		if (first)
+			say("hakios: audio: USB HAL %s gen=%u object=%u\n", usb_uid ? "uid" : "dev#",
+			    (unsigned)v.usb_generation, (unsigned)v.usb_device_id);
+	}
+#ifdef HAKIOS_IOS27
+	if (local == OBJECT_USB_AUDIO && address->mSelector == USB_LOCATION_ID) {
+		lock_take(__func__);
+		bool first = query_first_seen("USB location", object, address, true);
+		lock_give();
+		if (first)
+			say("hakios: audio: USB HAL lcID gen=%u object=%u location=0x%x\n",
+			    (unsigned)v.usb_generation, (unsigned)object, (unsigned)v.usb_device_id);
+	}
+#endif
 	switch (address->mSelector) {
 	case kAudioDevicePropertyDeviceCanBeDefaultDevice:
 	case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
@@ -1280,10 +1608,16 @@ get_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 	case kAudioDevicePropertyDeviceIsAlive:
 	case kAudioDevicePropertyIsHidden:
 	case kAudioDevicePropertyClockDomain:
+	case kAudioDevicePropertyTransportType:
+	case kAudioDevicePropertyDataSource:
+	case kAudioDevicePropertyDataSources:
 	case kAudioStreamPropertyTerminalType:
 	case STREAM_IS_TAP:
 	case kAudioSelectorControlPropertyCurrentItem:
-		if (v.size == sizeof(UInt32)) {
+		lock_take(__func__);
+		bool first = v.size == sizeof(UInt32) && query_first_seen("local", local, address, v.u.words[0]);
+		lock_give();
+		if (first) {
 			say("hakios: audio: local object %u " FOURCC_FORMAT " " FOURCC_FORMAT " returned %u (0x%08x)\n",
 			    (unsigned)object, FOURCC(address->mSelector), FOURCC(address->mScope),
 			    (unsigned)v.u.words[0], (unsigned)v.u.words[0]);
@@ -1299,7 +1633,8 @@ set_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
     const void *data)
 {
 	WATCH("SetPropertyData", object, address != NULL ? address->mSelector : 0);
-	struct value v = query_property("SetPropertyData", object, client, address, 0, NULL);
+	AudioObjectID published = object;
+	struct value v = query_property("SetPropertyData", object, client, address, 0, NULL, false, &object);
 
 	if (data == NULL || !property_exists(&v)) {
 		return kAudioHardwareUnknownPropertyError;
@@ -1307,11 +1642,12 @@ set_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 	if (!property_settable(object, address->mSelector)) {
 		return kAudioHardwareIllegalOperationError;
 	}
-	if (object == OBJECT_SPEAKER_VOLUME) {
+	if (object == OBJECT_SPEAKER_VOLUME || object == OBJECT_USB_VOLUME) {
 		AudioObjectPropertyAddress changed[2] = {
 			{ kAudioLevelControlPropertyScalarValue, kAudioObjectPropertyScopeGlobal, 0 },
 			{ kAudioLevelControlPropertyDecibelValue, kAudioObjectPropertyScopeGlobal, 0 },
 		};
+		bool is_usb = object == OBJECT_USB_VOLUME;
 		Float32 wanted;
 
 		if (size != sizeof(Float32)) {
@@ -1324,12 +1660,41 @@ set_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 		wanted = address->mSelector == kAudioLevelControlPropertyDecibelValue ? db_to_scalar(wanted) :
 		    wanted < 0 ? 0 : wanted > 1 ? 1 : wanted;
 		lock_take(__func__);
-		volume = wanted;
-		say("hakios: audio: Speaker volume request pid %d scalar %.3f\n", (int)client, volume);
-		volume_to_kernel();
+		if (is_usb) {
+			if (local_object(published) != object) {
+				lock_give();
+				return kAudioHardwareBadObjectError;
+			}
+			usb_volume = wanted;
+			say("hakios: audio: USB volume request pid %d scalar %.3f\n", (int)client, usb_volume);
+			usb_volume_to_kernel();
+		} else {
+			volume = wanted;
+			say("hakios: audio: Speaker volume request pid %d scalar %.3f\n", (int)client, volume);
+			volume_to_kernel();
+		}
 		lock_give();
 		if (host != NULL) {
-			host->PropertiesChanged(host, OBJECT_SPEAKER_VOLUME, 2, changed);
+			host->PropertiesChanged(host, published, 2, changed);
+		}
+		return 0;
+	}
+	if (object == OBJECT_USB_MUTE) {
+		const AudioObjectPropertyAddress changed = { kAudioBooleanControlPropertyValue, kAudioObjectPropertyScopeGlobal, 0 };
+
+		if (size != sizeof(UInt32)) {
+			return kAudioHardwareBadPropertySizeError;
+		}
+		lock_take(__func__);
+		if (local_object(published) != object) {
+			lock_give();
+			return kAudioHardwareBadObjectError;
+		}
+		usb_muted = *(const UInt32 *)data != 0;
+		usb_volume_to_kernel();
+		lock_give();
+		if (host != NULL) {
+			host->PropertiesChanged(host, published, 1, &changed);
 		}
 		return 0;
 	}
@@ -1371,6 +1736,17 @@ set_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 		return 0;
 	}
 #endif
+	if (object == OBJECT_USB_OUTPUT_SOURCE || object == OBJECT_USB_INPUT_SOURCE ||
+	    (object == OBJECT_USB_AUDIO && address->mSelector == kAudioDevicePropertyDataSource)) {
+		if (size != sizeof(UInt32))
+			return kAudioHardwareBadPropertySizeError;
+		lock_take(__func__);
+		bool current = local_object(published) == object;
+		lock_give();
+		if (!current)
+			return kAudioHardwareBadObjectError;
+		return *(const UInt32 *)data == kAudioDeviceTransportTypeUSB ? 0 : kAudioHardwareIllegalOperationError;
+	}
 	if (object == OBJECT_CODEC_SOURCE) {
 		const UInt32 *items = data, count = size / sizeof(UInt32);
 		AudioObjectPropertyAddress changed = { kAudioSelectorControlPropertyCurrentItem, kAudioObjectPropertyScopeGlobal, 0 };
@@ -1402,6 +1778,10 @@ set_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 			return kAudioHardwareBadPropertySizeError;
 		}
 		lock_take(__func__);
+		if (local_object(published) != object) {
+			lock_give();
+			return kAudioHardwareBadObjectError;
+		}
 		inactive[object] = *(const UInt32 *)data == 0;
 		lock_give();
 		return 0;
@@ -1413,9 +1793,15 @@ set_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 		return kAudioHardwareBadPropertySizeError;
 	} else {
 		const AudioStreamBasicDescription *wanted = data;
+		lock_take(__func__);
+		if (local_object(published) != object) {
+			lock_give();
+			return kAudioHardwareBadObjectError;
+		}
 		AudioStreamBasicDescription format = format_of(object, address->mSelector == kAudioStreamPropertyVirtualFormat);
+		lock_give();
 
-		if (object != OBJECT_SPEAKER_OUTPUT) {
+		if (object != OBJECT_SPEAKER_OUTPUT && object != OBJECT_USB_OUTPUT && object != OBJECT_USB_INPUT) {
 			return wanted->mSampleRate == format.mSampleRate && wanted->mFormatID == format.mFormatID &&
 			       wanted->mChannelsPerFrame == format.mChannelsPerFrame && wanted->mBitsPerChannel == format.mBitsPerChannel &&
 			       (wanted->mFormatFlags & kAudioFormatFlagIsSignedInteger) ? 0 : kAudioDeviceUnsupportedFormatError;
@@ -1427,7 +1813,8 @@ set_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 		    (wanted->mFormatFlags & ~kAudioFormatFlagIsNonMixable) == format.mFormatFlags) {
 			return 0;
 		}
-		say("hakios: audio: Speaker rejected %s format (%.0f Hz, %u ch, %u bits, flags %#x)\n",
+		say("hakios: audio: %s rejected %s format (%.0f Hz, %u ch, %u bits, flags %#x)\n",
+		    object == OBJECT_SPEAKER_OUTPUT ? "Speaker" : "USB Audio",
 		    address->mSelector == kAudioStreamPropertyVirtualFormat ? "virtual" : "physical",
 		    wanted->mSampleRate, (unsigned)wanted->mChannelsPerFrame, (unsigned)wanted->mBitsPerChannel,
 		    (unsigned)wanted->mFormatFlags);
@@ -1436,13 +1823,15 @@ set_property_data(__unused AudioServerPlugInDriverRef driver, AudioObjectID obje
 }
 
 /*
- * The microphone (the device "Codec"): /dev/hakios-mic is open while the input runs, and the kernel
- * listens only while it is open. A read gives what has come and never waits; what it does not
- * give is silence. Said when it starts and stops, with how much came.
+ * The microphone (device "Codec"): /dev/hakios-mic is open while input runs, and the kernel listens
+ * only while it is open. Reads never wait; missing data is silence.
  */
 static int mic = -1;
 static UInt64 mic_frames, mic_heard, mic_short;
 static int mic_peak;
+#if CODEC_CHANNELS > 1
+static struct hakios_mic_beam_delay mic_beam_delay;
+#endif
 
 static bool
 codec_open(void)
@@ -1450,6 +1839,9 @@ codec_open(void)
 	mic = open("/dev/hakios-mic", O_RDONLY | O_NONBLOCK);
 	mic_frames = mic_heard = mic_short = 0;
 	mic_peak = 0;
+#if CODEC_CHANNELS > 1
+	hakios_mic_beam_delay_reset(&mic_beam_delay);
+#endif
 	say("hakios: audio: the microphone is listened to (/dev/hakios-mic: %s)\n", mic < 0 ? strerror(errno) : "open");
 	return mic >= 0;
 }
@@ -1494,17 +1886,13 @@ static void
 codec_read(int16_t *samples, UInt32 frames)
 {
 #if CODEC_CHANNELS > 1
-	static int16_t mono[4096];
+	int16_t mono[1024];
 
 	for (UInt32 done = 0; done < frames;) {
-		UInt32 n = frames - done < 4096 ? frames - done : 4096;
+		UInt32 n = frames - done < 1024 ? frames - done : 1024;
 
 		codec_read_mono(mono, n);
-		for (UInt32 i = 0; i < n; i++) {
-			for (UInt32 c = 0; c < CODEC_CHANNELS; c++) {
-				samples[(done + i) * CODEC_CHANNELS + c] = mono[i];
-			}
-		}
+		hakios_mic_beam_delay_expand(&mic_beam_delay, mono, samples + done * CODEC_CHANNELS, n, CODEC_CHANNELS);
 		done += n;
 	}
 #else
@@ -1529,14 +1917,17 @@ static OSStatus
 start_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, UInt32 client)
 {
 	WATCH("StartIO", object, 0);
+	lock_take(__func__);
+	AudioObjectID published = object;
+	object = local_object(published);
 	struct device *d = device_of(object);
 	bool first, reopened = false;
 
 	say("hakios: audio: StartIO object %u client %u\n", (unsigned)object, (unsigned)client);
 	if (d == NULL || object != d->object) {
+		lock_give();
 		return kAudioHardwareBadObjectError;
 	}
-	lock_take(__func__);
 	if (object == OBJECT_SPEAKER && d->running == 0 && sink < 0) {
 		sink = open(HAKIOS_AUDIO_DEVICE, O_WRONLY | O_NONBLOCK);
 #ifdef HAKIOS_IOS27
@@ -1548,6 +1939,7 @@ start_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, UInt3
 #endif
 		reopened = sink >= 0;
 		if (reopened) {
+			last_volume_sent = false;
 			volume_to_kernel();
 		}
 	}
@@ -1562,13 +1954,32 @@ start_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, UInt3
 		(void)opened;
 #endif
 	}
+	if (object == OBJECT_USB_AUDIO && d->running == 0) {
+		struct hakios_usb_audio_info info;
+		if (ioctl(usb_sink, HAKIOS_AUDIO_GET_USB_INFO, &info) != 0 ||
+		    !info.connected || info.generation != usb_generation) {
+			lock_give();
+			return kAudioHardwareNotRunningError;
+		}
+		usb_last_volume_sent = false;
+		usb_volume_to_kernel();
+	}
 	first = d->running++ == 0;
 	if (first) {
+		if (object == OBJECT_SPEAKER || object == OBJECT_USB_AUDIO) {
+			bool usb = object == OBJECT_USB_AUDIO;
+			struct hakios_audio_io io = { 1, usb ? usb_generation : 0 };
+			int fd = usb ? usb_sink : sink;
+
+			if (fd >= 0 && ioctl(fd, HAKIOS_AUDIO_SET_IO, &io) != 0)
+				say("hakios: audio: StartIO power vote failed (%s)\n", strerror(errno));
+		}
 		d->timestamp = d->anchor = mach_absolute_time();
 		d->periods = 0;
 		d->seed++;
 		d->dma_active = false;
 		d->dma_progress_logged = false;
+		d->dma_checks = 0;
 		if (object == OBJECT_SPEAKER) {
 			__atomic_store_n(&d->written, 0, __ATOMIC_RELAXED);
 			__atomic_store_n(&d->refused, 0, __ATOMIC_RELAXED);
@@ -1576,11 +1987,16 @@ start_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, UInt3
 			__atomic_store_n(&speaker_last_dma, 0, __ATOMIC_RELAXED);
 			say("hakios: audio: Speaker StartIO client %u (%s: %s)\n",
 			    (unsigned)client, HAKIOS_AUDIO_DEVICE, sink < 0 ? strerror(errno) : "open");
+		} else if (object == OBJECT_USB_AUDIO) {
+			__atomic_store_n(&d->written, 0, __ATOMIC_RELAXED);
+			__atomic_store_n(&d->refused, 0, __ATOMIC_RELAXED);
+			say("hakios: audio: USB Audio StartIO client %u (%s: %s)\n",
+			    (unsigned)client, HAKIOS_USB_AUDIO_DEVICE, usb_sink < 0 ? strerror(errno) : "open");
 		}
 	}
 	lock_give();
 	if (first) {
-		running_changed(object, reopened);
+		running_changed(published, reopened);
 	}
 	return 0;
 }
@@ -1589,40 +2005,56 @@ static OSStatus
 stop_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, UInt32 client)
 {
 	WATCH("StopIO", object, 0);
+	lock_take(__func__);
+	AudioObjectID published = object;
+	object = local_object(published);
 	struct device *d = device_of(object);
 	bool last;
 
 	say("hakios: audio: StopIO object %u client %u\n", (unsigned)object, (unsigned)client);
 	if (d == NULL || object != d->object) {
-		return kAudioHardwareBadObjectError;
+		lock_give();
+		return published >= USB_OBJECT_FIRST && object == 0 ? 0 : kAudioHardwareBadObjectError;
 	}
-	lock_take(__func__);
 	last = d->running != 0 && --d->running == 0;
 	if (last) {
+		if (object == OBJECT_SPEAKER || object == OBJECT_USB_AUDIO) {
+			bool usb = object == OBJECT_USB_AUDIO;
+			struct hakios_audio_io io = { 0, usb ? usb_generation : 0 };
+			int fd = usb ? usb_sink : sink;
+
+			if (fd >= 0 && ioctl(fd, HAKIOS_AUDIO_SET_IO, &io) != 0)
+				say("hakios: audio: StopIO power vote failed (%s)\n", strerror(errno));
+		}
 		if (object == OBJECT_CODEC) {
 			codec_close();
 		} else if (object == OBJECT_SPEAKER) {
 			say("hakios: audio: Speaker StopIO (%llu frames submitted, %llu write failures in frames)\n",
 			    __atomic_load_n(&d->written, __ATOMIC_RELAXED), __atomic_load_n(&d->refused, __ATOMIC_RELAXED));
+		} else if (object == OBJECT_USB_AUDIO) {
+			say("hakios: audio: USB Audio StopIO (%llu frames submitted, %llu write failures in frames)\n",
+			    __atomic_load_n(&d->written, __ATOMIC_RELAXED), __atomic_load_n(&d->refused, __ATOMIC_RELAXED));
 		}
 	}
 	lock_give();
 	if (last) {
-		running_changed(object, false);
+		running_changed(published, false);
 	}
 	return 0;
 }
 
 /* With lock held. A stale DMA snapshot freezes the clock until completions resume. */
 static bool
-speaker_dma_time(struct device *d)
+device_dma_time(struct device *d, int fd, const char *name, uint64_t *last_dma)
 {
 	struct hakios_audio_clock clock;
 
-	if (sink < 0 || ioctl(sink, HAKIOS_AUDIO_GET_CLOCK, &clock) != 0) {
+	if (fd < 0 || ioctl(fd, HAKIOS_AUDIO_GET_CLOCK, &clock) != 0) {
 		return d->dma_active;
 	}
 	if (clock.attached) {
+		const char *clock_src = d->object == OBJECT_USB_AUDIO ? "USB SOF" : "ADSP DMA";
+
 		if (clock.host_time <= d->timestamp) {
 			return d->dma_active;
 		}
@@ -1631,27 +2063,49 @@ speaker_dma_time(struct device *d)
 			d->dma_generation = clock.generation;
 			d->periods++;
 			d->seed++;
-			say("hakios: audio: Speaker clock tracking ADSP DMA (generation %u, %llu completed frames, host %llu)\n",
-			    (unsigned)clock.generation, (unsigned long long)clock.frames, (unsigned long long)clock.host_time);
-		} else {
-			d->periods += (clock.frames - d->dma_frames) / HAKIOS_AUDIO_CLOCK_FRAMES;
+			d->dma_stamp.periods = d->periods;
+			d->dma_stamp.residue = 0;
+			d->dma_stamp.host = clock.host_time;
+			d->dma_first_host = clock.host_time;
+			d->dma_first_sample = d->periods * HAKIOS_AUDIO_CLOCK_FRAMES;
+			d->dma_next_check = d->dma_first_sample + 10 * HAKIOS_AUDIO_RATE;
+			say("hakios: audio: %s clock tracking %s (generation %u, %llu completed frames, host %llu)\n",
+			    name, clock_src, (unsigned)clock.generation, (unsigned long long)clock.frames, (unsigned long long)clock.host_time);
+		} else if (clock.frames > d->dma_frames) {
+			d->dma_stamp.periods = d->periods;
+			hakios_zero_stamp_advance(&d->dma_stamp, clock.frames - d->dma_frames, clock.host_time,
+			    HAKIOS_AUDIO_CLOCK_FRAMES, ticks_per_frame);
+			d->periods = d->dma_stamp.periods;
 			if (!d->dma_progress_logged && d->periods >= HAKIOS_AUDIO_RATE / HAKIOS_AUDIO_CLOCK_FRAMES) {
 				d->dma_progress_logged = true;
-				say("hakios: audio: Speaker DMA clock advanced (sample %.0f, %llu completed frames, host %llu)\n",
-				    (Float64)d->periods * HAKIOS_AUDIO_CLOCK_FRAMES,
+				say("hakios: audio: %s %s clock advanced (sample %.0f, %llu completed frames, host %llu)\n",
+				    name, clock_src, (Float64)d->periods * HAKIOS_AUDIO_CLOCK_FRAMES,
 				    (unsigned long long)clock.frames, (unsigned long long)clock.host_time);
+			}
+			UInt64 sample = d->periods * HAKIOS_AUDIO_CLOCK_FRAMES;
+			if (sample >= d->dma_next_check && d->dma_checks < 6) {
+				double measured = hakios_zero_stamp_ticks_per_frame(d->dma_first_host, d->dma_stamp.host,
+				    d->dma_first_sample, sample);
+
+				d->dma_checks++;
+				d->dma_next_check = sample + 10 * HAKIOS_AUDIO_RATE;
+				say("hakios: audio: %s zero time stamps: %.1f s of samples, %.3f host ticks a frame (timebase %.3f, %.5fx), residue %llu\n",
+				    name, (double)(sample - d->dma_first_sample) / HAKIOS_AUDIO_RATE, measured, ticks_per_frame,
+				    ticks_per_frame > 0 ? measured / ticks_per_frame : 0, (unsigned long long)d->dma_stamp.residue);
 			}
 		}
 		d->dma_frames = clock.frames;
-		d->timestamp = clock.host_time;
-		__atomic_store_n(&speaker_last_dma, mach_absolute_time(), __ATOMIC_RELAXED);
+		d->timestamp = d->dma_stamp.host;
+		if (last_dma != NULL) {
+			__atomic_store_n(last_dma, mach_absolute_time(), __ATOMIC_RELAXED);
+		}
 		return true;
 	}
 	if (d->dma_active) {
 		d->dma_active = false;
 		d->seed++;
 		d->anchor = d->timestamp - (UInt64)(d->periods * ticks_per_frame * HAKIOS_AUDIO_CLOCK_FRAMES);
-		say("hakios: audio: Speaker DMA clock detached, using host clock\n");
+		say("hakios: audio: %s DMA clock detached, using host clock\n", name);
 	}
 	return false;
 }
@@ -1661,25 +2115,40 @@ get_zero_time_stamp(__unused AudioServerPlugInDriverRef driver, AudioObjectID ob
     Float64 *sample_time, UInt64 *host_time, UInt64 *seed)
 {
 	WATCH("GetZeroTimeStamp", object, 0);
+	lock_take(__func__);
+	AudioObjectID published = object;
+	object = local_object(published);
 	struct device *d = device_of(object);
-	UInt32 period = object == OBJECT_SPEAKER ? HAKIOS_AUDIO_CLOCK_FRAMES : SOFTWARE_TIMESTAMP_PERIOD;
+	bool clocked = object == OBJECT_SPEAKER || object == OBJECT_CODEC || object == OBJECT_USB_AUDIO;
+	UInt32 period = clocked ? HAKIOS_AUDIO_CLOCK_FRAMES : SOFTWARE_TIMESTAMP_PERIOD;
 	Float64 period_ticks = ticks_per_frame * period;
 
 	if (d == NULL || object != d->object) {
+		lock_give();
 		return kAudioHardwareBadObjectError;
 	}
-	lock_take(__func__);
 	if (d->anchor == 0) {
 		d->timestamp = d->anchor = mach_absolute_time();
 		d->seed = 1;
 	}
-	if (d->running != 0 && (object != OBJECT_SPEAKER || !speaker_dma_time(d))) {
-		UInt64 now = mach_absolute_time();
-		UInt64 elapsed = now >= d->anchor ? (UInt64)((now - d->anchor) / period_ticks) : 0;
+	if (d->running != 0) {
+		bool tracked = false;
 
-		if (elapsed > d->periods) {
-			d->periods = elapsed;
-			d->timestamp = d->anchor + (UInt64)(elapsed * period_ticks);
+		if (object == OBJECT_SPEAKER) {
+			tracked = device_dma_time(d, sink, "Speaker", &speaker_last_dma);
+		} else if (object == OBJECT_CODEC) {
+			tracked = device_dma_time(d, mic, "Mic", NULL);
+		} else if (object == OBJECT_USB_AUDIO) {
+			tracked = device_dma_time(d, usb_sink, "USB Audio", NULL);
+		}
+		if (!tracked) {
+			UInt64 now = mach_absolute_time();
+			UInt64 elapsed = now >= d->anchor ? (UInt64)((now - d->anchor) / period_ticks) : 0;
+
+			if (elapsed > d->periods) {
+				d->periods = elapsed;
+				d->timestamp = d->anchor + (UInt64)(elapsed * period_ticks);
+			}
 		}
 	}
 	if (object == OBJECT_SPEAKER && d->running != 0) {
@@ -1708,16 +2177,21 @@ static OSStatus
 will_do_io_operation(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, UInt32 client,
     UInt32 operation, Boolean *will_do, Boolean *in_place)
 {
+	lock_take(__func__);
+	AudioObjectID published = object;
+	object = local_object(published);
 	const struct device *d = device_of(object);
 
 	say("hakios: audio: WillDoIOOperation object %u client %u " FOURCC_FORMAT "\n",
 	    (unsigned)object, (unsigned)client, FOURCC(operation));
 	if (d == NULL || object != d->object) {
+		lock_give();
 		return kAudioHardwareBadObjectError;
 	}
 	*will_do = (d->input != 0 && operation == kAudioServerPlugInIOOperationReadInput) ||
 	    (d->output != 0 && operation == kAudioServerPlugInIOOperationWriteMix);
 	*in_place = true;
+	lock_give();
 	return 0;
 }
 
@@ -1786,12 +2260,9 @@ speaker_write(const int16_t *samples, UInt32 frames)
 }
 
 /*
- * What Darwin plays on the actuator -- the haptics: the system's feedbacks and the ringer's vibration,
- * CoreHaptics' patterns, UIKit's feedbacks, as waveforms of one channel -- goes to the kernel's motor
- * driver (/dev/hakios-haptic, bsd/dev/board/haptic.c, haptic=5), which plays Android's own
- * waveforms on the phone's motor by it. (Darwin plays on this device at all only because the device
- * tree says the phone's haptics are "closed-loop": see mkidentity.py.) Said the first times, with
- * how loud.
+ * Haptics (one-channel waveforms) go to /dev/hakios-haptic (bsd/dev/board/haptic.c, haptic=5).
+ * Darwin uses this device only because the device tree marks the haptics closed-loop
+ * (mkidentity.py).
  */
 static int haptic = -1;
 static unsigned haptic_said;
@@ -1826,6 +2297,14 @@ do_io_operation(__unused AudioServerPlugInDriverRef driver, AudioObjectID object
     __unused void *secondary)
 {
 	WATCH("DoIOOperation", object, operation);
+	bool usb = object >= USB_OBJECT_FIRST;
+	if (!usb && stream >= OBJECT_USB_AUDIO && stream <= OBJECT_USB_INPUT)
+		return kAudioHardwareBadObjectError;
+	if (usb) {
+		lock_take(__func__);
+		object = local_object(object);
+		stream = local_object(stream);
+	}
 	struct device *d = device_of(stream);
 
 	if (trace_io) {
@@ -1833,18 +2312,37 @@ do_io_operation(__unused AudioServerPlugInDriverRef driver, AudioObjectID object
 		    (unsigned)object, (unsigned)stream, (unsigned)client, FOURCC(operation), (unsigned)frames);
 	}
 	if (d == NULL || object != d->object || stream == object) {
+		if (usb)
+			lock_give();
 		return kAudioHardwareBadObjectError;
 	}
 	if (operation == kAudioServerPlugInIOOperationReadInput && stream == OBJECT_CODEC_INPUT) {
 		codec_read(buffer, frames);
+	} else if (operation == kAudioServerPlugInIOOperationReadInput && stream == OBJECT_USB_INPUT) {
+		size_t want_bytes = (size_t)frames * 2 * d->input_channels;
+		ssize_t got = usb_sink >= 0 ? read(usb_sink, buffer, want_bytes) : -1;
+		size_t have_bytes = got > 0 ? (size_t)got : 0;
+		if (have_bytes < want_bytes) {
+			memset((uint8_t *)buffer + have_bytes, 0, want_bytes - have_bytes);
+		}
 	} else if (operation == kAudioServerPlugInIOOperationReadInput && stream == d->input) {
 		memset(buffer, 0, (size_t)frames * 2 * d->input_channels);
 	} else if (operation == kAudioServerPlugInIOOperationWriteMix && stream == OBJECT_ACTUATOR_OUTPUT) {
 		actuator_write(buffer, frames);
-	} else if (operation == kAudioServerPlugInIOOperationWriteMix && stream == OBJECT_SPEAKER_OUTPUT) {
-		UInt32 sent = speaker_write(buffer, frames);
+	} else if (operation == kAudioServerPlugInIOOperationWriteMix && stream == OBJECT_USB_OUTPUT) {
+		ssize_t bytes = usb_sink >= 0 ? write(usb_sink, buffer, (size_t)frames * HAKIOS_AUDIO_FRAME) : -1;
+		UInt32 sent = bytes > 0 ? (UInt32)bytes / HAKIOS_AUDIO_FRAME : 0;
 
+		if (sent != 0 && __atomic_fetch_add(&d->written, sent, __ATOMIC_RELAXED) == 0) {
+			say("hakios: audio: USB Audio WriteMix submitted %u frames (48 kHz stereo S16)\n",
+			    (unsigned)sent);
+		}
+		__atomic_fetch_add(&d->refused, frames - sent, __ATOMIC_RELAXED);
+	} else if (operation == kAudioServerPlugInIOOperationWriteMix && stream == OBJECT_SPEAKER_OUTPUT) {
 		__atomic_store_n(&speaker_last_mix, mach_absolute_time(), __ATOMIC_RELAXED);
+		if (!speaker_output_selected())
+			return 0;
+		UInt32 sent = speaker_write(buffer, frames);
 
 		if (sent != 0 && __atomic_fetch_add(&d->written, sent, __ATOMIC_RELAXED) == 0) {
 			say("hakios: audio: Speaker WriteMix submitted %u frames (%u HAL channels to 48 kHz stereo S16)\n",
@@ -1852,6 +2350,8 @@ do_io_operation(__unused AudioServerPlugInDriverRef driver, AudioObjectID object
 		}
 		__atomic_fetch_add(&d->refused, frames - sent, __ATOMIC_RELAXED);
 	}
+	if (usb)
+		lock_give();
 	return 0;
 }
 
@@ -1925,6 +2425,160 @@ watch_io(uint64_t now)
 	}
 }
 
+static void
+watch_usb(bool notify)
+{
+	struct hakios_usb_audio_info info;
+	uint64_t now, retry_delay;
+#if defined(HAKIOS_IOS27) && defined(HAKIOS_AUDIO_NABU)
+	bool speaker_route_changed = false;
+	static const AudioObjectPropertyAddress speaker_changed[] = {
+		{ kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, 0 },
+		{ kAudioDevicePropertyAllowsAutoRoute, kAudioObjectPropertyScopeGlobal, 0 },
+		{ kAudioDevicePropertyDeviceCanBeDefaultDevice, kAudioObjectPropertyScopeOutput, 0 },
+		{ kAudioDevicePropertyDeviceCanBeDefaultSystemDevice, kAudioObjectPropertyScopeOutput, 0 },
+	};
+#endif
+	static const AudioObjectPropertyAddress devlist_changed[2] = {
+		{ kAudioPlugInPropertyDeviceList, kAudioObjectPropertyScopeGlobal, 0 },
+		{ kAudioObjectPropertyOwnedObjects, kAudioObjectPropertyScopeGlobal, 0 },
+	};
+
+	lock_take(__func__);
+	if (usb_sink < 0) {
+		usb_sink = open(HAKIOS_USB_AUDIO_DEVICE, O_RDWR | O_NONBLOCK);
+		if (usb_sink < 0) {
+			lock_give();
+			return;
+		}
+	}
+	if (ioctl(usb_sink, HAKIOS_AUDIO_GET_USB_INFO, &info) != 0) {
+		lock_give();
+		return;
+	}
+
+	bool was_connected = usb_connected;
+	bool now_connected = info.connected != 0 && info.has_output != 0;
+	if (info.generation == usb_generation && now_connected == usb_connected)
+		goto deliver;
+	usb_generation = info.generation;
+	if (!was_connected && !now_connected)
+		goto deliver;
+	__atomic_store_n(&usb_connected, now_connected, __ATOMIC_RELEASE);
+#if defined(HAKIOS_IOS27) && defined(HAKIOS_AUDIO_NABU)
+	speaker_route_changed = notify && was_connected != now_connected;
+#endif
+	usb_device = (struct device){
+		.object = OBJECT_USB_AUDIO,
+		.uid = CFSTR("HakiosUSBAudio"),
+		.output = now_connected ? OBJECT_USB_OUTPUT : 0,
+		.output_channels = HAKIOS_AUDIO_CHANNELS,
+		.input = now_connected && info.has_input ? OBJECT_USB_INPUT : 0,
+		.input_channels = now_connected && info.has_input ? 1 : 0,
+	};
+	inactive[OBJECT_USB_OUTPUT] = inactive[OBJECT_USB_INPUT] = false;
+	if (usb_name_cf != NULL) {
+		CFRelease(usb_name_cf);
+		usb_name_cf = NULL;
+	}
+	if (usb_uid_cf != NULL) {
+		CFRelease(usb_uid_cf);
+		usb_uid_cf = NULL;
+	}
+	if (usb_model_uid_cf != NULL) {
+		CFRelease(usb_model_uid_cf);
+		usb_model_uid_cf = NULL;
+	}
+#ifdef HAKIOS_IOS27
+	if (usb_location_cf != NULL) {
+		CFRelease(usb_location_cf);
+		usb_location_cf = NULL;
+	}
+#endif
+	if (now_connected) {
+		usb_object_base = usb_object_next(usb_object_base);
+		char uid_buf[64], model_buf[48];
+		const char *label = info.name[0] != '\0' ? info.name : "USB Audio";
+
+		usb_name_cf = CFStringCreateWithCString(NULL, label, kCFStringEncodingUTF8);
+		snprintf(uid_buf, sizeof(uid_buf), "HakiosUSBAudio-%08x-%u",
+		    (unsigned)info.vid_pid, (unsigned)info.generation);
+		snprintf(model_buf, sizeof(model_buf), "HakiosUSBAudio-%08x", (unsigned)info.vid_pid);
+		usb_uid_cf = CFStringCreateWithCString(NULL, uid_buf, kCFStringEncodingUTF8);
+		usb_model_uid_cf = CFStringCreateWithCString(NULL, model_buf, kCFStringEncodingUTF8);
+		usb_last_volume_sent = false;
+		usb_volume_to_kernel();
+		say("hakios: audio: USB audio published: \"%s\" (uid %s, out=%u in=%u)\n",
+		    label, uid_buf, (unsigned)info.has_output, (unsigned)info.has_input);
+	} else if (was_connected) {
+		say("hakios: audio: USB audio removed (gen=%u)\n", (unsigned)info.generation);
+	}
+	usb_notice = (struct usb_device_notice){
+		.generation = usb_generation,
+		.object = now_connected ? usb_object_base : 0,
+		.attempts_left = notify ? USB_NOTIFY_ATTEMPTS : 0,
+	};
+#if defined(HAKIOS_IOS27) && defined(HAKIOS_AUDIO_NABU)
+	usb_route = (struct usb_route_notice){ .attempts_left = USB_NOTIFY_ATTEMPTS };
+#endif
+
+deliver:
+	now = mach_absolute_time();
+	retry_delay = ms_to_ticks(2000);
+	bool notify_host = host != NULL && usb_notice_begin(&usb_notice, now, retry_delay);
+	unsigned attempt = USB_NOTIFY_ATTEMPTS - usb_notice.attempts_left;
+	unsigned generation = usb_notice.generation;
+	AudioObjectID usb_id = usb_notice.object;
+#if defined(HAKIOS_IOS27) && defined(HAKIOS_AUDIO_NABU)
+	bool route_pending = notify && usb_route.attempts_left != 0 && now >= usb_route.retry_at;
+#endif
+	lock_give();
+
+	if (notify_host) {
+		OSStatus status = host->PropertiesChanged(host, OBJECT_PLUGIN, 2, devlist_changed);
+
+		lock_take(__func__);
+		bool current = usb_notice.generation == generation && usb_notice.object == usb_id;
+		if (current)
+			usb_notice.delivered = status == 0;
+		bool list_read = current && usb_notice.list_read;
+		bool uid_read = current && usb_notice.uid_read;
+		lock_give();
+		say("hakios: audio: USB dev# / ownd gen=%u object=%u attempt=%u status=%d list=%u uid=%u\n",
+		    generation, (unsigned)usb_id, attempt, (int)status, (unsigned)list_read, (unsigned)uid_read);
+	}
+#if defined(HAKIOS_IOS27) && defined(HAKIOS_AUDIO_NABU)
+	if (speaker_route_changed && host != NULL) {
+		OSStatus status = host->PropertiesChanged(host, OBJECT_SPEAKER,
+		    sizeof(speaker_changed) / sizeof(speaker_changed[0]), speaker_changed);
+		say("hakios: audio: speaker output %s (USB gen=%u, status=%d)\n",
+		    now_connected ? "unavailable" : "available", generation, (int)status);
+	}
+	if (!route_pending)
+		return;
+
+	bool listener_ready = usb_route_listener_ready();
+	CFStringRef expected = NULL;
+	lock_take(__func__);
+	if (usb_notice.generation != generation || usb_notice.object != usb_id ||
+	    !usb_route_notice_begin(&usb_route, listener_ready, mach_absolute_time(), retry_delay)) {
+		lock_give();
+		return;
+	}
+	if (usb_id != 0)
+		expected = CFRetain(usb_uid_cf != NULL ? usb_uid_cf : usb_device.uid);
+	lock_give();
+	if (refresh_usb_route(generation, expected)) {
+		lock_take(__func__);
+		if (usb_notice.generation == generation && usb_notice.object == usb_id)
+			usb_route.attempts_left = 0;
+		lock_give();
+	}
+	if (expected != NULL)
+		CFRelease(expected);
+#endif
+}
+
 static void *
 watch_thread(__unused void *arg)
 {
@@ -1943,6 +2597,7 @@ watch_thread(__unused void *arg)
 		}
 		watch_calls(now);
 		watch_io(now);
+		watch_usb(true);
 		next = now + period;
 	}
 	return NULL;

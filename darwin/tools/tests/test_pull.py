@@ -117,6 +117,11 @@ elif args and args[0] == 'get_staged': shutil.copyfile(os.environ['FB_ARCHIVE'],
             subprocess.run([script, "/private/var/cache with spaces", root / "out"], env=env, check=True)
             self.assertEqual((root / "out/shader.stage").read_bytes(), b"shader")
             self.assertIn("pull request /private/var/cache with spaces", (root / "log").read_text())
+            for name in ("oslog-1.log", "console-4.log"):
+                archive.write_bytes(stream(record(name, b"binary\0log")))
+                subprocess.run([ROOT / "scripts/logs.sh", "--archive", name, root / "out"], env=env, check=True)
+                self.assertEqual((root / "out" / name).read_bytes(), b"binary\0log")
+                self.assertIn("pull request /private/var/log/hakios/" + name, (root / "log").read_text())
             for state in ["error", "pending"]:
                 result = subprocess.run([script, "/cache", root / "failed"], env=dict(env, FB_STATE=state, PULL_TIMEOUT="1"), stderr=subprocess.PIPE)
                 self.assertNotEqual(result.returncode, 0)

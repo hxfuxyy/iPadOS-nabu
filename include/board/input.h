@@ -23,6 +23,16 @@
 #define HAKIOS_BUTTON_DOWN     4       /* a hardware button; `finger` says which (HAKIOS_BUTTON_*), x and y are 0 */
 #define HAKIOS_BUTTON_UP       5
 #define HAKIOS_COVER_STATE     6       /* kernel only: finger is 1 for closed, 0 for open */
+#define HAKIOS_KEY_DOWN        7       /* hardware keyboard: finger = HID usage page, x = HID usage ID */
+#define HAKIOS_KEY_UP          8
+#define HAKIOS_MOUSE_MOVE      9       /* hardware mouse: finger = button mask, x/y = delta + 32768 */
+#define HAKIOS_MOUSE_SCROLL    10      /* hardware mouse wheel: finger = button mask, x/y = scroll + 32768 */
+#define HAKIOS_DEVICE_STATE    11      /* hardware HID attach/detach: finger = HAKIOS_DEV_*, x = 1 attached / 0 detached */
+#define HAKIOS_MOUSE_DELTA_BIAS 32768u
+
+/* Device IDs for HAKIOS_DEVICE_STATE (kept disjoint from HAKIOS_BUTTON_* 1..4 for older userland compatibility). */
+#define HAKIOS_DEV_KEYBOARD    101
+#define HAKIOS_DEV_MOUSE       102
 
 #define HAKIOS_BUTTON_LOCK     1       /* the side button */
 #define HAKIOS_BUTTON_VOLUME_UP 2
@@ -49,6 +59,10 @@ void hakios_nt36523_init(void);         /* touchscreen=1: flash-less Novatek NT3
 void hakios_buttons_init(void);        /* boot-arg buttons=1: the phone's power and volume keys */
 int hakios_orientation_advance(void);
 void hakios_hall_init(void);           /* hall=1 sleep_key=1: nabu's magnetic cover */
+void hakios_xiaomi_kb_init(void);      /* nabu magnetic pogo-pin keyboard over USB30_SEC (xiaomi_kb=0 to disable) */
+uint32_t hakios_kbd_leds_get(void);    /* current hardware keyboard LED bitmask (bit 0=Num, 1=Caps, 2=Scroll) */
+uint32_t hakios_kbd_leds_toggle_caps(void); /* local Caps Lock toggle when backboardd has not claimed LED control */
+void hakios_usbhost_quiesce(void);     /* halt xHCI, drop OTG VBUS, hand USB0 back to loader on exit */
 void hakios_ufs_init(void);           /* ufs=2 to xnuloader: the phone's storage, read only, through the loader (ufs_shared_pa=) */
 void hakios_ufs_report(const char *when);
 bool hakios_ufs_dev(dev_t dev);

@@ -8,15 +8,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/attr.h>
 #include <sys/mount.h>
 #include <sys/param.h>
 #include <sys/stat.h>
+#include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
-#include "usb_automount_logic.h"
+#include "usb_storage_root.h"
 
 #define USB_POLL_USEC       500000u
-#define USB_PROBE_BYTES     2048u
+#define USB_PROBE_BYTES     4096u
 #define HFSFSMNT_EXTENDED   4
 
 struct hakios_hfs_mount_args {
@@ -43,14 +46,21 @@ struct hakios_msdos_mount_args {
 };
 
 struct active_mount {
+	unsigned int disk_idx;
 	char dev[64];
 	char dir[1024];
+	char root[1024];
 	char fs[16];
+	dev_t device;
+	fsid_t fsid;
+	bool have_fsid;
 	bool mounted;
+	uint64_t unmount_retry;
+	uint64_t refresh_at;
 };
 
 static volatile sig_atomic_t stop_requested;
-static struct active_mount active_mounts[USB_PART_MAX];
+static struct active_mount active_mounts[USB_MOUNT_MAX_DISKS * USB_PART_MAX];
 static unsigned int active_mount_count;
 static bool link_created;
 
@@ -91,70 +101,153 @@ is_var_ramfs(void)
 }
 
 static bool
-find_appgroup_fp_storage(char *out, size_t out_size)
-{
-	DIR *d = opendir(USB_MOUNT_APPGROUP_DIR);
-	if (d == NULL) {
-		return false;
-	}
-	bool found = false;
-	struct dirent *ent;
-	while ((ent = readdir(d)) != NULL) {
-		if (ent->d_name[0] == '.') {
-			continue;
-		}
-		char candidate[1024];
-		struct stat st;
-		int n = snprintf(candidate, sizeof(candidate), "%s/%s/File Provider Storage",
-		    USB_MOUNT_APPGROUP_DIR, ent->d_name);
-		if (n > 0 && (size_t)n < sizeof(candidate) &&
-		    lstat(candidate, &st) == 0 && S_ISDIR(st.st_mode)) {
-			if ((size_t)n < out_size) {
-				memcpy(out, candidate, (size_t)n + 1u);
-				found = true;
-			}
-			break;
-		}
-	}
-	closedir(d);
-	return found;
-}
-
-static bool
 ensure_dir(const char *path, mode_t mode, uid_t uid, gid_t gid)
 {
 	struct stat st;
 	if (lstat(path, &st) == 0) {
 		return S_ISDIR(st.st_mode);
 	}
-	if (mkdir(path, mode) != 0 && errno != EEXIST) {
+	if (mkdir(path, mode) != 0) {
 		return false;
 	}
-	(void)chown(path, uid, gid);
+	if (lchown(path, uid, gid) != 0) return false;
 	return lstat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-static enum usb_fs_kind
-probe_dev_fs(const char *raw_dev)
+static size_t
+read_root_dir_label(int fd, const uint8_t *head, size_t len, char *out, size_t out_size)
 {
+	struct usb_mount_root_dir span;
+	if (!usb_mount_root_dir_span(head, len, &span)) {
+		return 0u;
+	}
+	uint8_t *dir = malloc(span.read_len);
+	if (dir == NULL) {
+		return 0u;
+	}
+	size_t n = 0u;
+	if (pread(fd, dir, span.read_len, (off_t)span.offset) == (ssize_t)span.read_len) {
+		n = usb_mount_extract_dir_label(dir, span.scan_len, span.exfat, out, out_size);
+	}
+	free(dir);
+	return n;
+}
+
+static enum usb_fs_kind
+probe_dev_fs(const char *raw_dev, dev_t expected, char *label_out, size_t label_size)
+{
+	if (label_out != NULL && label_size > 0u) {
+		label_out[0] = '\0';
+	}
 	int fd = open(raw_dev, O_RDONLY);
 	if (fd < 0) {
 		return USB_FS_UNKNOWN;
 	}
-	uint8_t buf[USB_PROBE_BYTES];
-	ssize_t got = read(fd, buf, sizeof(buf));
-	close(fd);
-	if (got <= 0) {
+	struct stat st;
+	if (fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode) || minor(st.st_rdev) != minor(expected)) {
+		close(fd);
 		return USB_FS_UNKNOWN;
 	}
-	return usb_part_detect_fs(buf, (size_t)got);
+	uint8_t buf[USB_PROBE_BYTES];
+	ssize_t got = read(fd, buf, sizeof(buf));
+	if (got <= 0) {
+		close(fd);
+		return USB_FS_UNKNOWN;
+	}
+	enum usb_fs_kind kind = usb_part_detect_fs(buf, (size_t)got);
+	if (label_out != NULL && label_size > 0u &&
+	    (kind == USB_FS_MSDOS || kind == USB_FS_EXFAT) &&
+	    read_root_dir_label(fd, buf, (size_t)got, label_out, label_size) == 0u) {
+		(void)usb_mount_extract_bpb_label(buf, (size_t)got, label_out, label_size);
+	}
+	close(fd);
+	return kind;
+}
+
+
+static void
+notify_folder_changed(const char *folder)
+{
+	if (utimes(folder, NULL) == 0) {
+		log_msg("usbmount: refreshed local storage %s\n", folder);
+	} else {
+		log_msg("usbmount: local storage refresh failed: %s\n", strerror(errno));
+	}
+}
+
+static void
+probe_mounted_directory(const char *dir)
+{
+	pid_t pid = fork();
+	if (pid < 0) {
+		log_msg("usbmount: mobile enumeration fork failed: %s\n", strerror(errno));
+		return;
+	}
+	if (pid != 0) return;
+	alarm(15);
+	int console = open("/dev/console", O_WRONLY | O_NOCTTY);
+	if (console >= 0) {
+		(void)dup2(console, STDERR_FILENO);
+		if (console != STDERR_FILENO) close(console);
+	}
+	if (setgid(USB_MOUNT_MOBILE_GID) != 0 || setuid(USB_MOUNT_MOBILE_UID) != 0) {
+		log_msg("usbmount: mobile enumeration credentials: %s\n", strerror(errno));
+		_exit(1);
+	}
+	uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+	log_msg("usbmount: mobile directory open started\n");
+	int fd = open(dir, O_RDONLY | O_DIRECTORY);
+	if (fd < 0) {
+		log_msg("usbmount: mobile directory open failed: %s\n", strerror(errno));
+		_exit(1);
+	}
+	log_msg("usbmount: mobile directory statfs started\n");
+	struct statfs volume;
+	if (fstatfs(fd, &volume) != 0) {
+		log_msg("usbmount: mobile directory statfs failed: %s\n", strerror(errno));
+		close(fd);
+		_exit(1);
+	}
+	if (strcmp(volume.f_mntonname, dir) != 0) {
+		log_msg("usbmount: mobile directory did not reach mount (%s)\n", volume.f_fstypename);
+		close(fd);
+		_exit(1);
+	}
+	struct attrlist attrs = {
+		.bitmapcount = ATTR_BIT_MAP_COUNT,
+		.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE |
+		    ATTR_CMN_FILEID | ATTR_CMN_OBJID | ATTR_CMN_PARENTID | ATTR_CMN_ERROR,
+	};
+	uint8_t buf[4096];
+	log_msg("usbmount: mobile bulk enumeration started (%s)\n", volume.f_fstypename);
+	int count = getattrlistbulk(fd, &attrs, buf, sizeof(buf), 0);
+	int error = count < 0 ? errno : 0;
+	attribute_set_t returned = {0};
+	uint32_t entry_error = 0;
+	if (count > 0) {
+		memcpy(&returned, buf + sizeof(uint32_t), sizeof(returned));
+		if (returned.commonattr & ATTR_CMN_ERROR)
+			memcpy(&entry_error, buf + sizeof(uint32_t) + sizeof(returned), sizeof(entry_error));
+	}
+	log_msg("usbmount: mobile bulk enumeration %d entries error=%d first_error=%u attrs=%#x in %llu ms\n",
+	    count, error, entry_error, returned.commonattr, (unsigned long long)((clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - start) / 1000000u));
+	close(fd);
+	_exit(error != 0);
+}
+
+static bool
+same_device(const char *path, dev_t expected)
+{
+	struct stat st;
+	return stat(path, &st) == 0 && S_ISBLK(st.st_mode) && st.st_rdev == expected;
 }
 
 static int
-try_mount_one(enum usb_fs_kind kind, const char *devpath, const char *dir, bool *mounted_ro)
+try_mount_one(enum usb_fs_kind kind, const char *devpath, const char *dir, dev_t expected, bool *mounted_ro)
 {
 	int base_flags = MNT_NOSUID | MNT_NODEV;
 	*mounted_ro = false;
+	if (!same_device(devpath, expected)) return ENXIO;
 
 	switch (kind) {
 	case USB_FS_HFS: {
@@ -171,6 +264,8 @@ try_mount_one(enum usb_fs_kind kind, const char *devpath, const char *dir, bool 
 		if (mount("hfs", dir, base_flags, &args) == 0) {
 			return 0;
 		}
+		int rw_error = errno;
+		if (!same_device(devpath, expected)) return rw_error;
 		if (mount("hfs", dir, base_flags | MNT_RDONLY, &args) == 0) {
 			*mounted_ro = true;
 			return 0;
@@ -197,6 +292,8 @@ try_mount_one(enum usb_fs_kind kind, const char *devpath, const char *dir, bool 
 		if (mount("msdos", dir, base_flags, &args) == 0) {
 			return 0;
 		}
+		int rw_error = errno;
+		if (!same_device(devpath, expected)) return rw_error;
 		if (mount("msdos", dir, base_flags | MNT_RDONLY, &args) == 0) {
 			*mounted_ro = true;
 			return 0;
@@ -217,6 +314,8 @@ try_mount_one(enum usb_fs_kind kind, const char *devpath, const char *dir, bool 
 		if (mount("exfat", dir, base_flags, &args) == 0) {
 			return 0;
 		}
+		int rw_error = errno;
+		if (!same_device(devpath, expected)) return rw_error;
 		if (mount("exfat", dir, base_flags | MNT_RDONLY, &args) == 0) {
 			*mounted_ro = true;
 			return 0;
@@ -228,135 +327,198 @@ try_mount_one(enum usb_fs_kind kind, const char *devpath, const char *dir, bool 
 	}
 }
 
-static void
-unmount_all(void)
+static int
+find_mount(const char *dir, struct statfs *out)
 {
-	if (link_created) {
-		(void)unlink(USB_MOUNT_LINK_PATH);
-		link_created = false;
+	struct statfs *mounts = NULL;
+	int count = getmntinfo(&mounts, MNT_NOWAIT);
+	if (count <= 0) return -1;
+	for (int i = 0; i < count; i++) {
+		if (!strcmp(mounts[i].f_mntonname, dir)) {
+			*out = mounts[i];
+			return 1;
+		}
 	}
+	return 0;
+}
+
+static bool
+unmount_disk(unsigned int disk_idx, bool detached)
+{
+	bool complete = true;
 	for (unsigned int i = 0; i < active_mount_count; i++) {
 		if (!active_mounts[i].mounted) {
 			continue;
 		}
-		int rc = unmount(active_mounts[i].dir, 0);
-		if (rc != 0) {
-			rc = unmount(active_mounts[i].dir, MNT_FORCE);
+		if (active_mounts[i].disk_idx != disk_idx) continue;
+		struct active_mount *m = &active_mounts[i];
+		uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+		if (detached && now < m->unmount_retry) {
+			complete = false;
+			continue;
 		}
+		m->unmount_retry = usb_mount_retry_deadline(false, now);
+		struct statfs sfs;
+		int found_mount = find_mount(m->dir, &sfs);
+		if (found_mount < 0) {
+			complete = false;
+			continue;
+		}
+		if (found_mount == 0) {
+			(void)rmdir(m->dir);
+			notify_folder_changed(m->root);
+			m->mounted = false;
+			continue;
+		}
+		if (strcmp(sfs.f_mntfromname, m->dev) ||
+		    (m->have_fsid && memcmp(&m->fsid, &sfs.f_fsid, sizeof(m->fsid)))) {
+			m->mounted = false;
+			continue;
+		}
+		struct stat st = {0};
+		bool found = stat(m->dev, &st) == 0;
+		bool missing = !found && (errno == ENOENT || errno == ENXIO);
+		bool force = usb_mount_force_detach(detached, m->have_fsid, missing, found, m->device, st.st_rdev);
+		int rc = unmount(m->dir, force ? MNT_FORCE : 0);
 		if (rc == 0) {
 			log_msg("usbmount: unmounted %s (%s)\n", active_mounts[i].dir, active_mounts[i].dev);
 		} else {
 			log_msg("usbmount: unmount %s failed: %s\n", active_mounts[i].dir, strerror(errno));
+			complete = false;
+			continue;
 		}
-		(void)rmdir(active_mounts[i].dir);
+		(void)rmdir(m->dir);
+		notify_folder_changed(active_mounts[i].root);
 		active_mounts[i].mounted = false;
 	}
-	active_mount_count = 0u;
+	unsigned int kept = 0;
+	for (unsigned int i = 0; i < active_mount_count; i++)
+		if (active_mounts[i].mounted) active_mounts[kept++] = active_mounts[i];
+	if (kept != active_mount_count && link_created) {
+		(void)unlink(USB_MOUNT_LINK_PATH);
+		link_created = kept && symlink(active_mounts[0].dir, USB_MOUNT_LINK_PATH) == 0;
+	}
+	active_mount_count = kept;
+	return complete;
+}
+
+static void
+unmount_all(void)
+{
+	for (unsigned int d = 0; d < USB_MOUNT_MAX_DISKS; d++) {
+		unmount_disk(d, false);
+	}
 }
 
 static bool
-mount_candidate(unsigned int slice_num, const char *local_root)
+mount_candidate(unsigned int disk_idx, unsigned int slice_num, const char *local_root, dev_t whole)
 {
 	char dev[64], raw[64], dir[1024];
-	if (!usb_mount_format_dev(slice_num, false, dev, sizeof(dev)) ||
-	    !usb_mount_format_dev(slice_num, true, raw, sizeof(raw))) {
+	if (active_mount_count >= USB_MOUNT_MAX_DISKS * USB_PART_MAX) {
+		return false;
+	}
+	if (!usb_mount_format_disk_dev(disk_idx, slice_num, false, dev, sizeof(dev)) ||
+	    !usb_mount_format_disk_dev(disk_idx, slice_num, true, raw, sizeof(raw))) {
 		return false;
 	}
 	struct stat st;
-	if (stat(dev, &st) != 0) {
+	if (stat(dev, &st) != 0 || !S_ISBLK(st.st_mode) ||
+	    major(whole) != major(st.st_rdev) ||
+	    !usb_mount_same_slice((uint32_t)minor(whole), slice_num, (uint32_t)minor(st.st_rdev))) {
 		return false;
 	}
-	if (!usb_mount_format_dir(local_root, active_mount_count, dir, sizeof(dir))) {
-		return false;
+	for (unsigned i = 0; i < active_mount_count; i++) {
+		if (active_mounts[i].device == st.st_rdev && !strcmp(active_mounts[i].dev, dev)) return true;
 	}
-	enum usb_fs_kind detected = probe_dev_fs(raw);
+	char label[48];
+	enum usb_fs_kind detected = probe_dev_fs(raw, st.st_rdev, label, sizeof(label));
+	if (detected == USB_FS_UNKNOWN || !same_device(dev, st.st_rdev)) return false;
 	enum usb_fs_kind order[4];
 	size_t n_order = usb_mount_plan_fs_order(detected, order);
-
-	if (!ensure_dir(dir, 0755, USB_MOUNT_MOBILE_UID, USB_MOUNT_MOBILE_GID)) {
-		log_msg("usbmount: mkdir %s failed: %s\n", dir, strerror(errno));
-		return false;
+	for (unsigned int suffix = 0; ; suffix++) {
+		if (suffix > USB_MOUNT_MAX_DISKS * USB_PART_MAX ||
+		    !usb_mount_format_labeled_dir(local_root, label, suffix, dir, sizeof(dir))) return false;
+		if (mkdir(dir, 0755) == 0) break;
+		if (errno != EEXIST) return false;
 	}
 
+	uint64_t started = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
 	int last_err = 0;
 	for (size_t i = 0; i < n_order; i++) {
 		bool ro = false;
-		last_err = try_mount_one(order[i], dev, dir, &ro);
-		if (last_err == EBUSY) {
-			(void)unmount(dir, MNT_FORCE);
-			last_err = try_mount_one(order[i], dev, dir, &ro);
-		}
+		last_err = try_mount_one(order[i], dev, dir, st.st_rdev, &ro);
 		if (last_err == 0) {
 			struct active_mount *m = &active_mounts[active_mount_count++];
+			m->disk_idx = disk_idx;
+			m->device = st.st_rdev;
+			struct statfs mounted;
+			m->unmount_retry = 0;
+			m->refresh_at = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + USB_MOUNT_REFRESH_NS;
+			m->have_fsid = find_mount(dir, &mounted) == 1 && !strcmp(mounted.f_mntfromname, dev);
+			if (m->have_fsid) m->fsid = mounted.f_fsid;
 			snprintf(m->dev, sizeof(m->dev), "%s", dev);
 			snprintf(m->dir, sizeof(m->dir), "%s", dir);
+			snprintf(m->root, sizeof(m->root), "%s", local_root);
 			snprintf(m->fs, sizeof(m->fs), "%s", usb_fs_kind_name(order[i]));
 			m->mounted = true;
+			if (!same_device(dev, st.st_rdev)) {
+				(void)unmount_disk(disk_idx, true);
+				return false;
+			}
 			if (!link_created && ensure_dir(USB_MOUNT_LINK_DIR, 0755, 0, 0)) {
-				(void)unlink(USB_MOUNT_LINK_PATH);
 				if (symlink(dir, USB_MOUNT_LINK_PATH) == 0) {
 					link_created = true;
 				}
 			}
-			log_msg("usbmount: mounted %s (%s%s) on %s\n",
-			    dev, m->fs, ro ? ", ro" : "", dir);
+			notify_folder_changed(local_root);
+			log_msg("usbmount: mounted %s (%s%s) in %llu ms on %s\n",
+			    dev, m->fs, ro ? ", ro" : ", rw",
+			    (unsigned long long)((clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - started) / 1000000u), dir);
+			if (order[i] == USB_FS_MSDOS || order[i] == USB_FS_EXFAT) probe_mounted_directory(dir);
 			return true;
 		}
 	}
 
 	(void)rmdir(dir);
 	if (detected != USB_FS_UNKNOWN) {
-		log_msg("usbmount: %s (%s) mount failed: %s\n",
-		    dev, usb_fs_kind_name(detected), strerror(last_err));
+		log_msg("usbmount: %s (%s) mount failed: %s (device %s)\n",
+		    dev, usb_fs_kind_name(detected), strerror(last_err),
+		    same_device(dev, st.st_rdev) ? "present" : "removed/replaced");
 	}
 	return false;
 }
 
 static bool
-all_mounted_devs_present(void)
-{
-	struct stat st;
-	for (unsigned int i = 0; i < active_mount_count; i++) {
-		if (!active_mounts[i].mounted) {
-			continue;
-		}
-		if (stat(active_mounts[i].dev, &st) != 0) {
-			return false;
-		}
-	}
-	return true;
-}
-
-static bool
-resolve_current_root(char *out, size_t out_size)
+handle_attach(unsigned int disk_idx, dev_t whole)
 {
 	char appgroup_fp[1024];
+	char local_root[1024];
 	bool ramfs = is_var_ramfs();
 	bool have_fp = !ramfs && find_appgroup_fp_storage(appgroup_fp, sizeof(appgroup_fp));
-	return usb_mount_choose_root(ramfs, have_fp ? appgroup_fp : NULL, out, out_size);
-}
 
-static void
-handle_attach(const char *local_root)
-{
+	if (!usb_mount_choose_root(ramfs, have_fp ? appgroup_fp : NULL,
+	    local_root, sizeof(local_root))) {
+		return false;
+	}
 	if (!ensure_dir(local_root, 0755, USB_MOUNT_MOBILE_UID, USB_MOUNT_MOBILE_GID)) {
 		log_msg("usbmount: root %s unavailable: %s\n", local_root, strerror(errno));
-		return;
+		return false;
 	}
 
 	bool any_slice = false;
-	for (unsigned int s = 1u; s <= USB_PART_MAX && active_mount_count < USB_PART_MAX; s++) {
+	bool complete = true;
+	for (unsigned int s = 1u; s <= USB_PART_MAX; s++) {
 		char dev[64];
 		struct stat st;
-		if (!usb_mount_format_dev(s, false, dev, sizeof(dev)) || stat(dev, &st) != 0) {
+		if (!usb_mount_format_disk_dev(disk_idx, s, false, dev, sizeof(dev)) ||
+		    stat(dev, &st) != 0) {
 			continue;
 		}
 		any_slice = true;
-		(void)mount_candidate(s, local_root);
+		if (!mount_candidate(disk_idx, s, local_root, whole)) complete = false;
 	}
-	if (!any_slice && active_mount_count == 0u) {
-		(void)mount_candidate(0u, local_root);
-	}
+	if (!any_slice) return mount_candidate(disk_idx, 0u, local_root, whole);
+	return complete;
 }
 
 int
@@ -365,38 +527,40 @@ main(void)
 	signal(SIGTERM, on_signal);
 	signal(SIGINT, on_signal);
 	signal(SIGPIPE, SIG_IGN);
+	signal(SIGCHLD, SIG_IGN);
 
-	struct usb_mount_state state = {0};
-	char last_root[1024] = {0};
+	bool attached[USB_MOUNT_MAX_DISKS] = { false };
+	dev_t devices[USB_MOUNT_MAX_DISKS] = {0};
+	uint64_t retry[USB_MOUNT_MAX_DISKS] = {0};
 	while (!stop_requested) {
-		struct stat st;
-		bool present = stat("/dev/usb_disk0", &st) == 0;
-		char cur_root[1024] = {0};
-		bool have_root = present && resolve_current_root(cur_root, sizeof(cur_root));
-		bool root_changed = have_root && strcmp(cur_root, last_root) != 0;
-		state.active_mounts = active_mount_count;
-
-		enum usb_mount_action act = usb_mount_poll_action(&state, present,
-		    present ? (uint64_t)st.st_ino : 0u,
-		    present ? (uint64_t)st.st_rdev : 0u,
-		    all_mounted_devs_present(), root_changed);
-
-		if (act == USB_MOUNT_ACTION_DETACH || act == USB_MOUNT_ACTION_REATTACH) {
-			unmount_all();
-			state.attached = false;
-			state.dev_ino = 0u;
-			state.dev_rdev = 0u;
-			state.active_mounts = 0u;
-			state.retry_ticks = 0u;
-			last_root[0] = '\0';
+		for (unsigned int d = 0; d < USB_MOUNT_MAX_DISKS; d++) {
+			char dev[64];
+			struct stat st;
+			if (!usb_mount_format_disk_dev(d, 0u, false, dev, sizeof(dev))) continue;
+			bool present = stat(dev, &st) == 0;
+			if (!present && errno != ENOENT && errno != ENXIO) continue;
+			if (attached[d] && (!present || devices[d] != st.st_rdev)) {
+				if (!unmount_disk(d, true)) continue;
+				attached[d] = false;
+				retry[d] = 0;
+			}
+			if (present && !attached[d]) {
+				devices[d] = st.st_rdev;
+				attached[d] = true;
+				retry[d] = 0;
+			}
+			if (present && clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) >= retry[d]) {
+				bool complete = handle_attach(d, devices[d]);
+				retry[d] = usb_mount_retry_deadline(complete, clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW));
+			}
 		}
-		if ((act == USB_MOUNT_ACTION_ATTACH || act == USB_MOUNT_ACTION_REATTACH) && have_root) {
-			state.attached = true;
-			state.dev_ino = (uint64_t)st.st_ino;
-			state.dev_rdev = (uint64_t)st.st_rdev;
-			snprintf(last_root, sizeof(last_root), "%s", cur_root);
-			handle_attach(cur_root);
-			state.active_mounts = active_mount_count;
+		uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+		for (unsigned i = 0; i < active_mount_count; i++) {
+			struct active_mount *m = &active_mounts[i];
+			if (usb_mount_refresh_due(m->refresh_at, now)) {
+				m->refresh_at = 0;
+				if (same_device(m->dev, m->device)) notify_folder_changed(m->root);
+			}
 		}
 		usleep(USB_POLL_USEC);
 	}

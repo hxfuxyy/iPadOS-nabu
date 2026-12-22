@@ -1,67 +1,91 @@
-# 🔧 Troubleshooting & FAQ
+# 🔧 Troubleshooting
 
-[⬅️ Back to README](../../README.md) · [📖 Read First](important.md) · [📥 Installation](install.md)
+[⬅️ Home](../../README.md)
 
----
+> [!NOTE]
+> Still stuck? Ask in [Telegram](https://t.me/ipadosnabu) and attach a log, see [below](#logs).
 
-## Common Symptoms & Fixes
+## Installing
 
-| Symptom | Fix |
-|---|---|
-| **Installer cannot open `system.img`** | Pass a raw, decompressed `system.img` (from `zstd -d system.img.zst -o system.img`) or a [supported ZIP](../../tools/android/hakios-installer/README.md). Do not pass `.zst` directly. |
-| **Insufficient storage error in HakiOS Installer** | Lower the iPadOS data size slider in the installer so at least **5 GiB** stays free for Android. |
-| **Tablet does not boot or hangs on boot text** | Hold **Power for ~10 s** to force reboot. With one-shot A/B (APK) or `fastboot boot`, the tablet automatically returns to Android. With TWRP Dual-Boot, hold **Volume Up + Power** to enter recovery and flash `hakios-restore-android-twrp.zip`. |
-| **TWRP Dual-Boot warns that DSU `system.img` is missing** | Boot back into Android (restore Android boot if needed), install `system.img` via **HakiOS Installer** or `scripts/install-dsu.sh`, then re-flash `hakios-nabu-twrp.zip` (`Vol+`). |
-| **TWRP Standalone aborts with "`system.img` not found" or "invalid APFS magic"** | Make sure `system.img` is decompressed (not `.zst`), decrypt `/data` in TWRP, and place `system.img` in `/sdcard/Download/system.img` (or `/sdcard/`, `/external_sd/`, `/usb_otg/`). |
-| **Computer does not see the tablet** | Check `adb devices` in Android or `fastboot devices` in bootloader. Try a data-capable USB cable and a different USB port (USB 2.0 / rear motherboard ports are often more reliable for `fastboot`). |
-| **Apple Account / App Store / iCloud sign-in fails** | Apple cloud & DRM services are unsupported (no Apple Silicon FairPlay/SEP hardware). Use preinstalled **Sileo** and **TrollStore** for apps and tweaks. |
-| **Wi-Fi / 5 GHz network missing** | Both 2.4 GHz and 5 GHz (including DFS 52–64 and 100–144) are supported for Open and WPA2 networks. If your router is set to WPA3-only, enable WPA2/WPA3 transition mode. |
+### The computer does not see the tablet
 
----
+In Android, turn on USB debugging and allow it on the tablet screen, then check `adb devices`. In fastboot, check `fastboot devices`. Try another cable and a USB port directly on the PC. On Windows, see [**`🪟 Windows 10 and 11`**](windows.md).
 
-## Frequently Asked Questions
+### `no permissions` in `adb devices` or `fastboot devices`
 
-### Does HakiOS erase my Android data?
-- **Dual-Boot (APK, TWRP `Vol+`, or PC `adb`/`fastboot`):** **No.** HakiOS lives inside Android's DSU container (`system_gsi` + `userdata_gsi`). With HakiOS Installer APK, early UEFI restores your Android boot slot on every boot so shutting down or rebooting always returns safely to Android.
-- **Standalone (TWRP `Vol-`):** **Yes.** Standalone mode replaces Android by flashing `super` and formatting `userdata` as HFS+.
+On Debian and Ubuntu run `sudo apt install android-sdk-platform-tools-common`, then reconnect the tablet.
 
-### Can I boot straight into iPadOS without Android or a PC every time?
-Yes. Use the [2-in-1 TWRP / OrangeFox flasher](../../Documentation/twrp-flashing.md) (`hakios-nabu-twrp.zip`) in either **Dual-Boot (`Vol+`)** or **Standalone (`Vol-`)** mode, or flash `boot.img` permanently with `fastboot flash boot_a boot.img`.
+### Not enough space on the tablet
 
-### Why is `system.img.zst` sometimes split into `.part00` / `.part01`?
-GitHub Releases enforces a hard **2.00 GiB** limit per uploaded asset. CI compresses `system.img` with `zstd --ultra -22 --long=27`; if the result exceeds 2 GiB, it is split into 1950 MiB parts. Reassemble and decompress with:
+Next to Android: choose a smaller size for iPadOS data. At least 5 GB must stay free for Android.
+
+### The build stops with an error
+
+Check that about 50 GB is free, then run the same command again: finished steps are not repeated. The script keeps its logs in `~/hakios/.hakios/logs`.
+
+### Recovery says the data partition is busy
+
+Wait until the recovery menu is on the screen and repeat the step that releases the data partition.
+
+## Starting
+
+### The tablet hangs or shows only text
+
+Hold **Power** for about 10 seconds. With `fastboot boot`, the next start opens Android again. Then start iPadOS once more. If it happens every time, take a log.
+
+### The tablet opens Android instead of iPadOS
+
+That is normal unless you set up [starting without a PC](install-own-partitions.md#starting-without-a-pc). Start iPadOS with `fastboot boot ~/hakios/out/hakios.img`.
+
+### The tablet opens iPadOS and I need Android
+
+Hold **Volume Up** at the start and choose **ANDROID**.
+
+### iPadOS asks to be set up again or loses data
+
+The data was damaged by a sudden power-off. Turn iPadOS off with its own slider.
+
+## Using it
+
+### Apple Account, App Store and iCloud do not work
+
+They need chips that only Apple devices have. Install apps with **TrollStore** and **Sileo**, which are already there.
+
+### Wi-Fi does not connect
+
+WPA2 and open networks work. If the router uses WPA3 only, turn on WPA2/WPA3 mode.
+
+### Something else does not work
+
+Look at [**`📊 What works`**](../English/status.md): it may not be supported yet.
+
+## Questions
+
+### Does it erase Android?
+
+Next to Android: no. On its own partitions: the data once, Android stays. Instead of Android: everything.
+
+### Does it work on the Pad 5 Pro?
+
+No, only on the Xiaomi Pad 5 (`nabu`). Check with `adb shell getprop ro.product.device`.
+
+### How do I give the tablet internet over USB?
+
+While iPadOS is running, run `sudo bash scripts/usb-internet.sh` in `~/hakios` on the PC.
+
+## Logs
+
+While iPadOS is running, connect the tablet to the PC and run:
 
 ```sh
-cat system.img.zst.part* | zstd -d -o system.img
-```
-
-### Does Xiaomi Pad 5 Pro (`elish`) work?
-No. Only **Xiaomi Pad 5 (`nabu`, Snapdragon 860 / SM8150)** is supported. Verify with `adb shell getprop ro.product.device`.
-
-### How do I share my Linux PC's internet over USB?
-Connect the tablet to your Linux host and run:
-
-```sh
-sudo bash scripts/usb-internet.sh
-```
-
----
-
-## Capturing Logs for a Bug Report
-
-While HakiOS is running (or booting) with USB connected to your computer, capture the full kernel and loader log:
-
-```sh
+cd ~/hakios
 bash scripts/logs.sh --log
 ```
 
-Other handy `scripts/logs.sh` flags:
-- `bash scripts/logs.sh --reboot` — cleanly sync storage and reboot back to Android.
+If iPadOS crashed, start it again and take the log of the previous run:
 
-When [opening a GitHub issue](https://github.com/hxfuxyy/iPadOS-nabu/issues/new/choose), please include:
-1. Branch / release tag (e.g. `ipados-18.6.2`)
-2. Install mode (APK Dual-Boot, TWRP Dual-Boot, TWRP Standalone, or PC `fastboot`) and Android ROM
-3. Clear reproduction steps
-4. A sanitized log excerpt (remove any personal or device identifiers)
+```sh
+bash scripts/logs.sh --lastlog
+```
 
-You can also ask the community in [HakiOS Telegram](https://t.me/ipadosnabu).
+The files are saved in `~/hakios/logs`. Before you send one, remove Wi-Fi names and other personal data. You can also [open an issue](https://github.com/hxfuxyy/iPadOS-nabu/issues/new/choose).

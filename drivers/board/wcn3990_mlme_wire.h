@@ -325,9 +325,8 @@ wcn3990_mlme_tx_complete(const uint8_t *body, unsigned size, uint32_t descriptor
 	return true;
 }
 
-/* Decode the receive TLVs without copying or retaining firmware buffer data. */
 static inline const uint8_t *
-wcn3990_mlme_rx(const uint8_t *body, unsigned size, uint16_t frequency, unsigned *frame_length)
+wcn3990_mlme_rx_snr(const uint8_t *body, unsigned size, uint16_t frequency, unsigned *frame_length, uint32_t *snr)
 {
 	struct wcn3990_tlv header = { 0 }, bytes = { 0 };
 	if (!wcn3990_scan_tlvs(body, size, WMI_TAG_MGMT_RX, &header, &bytes) || header.size < 40) {
@@ -343,7 +342,27 @@ wcn3990_mlme_rx(const uint8_t *body, unsigned size, uint16_t frequency, unsigned
 		return NULL;
 	}
 	*frame_length = length;
+	if (snr != NULL) {
+		*snr = wcn3990_le32(header.data + 4);
+	}
 	return bytes.data;
+}
+
+static inline const uint8_t *
+wcn3990_mlme_rx(const uint8_t *body, unsigned size, uint16_t frequency, unsigned *frame_length)
+{
+	return wcn3990_mlme_rx_snr(body, size, frequency, frame_length, NULL);
+}
+
+static inline bool
+wcn3990_beacon_rssi(const uint8_t *frame, unsigned length, const uint8_t bssid[6], uint32_t snr, int16_t *rssi)
+{
+	if (length < 36 || frame[0] != 0x80 || snr > 95 ||
+	    memcmp(frame + 10, bssid, 6) != 0 || memcmp(frame + 16, bssid, 6) != 0) {
+		return false;
+	}
+	*rssi = (int16_t)((int)snr - 95);
+	return true;
 }
 
 struct wcn3990_csa {

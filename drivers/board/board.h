@@ -1,23 +1,21 @@
 /*
  * The board this kernel runs on, as data.
  *
- * One kernel serves every board. Which one it is, the loader says (/chosen/darwin-board); what that
- * board has and where, the repository's devices/NAME/board.dts and soc.dtsi say, and
- * tools/boards.py turns them into the table of board_table.h. A driver asks here instead of
- * carrying its own list of phones:
+ * One kernel serves every board. The loader names it (/chosen/darwin-board); devices/NAME/board.dts
+ * and soc.dtsi describe it, and tools/boards.py turns them into board_table.h. Drivers ask here
+ * instead of keeping their own phone lists:
  *
- *	const struct hakios_board *board = hakios_board();
+ * 	const struct hakios_board *board = hakios_board();
+ * 	if (!hakios_board_has(HAKIOS_HAS_CPUFREQ_EPSS)) {
+ * 		return; // this board has no such thing (or is not known at all)
+ * 	}
+ * 	base = ml_io_map(board->cpufreq.epss, board->cpufreq.epss_domain_size);
  *
- *	if (!hakios_board_has(HAKIOS_HAS_CPUFREQ_EPSS)) {
- *		return;                 // this board has no such thing (or is not known at all)
- *	}
- *	base = ml_io_map(board->cpufreq.epss, board->cpufreq.epss_domain_size);
+ * A board not in the table (a new port's first boots, a loader that names none) gets NULL and no
+ * features. Adding a device is a directory under devices/ (Documentation/porting.md), not a driver
+ * change.
  *
- * A board that is not in the table (a new port's first boots, a loader that names none) gets NULL and
- * no feature: nothing of a phone is touched on a machine that was not described. Adding a device is a
- * directory under devices/ (Documentation/porting.md), not a change to the drivers.
- *
- * Compiled by the host tests as well (workbench/), so nothing of the kernel's is included here.
+ * Also compiled by the host tests (workbench/), so nothing of the kernel is included here.
  */
 #ifndef _HAKIOS_BOARD_H
 #define _HAKIOS_BOARD_H
@@ -58,6 +56,12 @@ enum {
 	HAKIOS_BACKLIGHT_DCS  = 1,
 	HAKIOS_BACKLIGHT_KTZ8866 = 3,
 	HAKIOS_BACKLIGHT_SOFT = 2,
+};
+
+enum {
+	HAKIOS_CHARGE_PUMP_NONE    = 0,
+	HAKIOS_CHARGE_PUMP_BQ25970 = 1,
+	HAKIOS_CHARGE_PUMP_LN8000  = 2,
 };
 
 /* how a camera sensor's supply is switched (board: sensor@N { } vana, vdig, vio) */
@@ -112,6 +116,13 @@ struct hakios_board {
 		uint32_t i2c;
 		uint8_t address, sda, scl;
 	} backlight;
+
+	struct {
+		uint8_t type;
+		uint32_t i2c;
+		uint8_t address, slave_address, alt_address;
+		uint8_t sda, scl, interrupt;
+	} charge_pump;
 
 	/* the Adreno's blocks (soc: adreno { }); what differs from one phone to the next is gpu { } below */
 	struct {

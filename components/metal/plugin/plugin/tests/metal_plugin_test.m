@@ -19,6 +19,8 @@
 #import <objc/runtime.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/mman.h>
+#include "command_buffer_handlers.h"
 
 static int failures;
 
@@ -29,10 +31,68 @@ check(const char *what, BOOL ok)
 	failures += !ok;
 }
 
+struct foreign_handler {
+	void *isa;
+	int flags;
+	int reserved;
+	void (*invoke)(struct foreign_handler *, int *);
+	const void *descriptor;
+	int increment;
+};
+
+static void
+foreign_handler_invoke(struct foreign_handler *block, int *calls)
+{
+	*calls += block->increment;
+}
+
+static void
+test_command_buffer_handlers(void)
+{
+	typedef void (^test_handler)(int *);
+	enum { block_is_global = 1 << 28 };
+	static const struct {
+		unsigned long reserved;
+		unsigned long size;
+	} descriptor = { .size = sizeof(struct foreign_handler) };
+	static struct foreign_handler global = {
+		.flags = block_is_global, .invoke = foreign_handler_invoke, .descriptor = &descriptor, .increment = 1,
+	};
+	struct foreign_handler stack = {
+		.invoke = foreign_handler_invoke, .descriptor = &descriptor, .increment = 2,
+	};
+	CFMutableArrayRef handlers = NULL;
+	int calls = 0;
+	__block int captured = 4;
+
+	hm_append_command_buffer_handler(&handlers, &global);
+	hm_append_command_buffer_handler(&handlers, &stack);
+	stack.increment = 99;
+	hm_append_command_buffer_handler(&handlers, ^(int *count) { *count += captured; });
+	if (handlers == NULL || CFArrayGetCount(handlers) != 3) {
+		check("all command buffer handlers were saved", NO);
+		if (handlers != NULL) CFRelease(handlers);
+		return;
+	}
+	test_handler foreign_global = (test_handler)CFArrayGetValueAtIndex(handlers, 0);
+	test_handler foreign_stack = (test_handler)CFArrayGetValueAtIndex(handlers, 1);
+	test_handler native_stack = (test_handler)CFArrayGetValueAtIndex(handlers, 2);
+	test_handler delivery = Block_copy(^(int *count) {
+		foreign_global(count);
+		foreign_stack(count);
+		native_stack(count);
+	});
+	CFRelease(handlers);
+	delivery(&calls);
+	Block_release(delivery);
+	check("classless global and stack handlers and a native capture survive detaching the queue", calls == 7);
+}
+
 int
 main(int argc, char **argv)
 {
 	@autoreleasepool {
+		test_command_buffer_handlers();
 		Class cls = objc_getClass("HakiosMetalDevice");
 		id<MTLDevice> device;
 

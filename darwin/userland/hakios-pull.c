@@ -16,6 +16,7 @@
 #include <sys/sysctl.h>
 #endif
 #include "../../include/board/pull.h"
+#include "bootlog_persist.h"
 
 static uint32_t total, request_id;
 static int archive;
@@ -95,7 +96,9 @@ static int walk(int parent, const char *name, const char *path, unsigned depth)
     }
     struct stat after;
     if (fstat(fd, &after)) goto out;
-    if (after.st_size != st.st_size || after.st_mtime != st.st_mtime) { errno = EAGAIN; goto out; }
+    int growing_log = parent == AT_FDCWD && after.st_size > st.st_size &&
+        (!strcmp(name, HK_VAR_LOG_DIR "/oslog-1.log") || !strcmp(name, HK_VAR_LOG_DIR "/console-1.log"));
+    if (!growing_log && (after.st_size != st.st_size || after.st_mtime != st.st_mtime)) { errno = EAGAIN; goto out; }
     result = 0;
 out: {
     int saved = errno;

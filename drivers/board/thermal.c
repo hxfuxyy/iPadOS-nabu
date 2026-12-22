@@ -253,18 +253,24 @@ apply(uint32_t s)
 	hakios_backlight_set_cap(th_backlight_cap(s, most, 600));
 }
 
-#define PERIOD_MS       1000
-#define DARK_PERIOD_MS  5000
-#define DARK_COOL_TENTHS 650
+#define PERIOD_MS            1000
+#define DARK_PERIOD_MS       5000
+#define DARK_COLD_PERIOD_MS  15000
+#define DARK_COLD_TENTHS     500
+#define DARK_COOL_TENTHS     650
 static uint32_t period_ms = PERIOD_MS;
 
 static uint32_t
 thermal_poll_interval_ms(int32_t t)
 {
 	int32_t cool = policy.clear < DARK_COOL_TENTHS ? policy.clear : DARK_COOL_TENTHS;
+	int32_t cold = cool < DARK_COLD_TENTHS ? cool : DARK_COLD_TENTHS;
 
 	if (period_ms != PERIOD_MS || t <= 0 || hakios_thermal_step(NULL) != 0 || !hakios_display_dark()) {
 		return period_ms;
+	}
+	if (t < cold) {
+		return DARK_COLD_PERIOD_MS;
 	}
 	if (t < cool) {
 		return DARK_PERIOD_MS;
@@ -283,10 +289,10 @@ th_thread(__unused void *argument, __unused wait_result_t result)
 	for (;;) {
 		unsigned which = 0;
 		int32_t t = read_hottest(&which);
-		uint32_t next;
+		uint32_t next = 0;
+		bool step_changed = false;
 
 		hottest = t;
-		tell_look(t, which);
 		if (mode >= 2) {
 			uint32_t current = hakios_thermal_step(NULL);
 
@@ -294,6 +300,7 @@ th_thread(__unused void *argument, __unused wait_result_t result)
 			if (next != current) {
 				__atomic_store_n(&step, next, __ATOMIC_RELAXED);
 				apply(next);
+				step_changed = true;
 			}
 			if (next != said_step) {
 				char rows[48];
@@ -303,10 +310,14 @@ th_thread(__unused void *argument, __unused wait_result_t result)
 				said_step = next;
 			}
 		}
-		if (looks++ % 10 == 0) {
+		if (step_changed || looks % 10 == 0) {
+			tell_look(t, which);
+		}
+		if (looks % 60 == 0) {
 			say("thermal: hottest sensor %d.%d C%s\n", t / 10, t % 10 < 0 ? -(t % 10) : t % 10,
 			    mode >= 2 ? "" : " (thermal=1: looking only)");
 		}
+		looks++;
 		hakios_display_sleep_ms(thermal_poll_interval_ms(t));
 	}
 }

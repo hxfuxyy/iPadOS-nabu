@@ -303,11 +303,12 @@ diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
  	/* optionally call sync, to reduce lost logs on restart, avoid on recursive panic. Unsafe due to unbounded sync() duration */
  	if ((panic_options_mask & DEBUGGER_OPTION_SYNC_ON_PANIC_UNSAFE) && (CPUDEBUGGERCOUNT == 0)) {
  		sync_internal();
-@@ -1366,10 +1386,26 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
+@@ -1366,10 +1386,28 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
  	__builtin_unreachable();
  }
  
 +extern void loader_return(void);
++extern void hakios_ramlog_record_panic(void);
 +
  /* We rely on this symbol being visible in the debugger for triage automation */
  void __attribute__((noinline, optnone))
@@ -318,9 +319,10 @@ diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
 +		extern char *debug_buf_base, *debug_buf_ptr;
 +		extern void loader_log_putc(char);
 +		extern void loader_log_line(const char *);
++		hakios_ramlog_record_panic();
 +		loader_log_line("\n== PANIC ==\n");
-+		if (debug_buf_base != NULL && debug_buf_ptr > debug_buf_base) {
-+			for (char *p = debug_buf_base; p < debug_buf_ptr; p++) {
++		if (debug_buf_base != NULL && debug_buf_ptr > debug_buf_base && (size_t)(debug_buf_ptr - debug_buf_base) <= debug_buf_size) {
++			for (char *p = debug_buf_base, *end = debug_buf_ptr; p < end; p++) {
 +				loader_log_putc(*p);
 +			}
 +			loader_log_putc('\n');
@@ -330,7 +332,7 @@ diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
  	for (;;) {
  #if defined(__arm__) || defined(__arm64__)
  		/* On arm32, which doesn't have a WFE timeout, this may not return.  But that should be OK on this path. */
-@@ -1390,6 +1426,7 @@ panic_stackshot_release_lock(void)
+@@ -1390,6 +1428,7 @@ panic_stackshot_release_lock(void)
  static void
  kdp_machine_reboot_type(unsigned int type, uint64_t debugger_flags)
  {
@@ -379,6 +381,18 @@ diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
  
  	exception_info_t info = {
  		/*
+diff --git a/osfmk/kern/ipc_tt.c b/osfmk/kern/ipc_tt.c
+--- a/osfmk/kern/ipc_tt.c
++++ b/osfmk/kern/ipc_tt.c
+@@ -125,7 +125,7 @@ extern boolean_t proc_is_simulated(const proc_t);
+ extern struct proc* current_proc(void);
+ 
+ /* bootarg to create lightweight corpse for thread identity lockdown */
+-TUNABLE(bool, thid_should_crash, "thid_should_crash", true);
++TUNABLE(bool, thid_should_crash, "thid_should_crash", false);
+ 
+ /*
+  * Entitlement to disallow setting the exception port of task/thread unless you
 diff --git a/osfmk/kern/sched.h b/osfmk/kern/sched.h
 --- a/osfmk/kern/sched.h
 +++ b/osfmk/kern/sched.h
@@ -636,3 +650,41 @@ diff --git a/osfmk/kern/work_interval.h b/osfmk/kern/work_interval.h
  extern kern_return_t
  kern_work_interval_set_workload_id(mach_port_name_t port_name,
      struct kern_work_interval_workload_id_args *workload_id_args);
+diff --git a/osfmk/kern/host.c b/osfmk/kern/host.c
+--- a/osfmk/kern/host.c
++++ b/osfmk/kern/host.c
+@@ -829,13 +829,27 @@
+ 	natural_t throttled_count = vm_page_throttled_count;
+ 
+ 	if (*count > HOST_VM_INFO64_COUNT) {
+-		vm_log_error("host_statistics64() count is larger than expected "
+-		    "(actual:%u > HOST_VM_INFO64_COUNT:%u). This is most likely a bug in "
+-		    "%s [%d] and is likely to result in memory corruption. The buffer count "
+-		    "must be passed in units of integer_t's. HOST_VM_INFO64_COUNT may be "
+-		    "used as shorthand.\n",
+-		    *count, HOST_VM_INFO64_COUNT,
+-		    task_best_name(current_task()), task_pid(current_task()));
++		bool log_warning = true;
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++		extern bool hakios_display_dark(void);
++		static uint64_t last_warning;
++		if (hakios_display_dark()) {
++			uint64_t now = mach_absolute_time(), gap;
++			uint64_t previous = os_atomic_load(&last_warning, relaxed);
++			nanoseconds_to_absolutetime(60ULL * NSEC_PER_SEC, &gap);
++			log_warning = (previous == 0 || (now >= previous && now - previous >= gap)) &&
++			    os_atomic_cmpxchg(&last_warning, previous, now, relaxed);
++		}
++#endif
++		if (log_warning) {
++			vm_log_error("host_statistics64() count is larger than expected "
++			    "(actual:%u > HOST_VM_INFO64_COUNT:%u). This is most likely a bug in "
++			    "%s [%d] and is likely to result in memory corruption. The buffer count "
++			    "must be passed in units of integer_t's. HOST_VM_INFO64_COUNT may be "
++			    "used as shorthand.\n",
++			    *count, HOST_VM_INFO64_COUNT,
++			    task_best_name(current_task()), task_pid(current_task()));
++		}
+ 		DTRACE_VM2(vm_stats_bad_count,
+ 		    uint, *count,
+ 		    uint, HOST_VM_INFO64_COUNT);

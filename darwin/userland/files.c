@@ -2130,7 +2130,7 @@ prepare_local_url(void *context)
 		log_msg("hakios-files: FPProviderDomain storageURLs unavailable\n");
 		return;
 	}
-	CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, sizeof(path) - 1, true);
+	CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, (CFIndex)strlen(path), true);
 	if (url == NULL) {
 		return;
 	}
@@ -2969,7 +2969,7 @@ files_init(void)
 {
 	struct statfs volume;
 	if (statfs("/private/var", &volume) != 0 || strcmp(volume.f_mntonname, "/private/var") != 0 ||
-	    (strcmp(volume.f_fstypename, "ramfs") != 0 && strcmp(volume.f_fstypename, "hfs") != 0)) {
+	    strcmp(volume.f_fstypename, "hfs") != 0) {
 		return;
 	}
 	var_on_ramfs = strcmp(volume.f_fstypename, "ramfs") == 0;

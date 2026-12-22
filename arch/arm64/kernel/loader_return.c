@@ -1,15 +1,13 @@
 /*
  * Return-to-loader debug channel.
  *
- * On hardware without a serial port there is no way to get the kernel log
- * out. The XNU loader therefore leaves UEFI intact (no ExitBootServices) and
- * publishes the physical address of a return stub in /chosen/loader-return.
- * When the kernel has nothing more to do (panic, halt, timer) it collects its
- * message buffer, the panic buffer and any kprintf output, maps the stub 1:1
- * through TTBR0 and jumps to it with that log. The loader then restores the UEFI environment and writes
- * the log to storage.
+ * Without a serial port there is no other way to get the kernel log out. The loader keeps UEFI
+ * intact (no ExitBootServices) and publishes a return stub's physical address in
+ * /chosen/loader-return. When the kernel is done (panic, halt, timer) it collects the message
+ * buffer, panic buffer and kprintf output, maps the stub 1:1 through TTBR0 and jumps to it. The
+ * loader restores UEFI and writes the log to storage.
  *
- * Only valid while the kernel does not drive hardware that UEFI also uses.
+ * Only valid while the kernel does not drive hardware UEFI also uses.
  */
 #include <mach/mach_types.h>
 #include <machine/atomic.h>
@@ -24,6 +22,9 @@
 #include <arm64/psci_smp.h>
 #include <arm64/proc_reg.h>
 #include <pexpert/pexpert.h>
+#include <pexpert/boot.h>
+#include <arm64/ramlog_layout.h>
+#include <pexpert/device_tree.h>
 #include <pexpert/arm64/board_config.h>
 #include <vm/vm_page.h>
 #include <vm/vm_compressor_xnu.h>
@@ -34,9 +35,9 @@
  * recent part (a ring); room is left for what is appended on the way out (the kernel message
  * buffer, a panic's text). loader_log_linearize() puts the pieces in order before returning.
  */
-#define LOADER_LOG_SIZE (1536 * 1024)
-#define LOADER_LOG_HEAD (256 * 1024)
-#define LOADER_LOG_RING (1024 * 1024)
+#define LOADER_LOG_SIZE HK_LIVE_LOG_SIZE
+#define LOADER_LOG_HEAD HK_RAMLOG_HEAD_SIZE
+#define LOADER_LOG_RING HK_LIVE_RING_SIZE
 
 #if defined(GENERIC_GIC_V3_IRQ)
 extern void gic_v3_irq_quiesce(void);
@@ -48,6 +49,8 @@ void loader_return(void);
 extern void hakios_adreno_quiesce(void);
 extern void hakios_adreno_stop(void);
 extern void hakios_adreno_minute(void);
+extern bool hakios_display_dark(void);
+extern void hakios_venus_park_dark(void);
 extern void hakios_adsp_stop(void);
 extern void hakios_adsp_quiesce(void);
 extern void hakios_mpss_stop(void);
@@ -58,10 +61,10 @@ extern void hakios_thermal_quiesce(void);
 extern void hakios_camera_quiesce(void);
 extern void hakios_mic_quiesce(void);
 extern void hakios_bt_uart_quiesce(void);
+extern void hakios_usbhost_quiesce(void);
 extern void hakios_ufs_quiesce(void);
 extern void hakios_ufs_close(void);
 extern void hakios_hfs_sync_for_exit(const char *reason);
-extern void hakios_var_save_on_return(void);
 void loader_checkpoint(uint64_t n);
 
 /* Also referenced from the early exception vector in start.s. */
@@ -74,17 +77,29 @@ static uint64_t loader_l1[512] __attribute__((aligned(4096)));
 static uint64_t loader_l2[512] __attribute__((aligned(4096)));
 
 static uint32_t loader_log_ring_at;
+static uint64_t loader_log_total;
 static bool     loader_log_wrapped;
 static bool     loader_log_linear;
 static char     loader_log_scratch[LOADER_LOG_RING];
 
-/*
- * Characters come from every processor, and from interrupt handlers on top of whatever was
- * writing one. The lock is of the simplest kind, good from the first line of C code to the
- * last of a panic; whoever cannot have it for a long while (its holder is gone: a panic
- * inside this very function) goes ahead without it.
- */
 static uint32_t loader_log_lock;
+
+static volatile uint8_t *hk_ramlog_va;
+static volatile struct hakios_ramlog_header *hk_ramlog_hdr;
+
+static void
+hk_ramlog_put_locked(char c)
+{
+	if (hk_ramlog_va == NULL) {
+		return;
+	}
+	hk_ramlog_putc(hk_ramlog_va, c);
+	if (c == '\n') {
+		__asm__ volatile ("dsb sy" ::: "memory");
+	}
+}
+
+void hakios_ramlog_record_panic(void);
 
 static void loader_log_put_locked(char c);
 
@@ -243,8 +258,8 @@ loader_log_putc(char c)
 	for (uint32_t tries = 0; !locked && tries < 10000000; tries++) {
 		locked = os_atomic_cmpxchg(&loader_log_lock, 0, 1, acquire);
 	}
-	loader_log_put_locked(c);
 	if (locked) {
+		loader_log_put_locked(c);
 		os_atomic_store(&loader_log_lock, 0, release);
 	}
 	__builtin_arm_wsr64("DAIF", daif);
@@ -267,7 +282,7 @@ loader_log_line(const char *line)
 	for (uint32_t tries = 0; !locked && tries < 10000000; tries++) {
 		locked = os_atomic_cmpxchg(&loader_log_lock, 0, 1, acquire);
 	}
-	for (; *line != 0; line++) {
+	for (; locked && *line != 0; line++) {
 		if (*line != '\r') {
 			loader_log_put_locked(*line);
 		}
@@ -281,6 +296,7 @@ loader_log_line(const char *line)
 static void
 loader_log_put_locked(char c)
 {
+	hk_ramlog_put_locked(c);
 	if (!loader_log_linear && !loader_keep_replaying) {
 		loader_keep_char(c);
 	}
@@ -289,33 +305,81 @@ loader_log_put_locked(char c)
 			loader_log[loader_log_len++] = c;
 		}
 	} else {
-		loader_log[LOADER_LOG_HEAD + loader_log_ring_at] = c;
-		if (++loader_log_ring_at == LOADER_LOG_RING) {
-			loader_log_ring_at = 0;
+		uint32_t at = loader_log_ring_at;
+		if (at >= LOADER_LOG_RING) {
+			return;
+		}
+		loader_log[LOADER_LOG_HEAD + at] = c;
+		if (++at == LOADER_LOG_RING) {
+			at = 0;
 			loader_log_wrapped = true;
 		}
+		loader_log_ring_at = at;
 		if (!loader_log_wrapped) {
-			loader_log_len = LOADER_LOG_HEAD + loader_log_ring_at;
+			loader_log_len = LOADER_LOG_HEAD + at;
 		}
 	}
+	if (!loader_log_linear) loader_log_total++;
+}
+
+size_t hakios_log_read(char *dst, size_t cap, uint64_t *cursor);
+
+size_t
+hakios_log_read(char *dst, size_t cap, uint64_t *cursor)
+{
+	uint64_t daif = __builtin_arm_rsr64("DAIF");
+	__builtin_arm_wsr("DAIFSet", DAIFSC_IRQF | DAIFSC_FIQF);
+	size_t n = 0;
+	if (os_atomic_cmpxchg(&loader_log_lock, 0, 1, acquire)) {
+		if (!loader_log_linear) n = hk_live_read(loader_log, loader_log_total, dst, cap, cursor);
+		os_atomic_store(&loader_log_lock, 0, release);
+	}
+	__builtin_arm_wsr64("DAIF", daif);
+	return n;
+}
+
+size_t hakios_log_copy(char *dst, size_t max);
+
+size_t
+hakios_log_copy(char *dst, size_t max)
+{
+	uint32_t len = os_atomic_load(&loader_log_len, relaxed), at = os_atomic_load(&loader_log_ring_at, relaxed);
+	size_t n = 0;
+
+	if (loader_log_linear || !loader_log_wrapped || at >= LOADER_LOG_RING) {
+		if (len > LOADER_LOG_SIZE) len = LOADER_LOG_SIZE;
+		n = len < max ? len : max;
+		__builtin_memcpy(dst, loader_log, n);
+		return n;
+	}
+	size_t take = LOADER_LOG_HEAD < max ? LOADER_LOG_HEAD : max;
+	__builtin_memcpy(dst, loader_log, take);
+	n = take;
+	take = LOADER_LOG_RING - at < max - n ? LOADER_LOG_RING - at : max - n;
+	__builtin_memcpy(dst + n, loader_log + LOADER_LOG_HEAD + at, take);
+	n += take;
+	take = at < max - n ? at : max - n;
+	__builtin_memcpy(dst + n, loader_log + LOADER_LOG_HEAD, take);
+	return n + take;
 }
 
 /* Oldest first: the head, a note about what was dropped, then the ring from its oldest character. */
 static void
 loader_log_linearize(void)
 {
-	static const char note[] = "\n\n[... the log between the first 256 KB and the last 1 MB was dropped ...]\n\n";
-	uint32_t older = LOADER_LOG_RING - loader_log_ring_at, n = LOADER_LOG_HEAD;
+	static const char note[] = "\n\n[... the log between the first 256 KB and the last 3 MB was dropped ...]\n\n";
+	uint32_t at = os_atomic_load(&loader_log_ring_at, relaxed), n = LOADER_LOG_HEAD;
+	uint32_t older = LOADER_LOG_RING - at;
 
 	if (loader_log_linear) {
 		return;
 	}
 	loader_log_linear = true;
-	if (!loader_log_wrapped) {
+	if (!loader_log_wrapped || at >= LOADER_LOG_RING) {
 		return;
 	}
-	__builtin_memcpy(loader_log_scratch, loader_log + LOADER_LOG_HEAD + loader_log_ring_at, older);
-	__builtin_memcpy(loader_log_scratch + older, loader_log + LOADER_LOG_HEAD, loader_log_ring_at);
+	__builtin_memcpy(loader_log_scratch, loader_log + LOADER_LOG_HEAD + at, older);
+	__builtin_memcpy(loader_log_scratch + older, loader_log + LOADER_LOG_HEAD, at);
 
 	__builtin_memcpy(loader_log + n, note, sizeof(note) - 1);
 	n += sizeof(note) - 1;
@@ -327,12 +391,10 @@ loader_log_linearize(void)
 extern uint64_t loader_stub_slot[4];
 
 /*
- * For a loader that watches from another processor core while the kernel runs (it starts the
- * kernel on a core of its choice and stays on the first one): a sign of life, and where the log
- * is, so that the log of a kernel that hangs -- or dies before it has said a word through any
- * other channel -- is not lost with it. The loader finds this by its first word in the kernel
- * it has loaded. The addresses are the kernel's virtual ones, filled in by the linker and so
- * valid from the first instruction; the loader knows the distance to the physical ones.
+ * For a loader that watches from another core while the kernel runs: a sign of life and the log's
+ * location, so the log of a kernel that hangs or dies early is not lost. The loader finds this by
+ * its first word. Addresses are the kernel's virtual ones, filled in by the linker; the loader
+ * knows the physical offset.
  */
 struct loader_live {
 	uint64_t magic;
@@ -540,7 +602,6 @@ void
 hakios_end_run(const char *reason)
 {
 	hakios_hfs_sync_for_exit(reason);
-	hakios_var_save_on_return();
 	hakios_adreno_stop();
 	loader_stop_dsps_once();
 	loader_return();
@@ -549,6 +610,9 @@ hakios_end_run(const char *reason)
 void
 loader_return(void)
 {
+	if (!loader_return_entered && debug_buf_base != NULL && debug_buf_ptr > debug_buf_base) {
+		hakios_ramlog_record_panic();
+	}
 	if (loader_end_kind != 0 && loader_in_thread()) {
 		loader_stop_dsps_once();
 	}
@@ -559,6 +623,7 @@ loader_return(void)
 	psci_smp_stop_others();
 #endif
 	hakios_bt_uart_quiesce();
+	hakios_usbhost_quiesce();
 	hakios_ufs_quiesce();
 	hakios_adreno_quiesce();
 	hakios_adsp_quiesce();
@@ -580,11 +645,16 @@ loader_return(void)
 		loader_log_append_msgbuf();
 	}
 	if (!loader_return_entered && debug_buf_base != NULL && debug_buf_ptr > debug_buf_base &&
+	    (size_t)(debug_buf_ptr - debug_buf_base) <= debug_buf_size &&
 	    (size_t)(debug_buf_ptr - debug_buf_base) < 256 * 1024) {
+		hakios_ramlog_record_panic();
 		loader_log_puts("\n--- panic buffer ---\n");
-		for (const char *c = debug_buf_base; c < debug_buf_ptr; c++) {
+		for (const char *c = debug_buf_base, *end = debug_buf_ptr; c < end; c++) {
 			loader_log_putc(*c);
 		}
+	}
+	if (hk_ramlog_hdr != NULL) {
+		__asm__ volatile ("dsb sy" ::: "memory");
 	}
 	loader_jump(0, loader_end_kind);
 #if defined(GENERIC_PSCI_SMP)
@@ -595,8 +665,112 @@ loader_return(void)
 }
 
 void
+hakios_ramlog_record_panic(void)
+{
+	volatile struct hakios_ramlog_header *h = hk_ramlog_hdr;
+	volatile uint8_t *base = hk_ramlog_va;
+
+	if (h == NULL || base == NULL) {
+		return;
+	}
+	if (debug_buf_base == NULL || debug_buf_ptr <= debug_buf_base) {
+		h->flags |= HK_RAMLOG_FLAG_PANIC;
+		__asm__ volatile ("dsb sy" ::: "memory");
+		return;
+	}
+	size_t len = (size_t)(debug_buf_ptr - debug_buf_base);
+	if (len > debug_buf_size) {
+		return;
+	}
+	hk_ramlog_record_panic(base, debug_buf_base, len);
+	__asm__ volatile ("dsb sy" ::: "memory");
+}
+
+__startup_func
+static void
+hakios_ramlog_init(void)
+{
+	DTEntry chosen;
+	const void *value;
+	unsigned int prop_size;
+	uint64_t pa = 0, size = 0;
+
+	if (SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
+	    SecureDTGetProperty(chosen, "ramlog-pa", &value, &prop_size) != kSuccess || prop_size != sizeof(pa)) {
+		return;
+	}
+	__builtin_memcpy(&pa, value, sizeof(pa));
+	if (SecureDTGetProperty(chosen, "ramlog-size", &value, &prop_size) != kSuccess || prop_size != sizeof(size)) {
+		return;
+	}
+	__builtin_memcpy(&size, value, sizeof(size));
+	uint64_t total;
+	const boot_args *args = PE_state.bootArgs;
+	if (SecureDTGetProperty(chosen, "dram-size", &value, &prop_size) != kSuccess || prop_size != sizeof(total)) {
+		return;
+	}
+	__builtin_memcpy(&total, value, sizeof(total));
+	if (args == NULL || (pa % PAGE_SIZE) != 0 || args->memSizeActual != args->memSize ||
+	    !hk_ramlog_range_valid(args->physBase, args->memSize, total, pa, size)) {
+		return;
+	}
+	vm_offset_t va = ml_io_map_wcomb((vm_offset_t)pa, (vm_size_t)size);
+	if (va == 0) {
+		return;
+	}
+	volatile struct hakios_ramlog_header *h = (volatile struct hakios_ramlog_header *)va;
+	if (!hk_ramlog_header_valid(h)) {
+		return;
+	}
+	uint64_t daif = __builtin_arm_rsr64("DAIF");
+	__builtin_arm_wsr("DAIFSet", DAIFSC_IRQF | DAIFSC_FIQF);
+	bool locked = false;
+	for (uint32_t tries = 0; !locked && tries < 10000000; tries++) {
+		locked = os_atomic_cmpxchg(&loader_log_lock, 0, 1, acquire);
+	}
+	if (!locked) {
+		__builtin_arm_wsr64("DAIF", daif);
+		return;
+	}
+	hk_ramlog_va = (volatile uint8_t *)va;
+	hk_ramlog_hdr = h;
+	static const char sep[] = "\n== KERNEL LOG ==\n";
+	for (size_t i = 0; i < sizeof(sep) - 1; i++) {
+		hk_ramlog_put_locked(sep[i]);
+	}
+	if (loader_log_linear || !loader_log_wrapped || loader_log_ring_at >= LOADER_LOG_RING) {
+		uint32_t n = loader_log_len < LOADER_LOG_SIZE ? loader_log_len : LOADER_LOG_SIZE;
+		for (uint32_t i = 0; i < n; i++) {
+			hk_ramlog_put_locked(loader_log[i]);
+		}
+	} else {
+		for (uint32_t i = 0; i < LOADER_LOG_HEAD; i++) {
+			hk_ramlog_put_locked(loader_log[i]);
+		}
+		for (uint32_t i = loader_log_ring_at; i < LOADER_LOG_RING; i++) {
+			hk_ramlog_put_locked(loader_log[LOADER_LOG_HEAD + i]);
+		}
+		for (uint32_t i = 0; i < loader_log_ring_at; i++) {
+			hk_ramlog_put_locked(loader_log[LOADER_LOG_HEAD + i]);
+		}
+	}
+	__asm__ volatile ("dsb sy" ::: "memory");
+	os_atomic_store(&loader_log_lock, 0, release);
+	__builtin_arm_wsr64("DAIF", daif);
+	char line[96];
+	snprintf(line, sizeof(line), "hakios: ramlog active at 0x%llx (%u KB, seq=%u)\n",
+	    (unsigned long long)pa, (unsigned)(size >> 10), (unsigned)h->boot_seq);
+	loader_log_line(line);
+}
+STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, hakios_ramlog_init);
+
+void
 loader_sync_for_halt(boolean_t reboot)
 {
+	if (hk_ramlog_hdr != NULL) {
+		hk_ramlog_hdr->flags = hk_ramlog_hdr->flags | HK_RAMLOG_FLAG_CLEAN;
+		__asm__ volatile ("dsb sy" ::: "memory");
+	}
 	loader_log_line(reboot ? "\n--- Darwin restart: back to the loader ---\n" :
 	    "\n--- Darwin shutdown: back to the loader ---\n");
 	loader_end_kind = reboot ? LOADER_END_RESTART : LOADER_END_SHUTDOWN;
@@ -769,7 +943,6 @@ loader_return_timer(__unused thread_call_param_t p0, __unused thread_call_param_
 	}
 	if (!as_panic) {
 		hakios_hfs_sync_for_exit("loader_return_after");
-		hakios_var_save_on_return();
 		hakios_adreno_stop();
 		loader_stop_dsps_once();
 	}
@@ -870,7 +1043,6 @@ extern uint32_t memorystatus_get_critical_page_shortage_threshold(void);
 extern uint32_t memorystatus_get_reaper_page_shortage_threshold(void);
 extern boolean_t memstat_reaper_enabled;
 extern uint32_t c_segment_pages_compressed;
-extern _Atomic uint64_t ramfs_pages_in_use;
 extern void MiniIOSurfaceUsage(uint32_t *count, uint64_t *bytes);
 extern uint64_t MiniIOSurfaceKeptBytes(void);
 extern void MiniIOSurfaceTrim(void);
@@ -878,10 +1050,10 @@ extern void hakios_gpu_kept_line(char *buf, size_t len);
 extern void hakios_gpu_trim_kept(bool all);
 
 /*
- * Where the memory is, in megabytes: for reading a session's log afterwards. "available" is what
- * the kernel's own count says (free and file-backed): below the first threshold it kills every
- * daemon and app idle for minutes in one sweep, below the second idle daemons, and once none is
- * left and it is below the third, whatever is next in line -- the window server included.
+ * Memory in megabytes, for reading a session's log later. "available" is the kernel's own count
+ * (free plus file-backed): below the first threshold it kills every daemon and app idle for
+ * minutes, below the second idle daemons, and below the third whatever is next, the window server
+ * included.
  */
 void hakios_memory_line(char *buf, size_t len);
 
@@ -896,13 +1068,12 @@ hakios_memory_line(char *buf, size_t len)
 
 	MiniIOSurfaceUsage(&surfaces, &surface_bytes);
 	hakios_gpu_kept_line(gpu, sizeof(gpu));
-	snprintf(buf, len, "memory: free %u, active %u, inactive %u, files %u, programs %u, wired %u (%u surfaces %u, surfaces kept %u, "
-	    "ramfs %u), compressor %u (holding %u) MB; available %u, kills below %u (the long idle), %u (the idle) and %u (anybody); %s\n",
+	snprintf(buf, len, "memory: free %u, active %u, inactive %u, files %u, programs %u, wired %u (%u surfaces %u, surfaces kept %u), "
+	    "compressor %u (holding %u) MB; available %u, kills below %u (the long idle), %u (the idle) and %u (anybody); %s\n",
 	    MB(vm_page_free_count), MB(vm_page_active_count), MB(vm_page_inactive_count),
 	    MB(vm_page_pageable_external_count), MB(vm_page_pageable_internal_count),
 	    MB(vm_page_wire_count), surfaces, (unsigned int)(surface_bytes >> 20),
 	    (unsigned int)(MiniIOSurfaceKeptBytes() >> 20),
-	    MB(os_atomic_load(&ramfs_pages_in_use, relaxed)),
 	    MB(VM_PAGE_COMPRESSOR_COUNT), MB(c_segment_pages_compressed),
 	    MB(memorystatus_available_pages),
 	    memstat_reaper_enabled ? MB(memorystatus_get_reaper_page_shortage_threshold()) : 0,
@@ -951,6 +1122,7 @@ memory_trim(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 	bool tight = hakios_memory_tight();
 	uint64_t now = mach_absolute_time(), gap;
 
+	hakios_venus_park_dark();
 	hakios_gpu_trim_kept(tight);
 	if (tight) {
 		MiniIOSurfaceTrim();
@@ -981,7 +1153,8 @@ hv_wdt_pet(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 		__asm__ volatile ("smc #0" : "+r" (x0), "+r" (x1), "+r" (x2), "+r" (x3) : :
 		    "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17");
 	}
-	if (++loader_live.heartbeat % MEMORY_REPORT_BEATS == 0) {
+	if (++loader_live.heartbeat % MEMORY_REPORT_BEATS == 0 &&
+	    (!hakios_display_dark() || hakios_memory_tight())) {
 		memory_report();
 	}
 	if (memory_trim_call != NULL) {
@@ -1018,6 +1191,7 @@ STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, hv_wdt_pet_init);
 #include <kern/task.h>
 #include <arm/thread.h>
 #include <libkern/copyio.h>
+#include "fault_trace.h"
 
 #define HK_USER_ADDR(a) ((a) & 0x0000007fffffffffULL)
 
@@ -1029,7 +1203,7 @@ hk_crash_report(const char *name, int pid, int sig)
 	thread_t thread = current_thread();
 	task_t task = current_task();
 	struct arm_saved_state *ss = find_user_regs(thread);
-	char line[200];
+	char line[256];
 	uint64_t fp, frame[2];
 
 	if (ss == NULL || !is_saved_state64(ss)) {
@@ -1040,9 +1214,10 @@ hk_crash_report(const char *name, int pid, int sig)
 	    get_saved_state_sp(ss), get_saved_state_far(ss), (unsigned long long)get_saved_state_esr(ss),
 	    (unsigned long long)task->task_shared_region_slide);
 	loader_log_line(line);
-	snprintf(line, sizeof(line), "hakios:   x0 %llx x1 %llx x2 %llx x3 %llx x8 %llx x16 %llx\n",
+	snprintf(line, sizeof(line), "hakios:   x0 %llx x1 %llx x2 %llx x3 %llx x8 %llx x16 %llx x14 %llx tid %llx\n",
 	    get_saved_state_reg(ss, 0), get_saved_state_reg(ss, 1), get_saved_state_reg(ss, 2),
-	    get_saved_state_reg(ss, 3), get_saved_state_reg(ss, 8), get_saved_state_reg(ss, 16));
+	    get_saved_state_reg(ss, 3), get_saved_state_reg(ss, 8), get_saved_state_reg(ss, 16),
+	    get_saved_state_reg(ss, 14), (unsigned long long)thread_tid(thread));
 	loader_log_line(line);
 	fp = get_saved_state_fp(ss);
 	for (int i = 0; i < 24 && fp != 0 && (fp & 7) == 0; i++) {
@@ -1060,6 +1235,12 @@ hk_crash_report(const char *name, int pid, int sig)
 	if (task->all_image_info_addr != 0) {
 		uint32_t head[2];
 		uint64_t array = 0;
+		uint64_t lr = HK_USER_ADDR(get_saved_state_lr(ss));
+		uint64_t caller_base = 0;
+		uint64_t caller_path_addr = 0;
+		static unsigned caller_reports;
+		bool trace_caller = strcmp(name, "osu.iOS") == 0 &&
+		    hk_fault_trace_claim(&caller_reports);
 
 		if (copyin((user_addr_t)task->all_image_info_addr, head, sizeof(head)) == 0 &&
 		    copyin((user_addr_t)task->all_image_info_addr + 8, &array, sizeof(array)) == 0) {
@@ -1069,6 +1250,10 @@ hk_crash_report(const char *name, int pid, int sig)
 
 				if (copyin((user_addr_t)(array + 24 * i), info, sizeof(info)) != 0) {
 					break;
+				}
+				if (trace_caller && info[0] <= lr && info[0] > caller_base) {
+					caller_base = info[0];
+					caller_path_addr = info[1];
 				}
 				if (info[0] >= 0x180000000ull && info[0] < 0x300000000ull) {
 					continue;
@@ -1081,6 +1266,23 @@ hk_crash_report(const char *name, int pid, int sig)
 					continue;
 				}
 				snprintf(line, sizeof(line), "hakios:   frame image %llx %s\n", info[0], path);
+				loader_log_line(line);
+			}
+			if (caller_base != 0) {
+				char caller_path[140];
+				const char *path = "?";
+				size_t got;
+
+				if (copyinstr((user_addr_t)caller_path_addr, caller_path, sizeof(caller_path), &got) == 0) {
+					for (char *c = caller_path; *c != '\0'; c++) {
+						if ((unsigned char)*c < ' ' || *c == 0x7f) {
+							*c = '?';
+						}
+					}
+					path = caller_path;
+				}
+				snprintf(line, sizeof(line), "hakios:   frame caller candidate [%d] tid %llx %llx+%llx %s\n",
+				    pid, (unsigned long long)thread_tid(thread), caller_base, lr - caller_base, path);
 				loader_log_line(line);
 			}
 		}

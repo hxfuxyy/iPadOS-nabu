@@ -11,6 +11,11 @@ struct platform {
 	uint64_t gic_redist_stride;
 	uint64_t uart;
 	uint64_t ufs;
+	uint64_t usb;
+	struct {
+		uint64_t core, cnfg, observer, channels;
+		uint32_t ee;
+	} spmi;
 	int psci_hvc;
 	int log_other_cpu;
 	int uefi_charger;

@@ -1,13 +1,10 @@
 /*
- * The storage's driver itself (drivers/board/ufs.c), run as a host program: the one
- * place of the kernel from which a write can reach a phone's flash. It asks the loader, which stays on
- * core 0 with UEFI's driver, through a page of memory and a buffer. So the model here is that loader: a
- * thread that answers what the page asks, over a made-up disk, and that notes every request -- above all
- * every write, with whether it is one the port may make: into its own partition, past what the build
- * puts there. The loader on a phone refuses the others of its own accord (arch/arm64/boot/src/own_partition.c,
- * workbench/loader_own_partition_test.c); this test is that the kernel never asks for one.
+ * Host test of drivers/board/ufs.c, the only kernel path that can write to flash. The model is the
+ * loader on core 0: a thread that answers the request page over a fake disk and records every write
+ * and whether the port may make it (own partition, past the build's data). The loader refuses other
+ * writes itself (own_partition.c); this test checks the kernel never asks.
  *
- *   ufs_driver_test SCENARIO      one scenario a process: the driver keeps its state in statics
+ * ufs_driver_test SCENARIO: one scenario a process, the driver keeps its state in statics
  */
 #include <unistd.h>
 
@@ -36,8 +33,7 @@ said(const char *format, ...)
 #pragma GCC diagnostic ignored "-Wformat"
 #pragma GCC diagnostic ignored "-Wsign-compare"
 #pragma GCC diagnostic ignored "-Wunused-variable"
-#define printf said
-#include "board/board.c"
+#define printf(...) said(__VA_ARGS__)
 #include "board/ufs.c"
 #undef printf
 #pragma GCC diagnostic pop
@@ -55,10 +51,18 @@ static int failures;
 
 /* the partitions, as the loader's table has them */
 enum { BOOT, UNIT0, DARWIN, SUPER, PARTS };
-/* the board's storage { } (workbench/devices/phone-video): darwin's place on its unit and where writing begins */
 #define DARWIN_FIRST    25374720ull
 #define DARWIN_BLOCKS   5242875ull
 #define WRITE_FIRST     2042368ull
+
+const struct hakios_board *
+hakios_board(void)
+{
+	static const struct hakios_board phone = {
+		.storage = { .first_lba = DARWIN_FIRST, .blocks = DARWIN_BLOCKS, .write_first = WRITE_FIRST }
+	};
+	return board && !strcmp(board, "phone-video") ? &phone : NULL;
+}
 
 static _Alignas(16384) uint8_t page_memory[2 * MAP_PAGE + sizeof(struct loader_block)];
 static struct loader_block *const page = (struct loader_block *)(void *)(page_memory + (PAGE_PA & (MAP_PAGE - 1)));
@@ -107,6 +111,7 @@ static struct { uint32_t op, part; uint64_t lba, count; } asked[ASKED];
 static volatile unsigned asked_n;
 static volatile unsigned writes_asked, wrong_writes, too_long;
 static volatile int64_t answer_status;
+static volatile bool fail_once;
 static volatile bool silent;
 static volatile bool list_in;
 static unsigned flushes;
@@ -153,6 +158,10 @@ serve(void)
 	}
 	if (answer_status != 0) {
 		page->answer.status = answer_status;
+		if (fail_once) {
+			answer_status = 0;
+			fail_once = false;
+		}
 		return;
 	}
 	for (uint64_t i = 0; i < count; i++) {
@@ -336,6 +345,7 @@ reads_any_alignment(void)
 	hakios_ufs_init();
 	CHECK(fake_dev_pread("rufs_darwin", data, 5000, AT(7) + 100, &done) == 0 && done == 5000 && is_disk(DARWIN, 7 * 4096 + 100, data, 5000),
 	    "5000 bytes from the middle of block 7");
+	CHECK((uintptr_t)data > UINT32_MAX, "host destination above 4 GiB");
 	CHECK(asked_n == 1 && asked[0].lba == 7 && asked[0].count == 2, "the two blocks that hold them: %llu, %llu",
 	    (unsigned long long)asked[0].lba, (unsigned long long)asked[0].count);
 	asked_n = 0;
@@ -354,7 +364,11 @@ reads_any_alignment(void)
 	CHECK(fake_disk_read("ufs_super", 32, data, 4096, &resid) == 0 && resid == 4096, "at the end: nothing, and no error");
 	CHECK(fake_disk_read("ufs_super", 33, data, 4096, &resid) == EINVAL, "past it: refused");
 	CHECK(asked_n == 1, "and only the first of those three reached the loader: %u", asked_n);
-	CHECK(n("ufs_errors") == 0 && n("ufs_requests") == 6, "counted: %llu requests", (unsigned long long)n("ufs_requests"));
+	memset(data, 0xa5, sizeof(data));
+	CHECK(ufs_read_mailbox(DARWIN, AT(7) + 100, data + 1, 5000) == 0 &&
+	    is_disk(DARWIN, AT(7) + 100, data + 1, 5000) && data[0] == 0xa5 && data[5001] == 0xa5,
+	    "unaligned high destination copies only requested bytes");
+	CHECK(n("ufs_errors") == 0 && n("ufs_requests") == 7, "counted: %llu requests", (unsigned long long)n("ufs_requests"));
 }
 
 /* without ufs_write=1 nothing of the storage takes a write, whoever asks and wherever */
@@ -366,7 +380,6 @@ read_only_by_default(void)
 
 	loader("");
 	hakios_ufs_init();
-	CHECK(try_as_root("var_busy", 1) == 0, "(the writer has said it is the one)");
 	CHECK(fake_dev_pwrite("rufs_darwin", data, 4096, AT(WRITE_FIRST), &done) == EROFS && done == 0, "darwin, where a write would go: refused");
 	CHECK(fake_dev_pwrite("rufs_boot", data, 512, 0, &done) == EROFS, "boot: refused");
 	CHECK(fake_dev_open("rufs_darwin", FREAD | FWRITE) == EROFS && fake_disk_open("ufs_darwin", FREAD | FWRITE) == EROFS, "not opened for writing");
@@ -388,7 +401,6 @@ writes_only_past_the_build(void)
 	for (unsigned i = 0; i < sizeof(data); i++) {
 		data[i] = (uint8_t)(i * 13 + 5);
 	}
-	CHECK(try_as_root("var_busy", 1) == 0, "the writer says it is the one");
 	CHECK(fake_dev_open("rufs_darwin", FREAD | FWRITE) == 0, "darwin's character device opens for writing");
 	CHECK(fake_dev_pwrite("rufs_darwin", data, sizeof(data), AT(WRITE_FIRST), &done) == 0 && done == sizeof(data), "three blocks from the first one allowed");
 	CHECK(writes_asked == 1 && asked[0].op == BLOCK_OP_WRITE && asked[0].part == DARWIN && asked[0].lba == WRITE_FIRST && asked[0].count == 3,
@@ -430,7 +442,6 @@ long_write(void)
 	for (unsigned i = 0; i < sizeof(data); i++) {
 		data[i] = (uint8_t)(i ^ (i >> 11));
 	}
-	CHECK(try_as_root("var_busy", 1) == 0, "(the writer has said it is the one)");
 	CHECK(fake_dev_pwrite("rufs_darwin", data, sizeof(data), AT(WRITE_FIRST + 1000), &done) == 0 && done == sizeof(data), "34 blocks: %zu bytes went", done);
 	CHECK(writes_asked == 3 && asked[0].count == 16 && asked[1].lba == WRITE_FIRST + 1016 && asked[1].count == 16 && asked[2].lba == WRITE_FIRST + 1032 &&
 	    asked[2].count == 2, "in three requests, none longer than the buffer: %u", writes_asked);
@@ -442,32 +453,6 @@ long_write(void)
 }
 
 /* one writer at a time, and it says so first; a claim left by a process that is gone can be taken */
-static void
-writer_claims_first(void)
-{
-	static uint8_t data[4096];
-	size_t done = 0;
-
-	loader("ufs_write=1");
-	hakios_ufs_init();
-	CHECK(fake_dev_pwrite("rufs_darwin", data, 4096, AT(WRITE_FIRST), &done) == EPERM && writes_asked == 0, "without the claim: refused");
-	CHECK(try_as_root("var_busy", 7) == EINVAL, "the claim is 1 or 0");
-	fake_pid = 200;
-	fake_other_pid = 200;
-	CHECK(try_as_root("var_busy", 1) == 0 && get("var_busy") == 200, "another process takes it: held by %u", get("var_busy"));
-	fake_pid = 100;
-	CHECK(try_as_root("var_busy", 1) == EBUSY, "then it is not to be had");
-	CHECK(try_as_root("var_busy", 0) == EPERM, "nor given back by one that does not hold it");
-	CHECK(fake_dev_pwrite("rufs_darwin", data, 4096, AT(WRITE_FIRST), &done) == EPERM && writes_asked == 0, "and a write without it is refused");
-	fake_other_pid = 0;
-	CHECK(try_as_root("var_busy", 1) == 0 && get("var_busy") == 100, "left by a process that is gone, it is taken");
-	CHECK(logged("var_store: the claim on the store was left by process 200, which is gone"), "and that is said: %s", log_text);
-	CHECK(fake_dev_pwrite("rufs_darwin", data, 4096, AT(WRITE_FIRST), &done) == 0 && writes_asked == 1, "and its holder writes");
-	CHECK(try_as_root("var_busy", 1) == 0 && get("var_busy") == 100, "taken again by its holder: still its own");
-	CHECK(try_as_root("var_busy", 0) == 0 && get("var_busy") == 0, "given back");
-	CHECK(fake_dev_pwrite("rufs_darwin", data, 4096, AT(WRITE_FIRST), &done) == EPERM && writes_asked == 1, "after which a write is refused again");
-}
-
 /*
  * ufs_write=1 is not enough: the loader has to offer the same partition from the same block, and that partition has to be the
  * port's own in everything the table says of it. Otherwise nothing takes a write.
@@ -508,7 +493,6 @@ partition_must_be_the_ports(void)
 	hakios_ufs_init();
 	CHECK(logged(cases[i]), "case %u: said why: %s", i, log_text);
 	CHECK(!logged("takes writes, whole blocks"), "case %u: and not that anything takes writes: %s", i, log_text);
-	CHECK(try_as_root("var_busy", 1) == 0, "(the writer has said it is the one)");
 	CHECK(fake_dev_pwrite(i == 7 ? "rufs_darwin2" : "rufs_darwin", data, 4096, AT(WRITE_FIRST), &done) == EROFS && done == 0, "case %u: a write is refused", i);
 	CHECK(fake_dev_pwrite("rufs_super", data, 4096, 0, &done) == EROFS, "case %u: on the partition the loader named too", i);
 	CHECK(asked_n == 0, "case %u: the loader was asked nothing: %u", i, asked_n);
@@ -524,7 +508,6 @@ loader_fails(void)
 
 	loader("ufs_write=1");
 	hakios_ufs_init();
-	CHECK(try_as_root("var_busy", 1) == 0, "(the writer has said it is the one)");
 	answer_status = (int64_t)0x8000000000000007ull;
 	CHECK(fake_dev_pread("rufs_super", data, 4096, 0, &done) == EIO && done == 0, "a read the loader fails: an error, no bytes");
 	CHECK(logged("ufs: super: blocks 0..0: the loader's read failed (status 8000000000000007)"), "said: %s", log_text);
@@ -536,7 +519,28 @@ loader_fails(void)
 	CHECK(fake_dev_pread("rufs_super", data, 4096, 0, &done) == 0 && done == 4096, "and the next request is asked as any other");
 }
 
-/* a loader that stops answering is given up on once, and asked nothing more */
+static void
+dsu_read_retry(void)
+{
+	static uint8_t data[8192];
+	size_t resid;
+
+	loader("");
+	partition(SUPER, "dsu", 4096, 32, 0, BLOCK_PART_DSU);
+	hakios_ufs_init();
+	answer_status = (int64_t)0x8000000000000007ULL;
+	fail_once = true;
+	CHECK(fake_disk_read("ufs_dsu", 1, data, sizeof(data), &resid) == 0 && resid == 0 &&
+	    is_disk(SUPER, 4096, data, sizeof(data)), "retry a failed page-in read");
+	CHECK(asked_n == 2 && asked[0].lba == asked[1].lba && asked[0].count == asked[1].count &&
+	    logged("ufs: dsu read recovered at block 1 after 1 retries"), "same request retried");
+	answer_status = (int64_t)0x8000000000000007ULL;
+	memset(data, 0xa5, sizeof(data));
+	CHECK(fake_disk_read("ufs_dsu", 1, data, sizeof(data), &resid) == EIO && resid == sizeof(data) &&
+	    data[0] == 0xa5 && data[sizeof(data) - 1] == 0xa5, "persistent error cannot publish bytes");
+	CHECK(asked_n == 5 && writes_asked == 0, "bounded retries are reads only");
+}
+
 static void
 loader_goes_silent(void)
 {
@@ -549,12 +553,14 @@ loader_goes_silent(void)
 	CHECK(fake_dev_pread("rufs_super", data, 4096, 0, &done) == 0, "(a read while it answers)");
 	silent = true;
 	CHECK(fake_dev_pread("rufs_super", data, 4096, AT(1), &done) == EIO && done == 0, "no answer: an error in the end");
-	CHECK(logged("ufs: no answer from the loader to request 42 in 20 s: the storage is off from now on"), "said: %s", log_text);
+	CHECK(logged("ufs: no answer from the loader to request 42 in 20 s (will retry when loader catches up)"), "said: %s", log_text);
 	before = page->ask.request;
-	CHECK(try_as_root("var_busy", 1) == 0, "(the writer has said it is the one)");
 	CHECK(fake_dev_pread("rufs_super", data, 4096, AT(2), &done) == EIO && fake_dev_pwrite("rufs_darwin", data, 4096, AT(WRITE_FIRST), &done) == EIO,
-	    "after that every request is an error at once");
+	    "reject requests while the old request is pending");
 	CHECK(page->ask.request == before, "and nothing more is put into the page: %u, %u", page->ask.request, before);
+	silent = false;
+	CHECK(fake_dev_pread("rufs_super", data, 4096, AT(2), &done) == 0 && done == 4096 &&
+	    is_disk(SUPER, AT(2), data, 4096), "resume after outstanding reply");
 }
 
 /* while this kernel's own transfer list is in the controller, UEFI's driver must not be asked to ring: neither read nor write */
@@ -566,7 +572,6 @@ not_while_the_list_is_in(void)
 
 	loader("ufs_write=1");
 	hakios_ufs_init();
-	CHECK(try_as_root("var_busy", 1) == 0, "(the writer has said it is the one)");
 	list_in = true;
 	CHECK(fake_dev_pread("rufs_super", data, 4096, 0, &done) == EIO && done == 0, "a read: an error");
 	CHECK(logged("ufs: super: not asked of the loader while this kernel's own transfer list is in"), "said: %s", log_text);
@@ -654,45 +659,11 @@ closing(void)
 
 	loader("ufs_write=1");
 	hakios_ufs_init();
-	CHECK(try_as_root("var_busy", 1) == 0, "(the writer has said it is the one)");
 	CHECK(fake_dev_pread("rufs_super", data, 4096, 0, &done) == 0, "(a read before)");
 	hakios_ufs_close();
 	CHECK(fake_dev_pread("rufs_super", data, 4096, AT(1), &done) == EIO && fake_dev_pwrite("rufs_darwin", data, 4096, AT(WRITE_FIRST), &done) == EIO,
 	    "after the close: errors");
 	CHECK(asked_n == 1, "and the loader saw the one request from before: %u", asked_n);
-}
-
-/* the data volume's saver is asked on the way out, and waited for no longer than said */
-static void *
-saver(void *unused __unused)
-{
-	while (get("var_save") != VAR_SAVE_WANTED) {
-		usleep(200);
-	}
-	(void)try_as_root("var_save", VAR_SAVE_DONE);
-	return NULL;
-}
-
-static void
-saver_is_asked(void)
-{
-	pthread_t thread;
-
-	loader("ufs_write=1 var_save_ms=400");
-	hakios_ufs_init();
-	fake_delay_divisor = 1;
-	hakios_var_save_on_return();
-	CHECK(!logged("var_store:"), "no saver registered: nothing is asked, nothing waited for: %s", log_text);
-	CHECK(try_as_root("var_save", VAR_SAVE_DONE) == EINVAL, "done is an answer, not a thing to say unasked");
-	CHECK(try_as_root("var_save", VAR_SAVE_IDLE) == 0 && get("var_save") == VAR_SAVE_IDLE, "a saver registers");
-	pthread_create(&thread, NULL, saver, NULL);
-	hakios_var_save_on_return();
-	pthread_join(thread, NULL);
-	CHECK(logged("var_store: the run is ending: the data volume is asked for") && logged("var_store: the saver has finished after"),
-	    "asked, and its answer taken: %s", log_text);
-	CHECK(try_as_root("var_save", VAR_SAVE_NONE) == 0 && try_as_root("var_save", VAR_SAVE_IDLE) == 0, "(registered again)");
-	hakios_var_save_on_return();
-	CHECK(logged("var_store: the saver did not answer in 400 ms: the store keeps what it had"), "not waited for longer than said: %s", log_text);
 }
 
 /* a loader that was not asked for the storage: nothing */
@@ -704,7 +675,6 @@ off_without_the_loader(void)
 	hakios_ufs_init();
 	CHECK(log_text[0] == 0 && fake_dev_open("rufs_darwin", FREAD) == -1, "no devices, nothing said: %s", log_text);
 	hakios_ufs_close();
-	hakios_var_save_on_return();
 	CHECK(log_text[0] == 0 && asked_n == 0, "nor on the way out: %s", log_text);
 }
 
@@ -721,8 +691,11 @@ static void dsudata_devices(void)
 	const char *v = getenv("UFS_CASE");
 	if (v)
 		which = (unsigned)atoi(v);
-	loader(which == 1 ? "dsudata=1" : which == 2 ? "ufs_write=1" : "dsudata=1 ufs_write=1 ufs_native=1");
+	loader(which == 1 ? "dsudata=1" : which == 2 || which >= 5 ? "ufs_write=1 ufs_native=1" :
+	    "dsudata=1 ufs_write=1 ufs_native=1");
 	page->version = which == 3 ? BLOCK_VERSION : BLOCK_VERSION_DATA;
+	if (which >= 5)
+		page->storage_backend = which == 5 ? BLOCK_STORAGE_HAKIOS : BLOCK_STORAGE_STANDALONE;
 	partition(SUPER, "dsudata", 4096, 32, 0, BLOCK_PART_DSUDATA);
 	page->part[SUPER].unit = 0xffff;
 	page->data_part_plus_one = SUPER + 1;
@@ -745,6 +718,8 @@ static void dsudata_devices(void)
 		return;
 	}
 	CHECK(writable && !ufs_native_on && !ufs_native_mapped, "writable, native off");
+	if (which >= 5)
+		CHECK(ufs_write_part == -1, "physical data backend rejects even a legacy darwin write offer");
 	CHECK(fake_disk_open("ufs_dsudata", FWRITE) == 0 && fake_dev_open("rufs_dsudata", FWRITE) >= 0,
 	      "block and raw writable without archive claim");
 	CHECK(fake_disk_write("ufs_dsudata", 31, data, 4096, &resid) == 0 && !resid, "last block write");
@@ -785,7 +760,10 @@ static void dsudata_devices(void)
 	CHECK(fake_disk_ioctl("ufs_dsudata", DKIOCSYNCHRONIZECACHE, &bs) == EIO, "flush error propagated");
 	CHECK(fake_disk_write("ufs_dsudata", 0, data, 4096, &resid) == EIO && resid == 4096,
 	      "failed I/O completes with full residual");
+	CHECK(fake_disk_ioctl("ufs_dsudata", DKIOCSYNCHRONIZECACHE, &bs) == EIO, "failed flush retains write error");
 	answer_status = 0;
+	CHECK(fake_disk_ioctl("ufs_dsudata", DKIOCSYNCHRONIZECACHE, &bs) == EIO, "report delayed write error");
+	CHECK(fake_disk_ioctl("ufs_dsudata", DKIOCSYNCHRONIZECACHE, &bs) == 0, "write error consumed once");
 	CHECK(fake_disk_read("ufs_dsudata", 32 * 8, back, 4096, &resid) == 0 && resid == 4096, "read EOF");
 	CHECK(fake_disk_write("ufs_dsudata", UINT64_MAX, data, 4096, &resid) == EINVAL && resid == 4096,
 	      "block overflow");
@@ -798,22 +776,21 @@ main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); unsigned cases;
 	} scenarios[] = {
-	    {"dsudata_devices", dsudata_devices, 5},
+	    {"dsudata_devices", dsudata_devices, 7},
 	    {"partitions_listed", partitions_listed, 1},
 	    {"reads_any_alignment", reads_any_alignment, 1},
 	    {"read_only_by_default", read_only_by_default, 1},
 	    {"writes_only_past_the_build", writes_only_past_the_build, 1},
 	    {"long_write", long_write, 1},
-	    {"writer_claims_first", writer_claims_first, 1},
 	    {"partition_must_be_the_ports", partition_must_be_the_ports, 10},
 	    {"loader_fails", loader_fails, 1},
 	    {"loader_goes_silent", loader_goes_silent, 1},
+	    {"dsu_read_retry", dsu_read_retry, 1},
 	    {"not_while_the_list_is_in", not_while_the_list_is_in, 1},
 	    {"page_not_usable", page_not_usable, 12},
 	    {"closing", closing, 1},
 	    {"a_buffer_of_one_block", a_buffer_of_one_block, 1},
 	    {"the_largest_partition", the_largest_partition, 1},
-	    {"saver_is_asked", saver_is_asked, 1},
 	    {"off_without_the_loader", off_without_the_loader, 1},
 	    {"one_past_the_last", one_past_the_last, 1},
 	};

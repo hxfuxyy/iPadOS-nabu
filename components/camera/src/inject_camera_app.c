@@ -1,14 +1,12 @@
 /*
- * libhakios-camapp.dylib: Camera.app's preview given a size (iOS 26/27; etc/inject.conf names Camera).
+ * libhakios-camapp.dylib: gives Camera.app's preview a size (iOS 26/27; etc/inject.conf names
+ * Camera).
  *
- * The preview is an AVSpatialOverCaptureVideoPreviewLayer whose one sublayer shows the session's image queue
- * (contents a CASlotProxy). AVFoundation sizes that sublayer from the over-capture geometry: the wide camera's
- * frame within the ultra wide's, from their base zoom factors -- and there is one camera here, whose camera
- * information has no base zoom factor (cameracaptured's preview stitcher reads it as 0 too). The size came out
- * 0x0 at the layer's centre (a layer dump on com.hakios.layers, logs/041316-run.log in hakios-sm7325): the frames
- * reached the image queue about 8 a second, cameracaptured and the window server did their work, and the preview
- * was black. A sublayer of the preview layer given an empty or NaN size takes the preview layer's bounds instead:
- * the picture fills the preview, as AVLayerVideoGravityResizeAspectFill would with one camera.
+ * The preview is an AVSpatialOverCaptureVideoPreviewLayer whose sublayer shows the session's image
+ * queue. AVFoundation sizes that sublayer from the base zoom factors of the wide and ultra wide
+ * cameras; with one camera and no base zoom factor it came out 0x0, and the preview was black while
+ * frames still arrived. A sublayer with an empty or NaN size gets the preview layer's bounds
+ * instead (aspect fill with one camera).
  */
 #include <CoreFoundation/CoreFoundation.h>
 #include <fcntl.h>

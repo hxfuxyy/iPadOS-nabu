@@ -131,6 +131,46 @@ mapped(void)
 	CHECK(spmi.elsewhere == 0, "%u accesses where nothing of the arbiter is", spmi.elsewhere);
 }
 
+static void
+poll_irq(void)
+{
+	uint32_t apid = 0;
+	phone("nabu");
+	CHECK(hakios_spmi_map(&arb), "mapped");
+	CHECK(!hakios_spmi_irq_apid(&arb, chip.id, &apid), "no IRQ owner");
+	spmi.map[5] |= ARB_CHANNEL_INTERRUPTS;
+	CHECK(!hakios_spmi_irq_apid(&arb, chip.id, &apid), "other EE owns IRQ");
+	spmi.map[9] |= ARB_CHANNEL_INTERRUPTS;
+	CHECK(hakios_spmi_irq_apid(&arb, chip.id, &apid) && apid == 9, "highest APID owns IRQ");
+	spmi.irq_access[9] = 1;
+	spmi.irq_pending[9] = 0x3f;
+	spmi.irq_access[10] = 1;
+	spmi.irq_pending[10] = 1;
+	CHECK(hakios_spmi_mask_irq_delivery(hakios_spmi_map_write(apid), 0x3e), "mask delivery");
+	CHECK(spmi.irq_access[9] == 0 && spmi.irq_pending[9] == 1, "only polled IRQs cleared");
+	CHECK(spmi.irq_access[10] == 1 && spmi.irq_pending[10] == 1, "other peripheral unchanged");
+	spmi_channel(11, &chip, spmi.ee + 1);
+	spmi.map[11] |= ARB_CHANNEL_INTERRUPTS;
+	CHECK(!hakios_spmi_irq_apid(&arb, chip.id, &apid) && apid == 11, "highest foreign IRQ owner");
+	vm_offset_t writer = hakios_spmi_map_write(9);
+	const uint8_t frame[] = { 0x87, 0x02, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc };
+	uint8_t bytes[sizeof(frame)];
+	CHECK(hakios_spmi_write_bytes(writer, 0x60, frame, 2) == NULL && chip.writes == 1,
+	    "two header bytes in one command");
+	CHECK(spmi_get(&chip, 0x60) == frame[0] && spmi_get(&chip, 0x61) == frame[1] &&
+	    spmi_get(&chip, 0x62) == (0x62 ^ 0xa5), "header command length");
+	CHECK(hakios_spmi_write_bytes(writer, 0x62, frame, sizeof(frame)) == NULL && chip.writes == 2,
+	    "eight bytes in one command");
+	CHECK(hakios_spmi_read(hakios_spmi_observer(&arb, 9), 0x62, bytes, sizeof(bytes)) == NULL &&
+	    !memcmp(bytes, frame, sizeof(bytes)), "payload byte order across both data registers");
+	spmi.drop_writes = 1;
+	const char *problem = hakios_spmi_write_bytes(writer, 0x62, frame, 4);
+	CHECK(SAME(problem, SPMI_SAYS_DROPPED) && chip.writes == 2, "dropped burst propagates failure");
+	problem = hakios_spmi_write_bytes(writer, 0xff, frame, 2);
+	CHECK(SAME(problem, SPMI_SAYS_FAILED) && chip.writes == 2, "burst cannot wrap the peripheral");
+	CHECK(spmi.elsewhere == 0, "only valid accesses");
+}
+
 /* an arbiter that says nothing sensible of its number of channels: the most there can be are looked through */
 static void
 channels_not_said(void)
@@ -269,7 +309,7 @@ int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
-		{ "mapped", mapped }, { "channels_not_said", channels_not_said }, { "another_soc", another_soc }, { "no_arbiter", no_arbiter }, { "another_version", another_version },
+		{ "mapped", mapped }, { "poll_irq", poll_irq }, { "channels_not_said", channels_not_said }, { "another_soc", another_soc }, { "no_arbiter", no_arbiter }, { "another_version", another_version },
 		{ "reads", reads }, { "writes", writes }, { "no_answer", no_answer }, { "statuses", statuses },
 		{ "v8_mapped", v8_mapped }, { "v8_reads_and_writes", v8_reads_and_writes }, { "v8_not_taken", v8_not_taken },
 	};

@@ -18,13 +18,23 @@ block_poll(void)
 	op = block_shared.ask.op;
 	started = READ_SYSREG(CNTVCT_EL0);
 	bytes = 0;
-	if ((int)part==block_data_part && block_data_part>=0) {
-		if(hc_list_is_uefis()) {
-			flush_dcache((uint64_t)(uintptr_t)block_buffer,(uint64_t)(uintptr_t)block_buffer+BLOCK_BUFFER_SIZE);
-			s=dsu_data_request(block_bios[part],op,lba,count,block_buffer,BLOCK_BUFFER_SIZE,
+	if ((int)part == block_data_part && block_data_part >= 0) {
+		if (hc_list_is_uefis()) {
+			uint64_t sync_bytes = (op != BLOCK_OP_FLUSH && count <= BLOCK_BUFFER_SIZE / 4096)
+			    ? count * 4096 : 0;
+			if (sync_bytes != 0) {
+				flush_dcache((uint64_t)(uintptr_t)block_dma_buffer,
+				    (uint64_t)(uintptr_t)block_dma_buffer + sync_bytes);
+			}
+			s = dsu_data_request(block_bios[part], op, lba, count, block_dma_buffer, BLOCK_BUFFER_SIZE,
 			    block_data_writable);
-			flush_dcache((uint64_t)(uintptr_t)block_buffer,(uint64_t)(uintptr_t)block_buffer+BLOCK_BUFFER_SIZE);
-			if(!EFI_ERROR(s) && op!=BLOCK_OP_FLUSH) bytes=count*4096;
+			if (sync_bytes != 0 && op == BLOCK_OP_READ) {
+				flush_dcache((uint64_t)(uintptr_t)block_dma_buffer,
+				    (uint64_t)(uintptr_t)block_dma_buffer + sync_bytes);
+			}
+			if (!EFI_ERROR(s) && op != BLOCK_OP_FLUSH) {
+				bytes = count * 4096;
+			}
 		}
 	} else
 	if (part < block_shared.parts && count != 0 && count <= BLOCK_BUFFER_SIZE / block_shared.part[part].block_size &&
@@ -43,8 +53,9 @@ block_poll(void)
 				s = 0x800000000000000FULL;
 				bytes = 0;
 			} else {
-				s = dsu_read(bio, lba * 4096, bytes, block_buffer);
-				flush_dcache((uint64_t)(uintptr_t)block_buffer, (uint64_t)(uintptr_t)block_buffer + bytes);
+				flush_dcache((uint64_t)(uintptr_t)block_dma_buffer, (uint64_t)(uintptr_t)block_dma_buffer + bytes);
+				s = dsu_read(bio, lba * 4096, bytes, block_dma_buffer);
+				flush_dcache((uint64_t)(uintptr_t)block_dma_buffer, (uint64_t)(uintptr_t)block_dma_buffer + bytes);
 			}
 		} else if (op == BLOCK_OP_WRITE) {
 			if (block_write_part < 0 || part != (uint32_t)block_write_part || lba < BLOCK_WRITE_FIRST) {
@@ -57,16 +68,18 @@ block_poll(void)
 			} else {
 				uint32_t want;
 
-				flush_dcache((uint64_t)(uintptr_t)block_buffer,
-				    (uint64_t)(uintptr_t)block_buffer + bytes);
-				want = ufs_crc32(block_buffer, bytes);
-				s = bio->write_blocks(bio, bio->media->media_id, lba, bytes, block_buffer);
+				flush_dcache((uint64_t)(uintptr_t)block_dma_buffer,
+				    (uint64_t)(uintptr_t)block_dma_buffer + bytes);
+				want = ufs_crc32(block_dma_buffer, bytes);
+				s = bio->write_blocks(bio, bio->media->media_id, lba, bytes, block_dma_buffer);
 				if (!EFI_ERROR(s)) {
-					s = bio->flush_blocks(bio);
-					if (!EFI_ERROR(s)) s = bio->read_blocks(bio, bio->media->media_id, lba, bytes, block_buffer);
-					flush_dcache((uint64_t)(uintptr_t)block_buffer,
-					    (uint64_t)(uintptr_t)block_buffer + bytes);
-					if (!EFI_ERROR(s) && ufs_crc32(block_buffer, bytes) != want) {
+					if (bio->flush_blocks != NULL) {
+						s = bio->flush_blocks(bio);
+					}
+					if (!EFI_ERROR(s)) s = bio->read_blocks(bio, bio->media->media_id, lba, bytes, block_dma_buffer);
+					flush_dcache((uint64_t)(uintptr_t)block_dma_buffer,
+					    (uint64_t)(uintptr_t)block_dma_buffer + bytes);
+					if (!EFI_ERROR(s) && ufs_crc32(block_dma_buffer, bytes) != want) {
 						print("ufs: %d blocks from %d of darwin read back DIFFERENT\n",
 						    count, lba);
 						s = 0x800000000000000AULL;
@@ -78,9 +91,10 @@ block_poll(void)
 				}
 			}
 		} else if (op == BLOCK_OP_READ) {
-			s = bio->read_blocks(bio, bio->media->media_id, lba, bytes, block_buffer);
+			flush_dcache((uint64_t)(uintptr_t)block_dma_buffer, (uint64_t)(uintptr_t)block_dma_buffer + bytes);
+			s = bio->read_blocks(bio, bio->media->media_id, lba, bytes, block_dma_buffer);
 
-			flush_dcache((uint64_t)(uintptr_t)block_buffer, (uint64_t)(uintptr_t)block_buffer + bytes);
+			flush_dcache((uint64_t)(uintptr_t)block_dma_buffer, (uint64_t)(uintptr_t)block_dma_buffer + bytes);
 		} else {
 			bytes = 0;
 		}
@@ -101,4 +115,7 @@ block_poll(void)
 	block_shared.answer.answered = request;
 	clean_dcache((uint64_t)(uintptr_t)&block_shared.answer,
 	    (uint64_t)(uintptr_t)&block_shared.answer + sizeof(block_shared.answer));
+	if (!EFI_ERROR(s) && block_shared.answer.served == 1) {
+		print("ufs: resident service online (request %d)\n", (uint64_t)request);
+	}
 }

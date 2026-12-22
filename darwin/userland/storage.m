@@ -21,7 +21,7 @@ read_storage(struct storage_space *space)
 {
 	struct statfs system, data;
 	if (statfs("/private/var", &data) != 0 || strcmp(data.f_mntonname, "/private/var") != 0 ||
-	    (strcmp(data.f_fstypename, "hfs") != 0 && strcmp(data.f_fstypename, "ramfs") != 0) ||
+	    strcmp(data.f_fstypename, "hfs") != 0 ||
 	    statfs("/", &system) != 0 ||
 	    data.f_bsize == 0 || system.f_bsize == 0 || data.f_blocks == 0 || system.f_blocks == 0) {
 		return false;

@@ -14,16 +14,14 @@ reboot(void)
 /*
  * Return-from-kernel support.
  *
- * Boot services are never exited: UEFI stays resident outside XNU's memory
- * window. loader_save_ctx() records the UEFI execution environment and
- * returns 0. When the kernel is done it jumps to loader_return_stub (mapped
- * 1:1 or with the MMU off) with x0 = PA of its log, x1 = length, x2 = reason
- * (0 = orderly, 1 = early exception, then x3..x7 = ESR, ELR, FAR, LR, SP).
- * The stub switches the MMU off, reinstates the saved environment and makes
- * loader_save_ctx() return a second time, with 1.
+ * Boot services are never exited: UEFI stays resident outside XNU's memory window.
+ * loader_save_ctx() records the UEFI environment and returns 0. When the kernel is done it jumps to
+ * loader_return_stub (identity-mapped or MMU off) with x0 = PA of its log, x1 = length, x2 = reason
+ * (0 = orderly, 1 = early exception, then x3..x7 = ESR, ELR, FAR, LR, SP). The stub turns the MMU
+ * off, restores the environment and makes loader_save_ctx() return again with 1.
  *
- * The EL1 physical timer (CNTP_*) is deliberately left alone: the Qualcomm
- * hypervisor traps it. The CTX_CNTP_* slots are unused.
+ * The EL1 physical timer (CNTP_*) is left alone: the Qualcomm hypervisor traps it. The CTX_CNTP_*
+ * slots are unused.
  */
 enum {
 	CTX_TTBR0, CTX_TCR, CTX_MAIR, CTX_SCTLR, CTX_VBAR, CTX_CPACR, CTX_SP, CTX_SPSEL, CTX_DAIF,

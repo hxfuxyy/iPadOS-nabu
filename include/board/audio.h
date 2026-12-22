@@ -3,7 +3,8 @@
 
 #include <stdint.h>
 
-#define HAKIOS_AUDIO_DEVICE    "/dev/hakios-audio"
+#define HAKIOS_AUDIO_DEVICE     "/dev/hakios-audio"
+#define HAKIOS_USB_AUDIO_DEVICE "/dev/hakios-usb-audio"
 
 /* The one format: 16-bit signed little-endian samples, left then right. */
 #define HAKIOS_AUDIO_RATE      48000
@@ -37,6 +38,26 @@ struct hakios_audio_clock {
 _Static_assert(sizeof(struct hakios_audio_clock) == 24, "audio clock ioctl layout");
 #define HAKIOS_AUDIO_GET_CLOCK _IOR('r', 2, struct hakios_audio_clock)
 
+struct hakios_usb_audio_info {
+	uint32_t connected;
+	uint32_t generation;
+	uint32_t has_output;
+	uint32_t has_input;
+	uint32_t rate;
+	uint32_t out_channels;
+	uint32_t in_channels;
+	uint32_t vid_pid;
+	char name[64];
+};
+_Static_assert(sizeof(struct hakios_usb_audio_info) == 96, "usb audio info ioctl layout");
+#define HAKIOS_AUDIO_GET_USB_INFO _IOR('r', 3, struct hakios_usb_audio_info)
+
+struct hakios_audio_io {
+	uint32_t running;
+	uint32_t generation;
+};
+#define HAKIOS_AUDIO_SET_IO _IOW('r', 4, struct hakios_audio_io)
+
 #ifdef KERNEL
 #include <stdbool.h>
 
@@ -46,6 +67,7 @@ _Static_assert(sizeof(struct hakios_audio_clock) == 24, "audio clock ioctl layou
  */
 typedef uint32_t (*hakios_audio_sink_t)(const int16_t *frames, uint32_t count);
 typedef hakios_audio_sink_t hakios_audio_sink_fn;
+typedef uint32_t (*hakios_audio_source_t)(int16_t *frames, uint32_t max_frames);
 
 void hakios_audio_set_sink(const char *name, hakios_audio_sink_t sink);
 /* A clocked sink reports only successful playback completions. */
@@ -55,6 +77,12 @@ void hakios_audio_pop_sink(hakios_audio_sink_fn sink);
 void hakios_audio_period_complete(uint32_t frames);
 /* The volume Darwin has set last (HAKIOS_AUDIO_SET_VOLUME): false if it has set none; *generation counts the settings. */
 bool hakios_audio_volume(uint32_t *below, bool *muted, uint32_t *generation);
+void hakios_usb_audio_attach(const char *name, uint32_t vid_pid, uint32_t rate,
+    uint32_t out_channels, hakios_audio_sink_t out_sink,
+    uint32_t in_channels, hakios_audio_source_t in_source);
+void hakios_usb_audio_detach(hakios_audio_sink_t out_sink);
+void hakios_usb_audio_period_complete(hakios_audio_sink_t out_sink, uint32_t frames);
+bool hakios_usb_audio_volume(uint32_t *below, bool *muted, uint32_t *generation);
 void hakios_audio_init(void);
 void hakios_camera_init(void);         /* boot-arg cam=N: the phone's cameras (bsd/dev/board/camera.c) */
 void hakios_camera_quiesce(void);

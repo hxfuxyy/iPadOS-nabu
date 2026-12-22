@@ -1,670 +1,577 @@
+/*
+ * USB Mass Storage Bulk-Only Transport (BOT), SCSI transparent command builders/parsers,
+ * and MBR/GPT partition table parser.
+ * Pure C header — shared by drivers/board/usbhost.c and host unit tests.
+ */
 #ifndef HAKIOS_USB_MSC_H
 #define HAKIOS_USB_MSC_H
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
-#include "dwc3_sm8150.h"
+#include "xhci_usb.h"
 
-#define USB_MSC_CBW_SIGNATURE       0x43425355u
-#define USB_MSC_CSW_SIGNATURE       0x53425355u
-#define USB_MSC_CBW_LEN             31u
-#define USB_MSC_CSW_LEN             13u
-#define USB_MSC_CBW_FLAG_OUT        0x00u
-#define USB_MSC_CBW_FLAG_IN         0x80u
-#define USB_MSC_CSW_STATUS_PASSED   0x00u
-#define USB_MSC_CSW_STATUS_FAILED   0x01u
-#define USB_MSC_CSW_STATUS_PHASE_ERR 0x02u
+#define USB_MSC_CBW_SIGNATURE   0x43425355u /* "USBC" */
+#define USB_MSC_CSW_SIGNATURE   0x53425355u /* "USBS" */
+#define USB_MSC_CBW_FLAG_OUT    0x00u
+#define USB_MSC_CBW_FLAG_IN     0x80u
 
-#define USB_MSC_REQ_BOMSR           0xffu
-#define USB_MSC_REQ_GET_MAX_LUN     0xfeu
+#define USB_MSC_CSW_OK          0x00u
+#define USB_MSC_CSW_FAILED      0x01u
+#define USB_MSC_CSW_PHASE_ERR   0x02u
 
-#define SCSI_OP_TEST_UNIT_READY     0x00u
-#define SCSI_OP_REQUEST_SENSE       0x03u
-#define SCSI_OP_INQUIRY             0x12u
-#define SCSI_OP_READ_CAPACITY_10    0x25u
-#define SCSI_OP_READ_10             0x28u
-#define SCSI_OP_WRITE_10            0x2au
-#define SCSI_OP_SYNCHRONIZE_CACHE_10 0x35u
+#define USB_MSC_REQ_BOM_RESET   0xffu
+#define USB_MSC_REQ_GET_MAX_LUN 0xfeu
 
-#define SCSI_INQUIRY_LEN            36u
-#define SCSI_SENSE_LEN              18u
-#define SCSI_READ_CAPACITY_10_LEN   8u
-#define SCSI_SENSE_UNIT_ATTENTION   0x06u
-#define SCSI_SENSE_DATA_PROTECT     0x07u
+#define SCSI_OP_TEST_UNIT_READY 0x00u
+#define SCSI_OP_REQUEST_SENSE   0x03u
+#define SCSI_OP_INQUIRY         0x12u
+#define SCSI_OP_READ_CAP10      0x25u
+#define SCSI_OP_READ10          0x28u
+#define SCSI_OP_WRITE10         0x2au
+#define SCSI_OP_SYNC_CACHE10    0x35u
+#define SCSI_OP_READ16          0x88u
+#define SCSI_OP_WRITE16         0x8au
+#define SCSI_OP_SERVICE_ACT16   0x9eu
 
-struct usb_msc_cbw {
-	uint32_t tag;
-	uint32_t data_len;
-	uint8_t flags;
-	uint8_t lun;
-	uint8_t cdb_len;
-	uint8_t cdb[16];
+#define USB_MSC_BOT_ATTEMPTS 3u
+#define USB_MSC_PROBE_TIMEOUT_MS 16000u
+#define USB_MSC_IO_TIMEOUT_MS 10000u
+#define USB_MSC_PROBE_PHASE_MS 6000u
+#define USB_MSC_IO_PHASE_MS 5000u
+
+struct usb_msc_timeout {
+	uint64_t deadline;
+	unsigned phase_ms;
 };
 
-struct usb_msc_csw {
+static inline struct usb_msc_timeout
+usb_msc_timeout_start(uint64_t now, uint8_t opcode)
+{
+	bool probe = opcode == SCSI_OP_INQUIRY || opcode == SCSI_OP_TEST_UNIT_READY ||
+	    opcode == SCSI_OP_READ_CAP10 || opcode == SCSI_OP_SERVICE_ACT16;
+	return (struct usb_msc_timeout){
+		.deadline = now + (probe ? USB_MSC_PROBE_TIMEOUT_MS : USB_MSC_IO_TIMEOUT_MS) * 1000ULL,
+		.phase_ms = probe ? USB_MSC_PROBE_PHASE_MS : USB_MSC_IO_PHASE_MS,
+	};
+}
+
+static inline uint64_t
+usb_msc_phase_deadline(uint64_t now, uint64_t deadline, unsigned limit_ms)
+{
+	uint64_t limit = now + limit_ms * 1000ULL;
+	return limit < deadline ? limit : deadline;
+}
+
+enum usb_msc_bot_action {
+	USB_MSC_BOT_DONE,
+	USB_MSC_BOT_RESET,
+	USB_MSC_BOT_COMMAND,
+};
+
+static inline enum usb_msc_bot_action
+usb_msc_bot_next(unsigned round, bool connected, bool reset_needed, uint64_t now, uint64_t deadline)
+{
+	if (round >= USB_MSC_BOT_ATTEMPTS || !connected || now >= deadline) return USB_MSC_BOT_DONE;
+	return reset_needed ? USB_MSC_BOT_RESET : USB_MSC_BOT_COMMAND;
+}
+#define SCSI_SA_READ_CAP16      0x10u
+
+#define SCSI_SK_NO_SENSE        0x00u
+#define SCSI_SK_RECOVERED_ERR   0x01u
+#define SCSI_SK_NOT_READY       0x02u
+#define SCSI_SK_MEDIUM_ERR      0x03u
+#define SCSI_SK_HARDWARE_ERR    0x04u
+#define SCSI_SK_ILLEGAL_REQ     0x05u
+#define SCSI_SK_UNIT_ATTENTION  0x06u
+#define SCSI_SK_DATA_PROTECT    0x07u
+#define SCSI_SK_ABORTED_CMD     0x0bu
+
+#define SCSI_ASC_NOT_READY      0x04u
+#define SCSI_ASC_NO_MEDIUM      0x3au
+
+#define USB_MSC_MAX_PARTS       8u
+
+static inline unsigned
+usb_msc_publish_slice(unsigned index, unsigned part_count)
+{
+	return index == part_count ? 0u : index + 1u;
+}
+
+struct __attribute__((packed)) usb_msc_cbw {
+	uint32_t signature;
+	uint32_t tag;
+	uint32_t data_length;
+	uint8_t flags;
+	uint8_t lun;
+	uint8_t cb_length;
+	uint8_t cb[16];
+};
+_Static_assert(sizeof(struct usb_msc_cbw) == 31u, "USB MSC CBW must be 31 bytes");
+
+struct __attribute__((packed)) usb_msc_csw {
 	uint32_t signature;
 	uint32_t tag;
 	uint32_t data_residue;
 	uint8_t status;
 };
+_Static_assert(sizeof(struct usb_msc_csw) == 13u, "USB MSC CSW must be 13 bytes");
 
-struct usb_msc_inquiry {
-	uint8_t peripheral_type;
+struct usb_msc_inquiry_info {
+	uint8_t pdt;
 	bool removable;
 	char vendor[9];
 	char product[17];
-	char rev[5];
 };
 
-struct usb_msc_sense {
+struct usb_msc_sense_info {
+	uint8_t response_code;
 	uint8_t sense_key;
 	uint8_t asc;
 	uint8_t ascq;
 };
 
-struct usb_msc_dev {
-	struct xhci_ctrl *ctrl;
-	uint8_t iface_num;
-	uint8_t lun;
-	uint8_t max_lun;
-	uint32_t next_tag;
-	uint32_t block_size;
-	uint64_t block_count;
-	bool ready;
-	bool read_only;
-	struct usb_msc_inquiry inquiry;
-	struct usb_msc_sense last_sense;
+enum usb_msc_sense_action {
+	USB_MSC_SENSE_OK = 0,
+	USB_MSC_SENSE_RETRY_IMMEDIATE,
+	USB_MSC_SENSE_RETRY_DELAY,
+	USB_MSC_SENSE_NO_MEDIA,
+	USB_MSC_SENSE_FATAL,
 };
 
-static inline void
-usb_msc_put_le32(uint8_t *p, uint32_t v)
+struct usb_msc_partition {
+	uint64_t start_lba;
+	uint64_t num_blocks;
+	uint8_t mbr_type;
+};
+
+static inline uint16_t
+usb_msc_le16(const uint8_t *p)
 {
-	p[0] = (uint8_t)(v & 0xffu);
-	p[1] = (uint8_t)((v >> 8) & 0xffu);
-	p[2] = (uint8_t)((v >> 16) & 0xffu);
-	p[3] = (uint8_t)((v >> 24) & 0xffu);
+	return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
 }
 
 static inline uint32_t
-usb_msc_get_le32(const uint8_t *p)
+usb_msc_le32(const uint8_t *p)
 {
 	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
 	    ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-static inline void
-usb_msc_put_be16(uint8_t *p, uint16_t v)
+static inline uint64_t
+usb_msc_le64(const uint8_t *p)
 {
-	p[0] = (uint8_t)((v >> 8) & 0xffu);
-	p[1] = (uint8_t)(v & 0xffu);
-}
-
-static inline void
-usb_msc_put_be32(uint8_t *p, uint32_t v)
-{
-	p[0] = (uint8_t)((v >> 24) & 0xffu);
-	p[1] = (uint8_t)((v >> 16) & 0xffu);
-	p[2] = (uint8_t)((v >> 8) & 0xffu);
-	p[3] = (uint8_t)(v & 0xffu);
+	return (uint64_t)usb_msc_le32(p) | ((uint64_t)usb_msc_le32(p + 4) << 32);
 }
 
 static inline uint32_t
-usb_msc_get_be32(const uint8_t *p)
+usb_msc_be32(const uint8_t *p)
 {
 	return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
 	    ((uint32_t)p[2] << 8) | (uint32_t)p[3];
 }
 
-static inline bool
-usb_msc_encode_cbw(const struct usb_msc_cbw *cbw, uint8_t out[USB_MSC_CBW_LEN])
+static inline uint64_t
+usb_msc_be64(const uint8_t *p)
 {
-	if (cbw == NULL || out == NULL || cbw->cdb_len == 0 || cbw->cdb_len > 16u ||
-	    cbw->lun > 15u) {
+	return ((uint64_t)usb_msc_be32(p) << 32) | (uint64_t)usb_msc_be32(p + 4);
+}
+
+static inline struct xhci_trb
+xhci_trb_msc_bom_reset(uint8_t iface)
+{
+	return xhci_trb_setup_stage(0x21u, USB_MSC_REQ_BOM_RESET, 0u, iface, 0u,
+	    XHCI_TRB_TRT_NO_DATA);
+}
+
+static inline struct xhci_trb
+xhci_trb_msc_get_max_lun(uint8_t iface)
+{
+	return xhci_trb_setup_stage(0xa1u, USB_MSC_REQ_GET_MAX_LUN, 0u, iface, 1u,
+	    XHCI_TRB_TRT_IN_DATA);
+}
+
+static inline bool
+usb_msc_reset_requests(uint8_t iface, uint8_t bulk_in, uint8_t bulk_out, uint64_t deadline,
+    bool (*request)(void *, struct xhci_trb, uint64_t), void (*settle)(void), void *ctx)
+{
+	if (!request(ctx, xhci_trb_msc_bom_reset(iface), deadline)) return false;
+	settle();
+	return request(ctx, xhci_trb_clear_ep_halt(bulk_in), deadline) &&
+	    request(ctx, xhci_trb_clear_ep_halt(bulk_out), deadline);
+}
+
+static inline void
+usb_msc_build_cbw(struct usb_msc_cbw *cbw, uint32_t tag, uint32_t data_len,
+    bool dir_in, uint8_t lun, const uint8_t *cdb, uint8_t cdb_len)
+{
+	memset(cbw, 0, sizeof(*cbw));
+	cbw->signature = USB_MSC_CBW_SIGNATURE;
+	cbw->tag = tag;
+	cbw->data_length = data_len;
+	cbw->flags = dir_in ? USB_MSC_CBW_FLAG_IN : USB_MSC_CBW_FLAG_OUT;
+	cbw->lun = lun & 0x0fu;
+	if (cdb_len > 16u) {
+		cdb_len = 16u;
+	}
+	cbw->cb_length = cdb_len;
+	if (cdb != NULL && cdb_len > 0) {
+		memcpy(cbw->cb, cdb, cdb_len);
+	}
+}
+
+static inline bool
+usb_msc_csw_valid(const struct usb_msc_csw *csw, uint32_t expected_tag, uint32_t data_len)
+{
+	if (csw == NULL) {
 		return false;
 	}
-	usb_msc_put_le32(out + 0u, USB_MSC_CBW_SIGNATURE);
-	usb_msc_put_le32(out + 4u, cbw->tag);
-	usb_msc_put_le32(out + 8u, cbw->data_len);
-	out[12] = cbw->flags;
-	out[13] = cbw->lun & 0x0fu;
-	out[14] = cbw->cdb_len & 0x1fu;
-	for (uint8_t i = 0; i < 16u; i++) {
-		out[15u + i] = i < cbw->cdb_len ? cbw->cdb[i] : 0u;
+	if (csw->signature != USB_MSC_CSW_SIGNATURE || csw->tag != expected_tag) {
+		return false;
+	}
+	if (csw->status > USB_MSC_CSW_PHASE_ERR) {
+		return false;
+	}
+	if (csw->data_residue > data_len) {
+		return false;
 	}
 	return true;
 }
 
-static inline bool
-usb_msc_decode_csw(const uint8_t in[USB_MSC_CSW_LEN], struct usb_msc_csw *out)
-{
-	if (in == NULL || out == NULL) {
-		return false;
-	}
-	uint32_t sig = usb_msc_get_le32(in + 0u);
-	if (sig != USB_MSC_CSW_SIGNATURE) {
-		return false;
-	}
-	out->signature = sig;
-	out->tag = usb_msc_get_le32(in + 4u);
-	out->data_residue = usb_msc_get_le32(in + 8u);
-	out->status = in[12];
-	return out->status <= USB_MSC_CSW_STATUS_PHASE_ERR;
-}
-
 static inline uint8_t
-usb_msc_cdb_test_unit_ready(uint8_t cdb[16])
+scsi_cdb_inquiry(uint8_t cdb[16], uint8_t alloc_len)
 {
-	xhci_zero_mem(cdb, 16u);
-	cdb[0] = SCSI_OP_TEST_UNIT_READY;
-	return 6u;
-}
-
-static inline uint8_t
-usb_msc_cdb_request_sense(uint8_t cdb[16], uint8_t alloc_len)
-{
-	xhci_zero_mem(cdb, 16u);
-	cdb[0] = SCSI_OP_REQUEST_SENSE;
-	cdb[4] = alloc_len;
-	return 6u;
-}
-
-static inline uint8_t
-usb_msc_cdb_inquiry(uint8_t cdb[16], uint8_t alloc_len)
-{
-	xhci_zero_mem(cdb, 16u);
+	memset(cdb, 0, 16u);
 	cdb[0] = SCSI_OP_INQUIRY;
 	cdb[4] = alloc_len;
 	return 6u;
 }
 
 static inline uint8_t
-usb_msc_cdb_read_capacity_10(uint8_t cdb[16])
+scsi_cdb_test_unit_ready(uint8_t cdb[16])
 {
-	xhci_zero_mem(cdb, 16u);
-	cdb[0] = SCSI_OP_READ_CAPACITY_10;
+	memset(cdb, 0, 16u);
+	cdb[0] = SCSI_OP_TEST_UNIT_READY;
+	return 6u;
+}
+
+static inline uint8_t
+scsi_cdb_request_sense(uint8_t cdb[16], uint8_t alloc_len)
+{
+	memset(cdb, 0, 16u);
+	cdb[0] = SCSI_OP_REQUEST_SENSE;
+	cdb[4] = alloc_len;
+	return 6u;
+}
+
+static inline uint8_t
+scsi_cdb_read_capacity10(uint8_t cdb[16])
+{
+	memset(cdb, 0, 16u);
+	cdb[0] = SCSI_OP_READ_CAP10;
 	return 10u;
 }
 
 static inline uint8_t
-usb_msc_cdb_read_10(uint8_t cdb[16], uint32_t lba, uint16_t blocks)
+scsi_cdb_read_capacity16(uint8_t cdb[16], uint32_t alloc_len)
 {
-	xhci_zero_mem(cdb, 16u);
-	cdb[0] = SCSI_OP_READ_10;
-	usb_msc_put_be32(cdb + 2u, lba);
-	usb_msc_put_be16(cdb + 7u, blocks);
+	memset(cdb, 0, 16u);
+	cdb[0] = SCSI_OP_SERVICE_ACT16;
+	cdb[1] = SCSI_SA_READ_CAP16;
+	cdb[10] = (uint8_t)(alloc_len >> 24);
+	cdb[11] = (uint8_t)(alloc_len >> 16);
+	cdb[12] = (uint8_t)(alloc_len >> 8);
+	cdb[13] = (uint8_t)alloc_len;
+	return 16u;
+}
+
+static inline uint8_t
+scsi_cdb_rw10(uint8_t cdb[16], bool is_write, uint32_t lba, uint16_t blocks)
+{
+	memset(cdb, 0, 16u);
+	cdb[0] = is_write ? SCSI_OP_WRITE10 : SCSI_OP_READ10;
+	cdb[2] = (uint8_t)(lba >> 24);
+	cdb[3] = (uint8_t)(lba >> 16);
+	cdb[4] = (uint8_t)(lba >> 8);
+	cdb[5] = (uint8_t)lba;
+	cdb[7] = (uint8_t)(blocks >> 8);
+	cdb[8] = (uint8_t)blocks;
 	return 10u;
 }
 
 static inline uint8_t
-usb_msc_cdb_write_10(uint8_t cdb[16], uint32_t lba, uint16_t blocks)
+scsi_cdb_rw16(uint8_t cdb[16], bool is_write, uint64_t lba, uint32_t blocks)
 {
-	xhci_zero_mem(cdb, 16u);
-	cdb[0] = SCSI_OP_WRITE_10;
-	usb_msc_put_be32(cdb + 2u, lba);
-	usb_msc_put_be16(cdb + 7u, blocks);
-	return 10u;
+	memset(cdb, 0, 16u);
+	cdb[0] = is_write ? SCSI_OP_WRITE16 : SCSI_OP_READ16;
+	cdb[2] = (uint8_t)(lba >> 56);
+	cdb[3] = (uint8_t)(lba >> 48);
+	cdb[4] = (uint8_t)(lba >> 40);
+	cdb[5] = (uint8_t)(lba >> 32);
+	cdb[6] = (uint8_t)(lba >> 24);
+	cdb[7] = (uint8_t)(lba >> 16);
+	cdb[8] = (uint8_t)(lba >> 8);
+	cdb[9] = (uint8_t)lba;
+	cdb[10] = (uint8_t)(blocks >> 24);
+	cdb[11] = (uint8_t)(blocks >> 16);
+	cdb[12] = (uint8_t)(blocks >> 8);
+	cdb[13] = (uint8_t)blocks;
+	return 16u;
 }
 
 static inline uint8_t
-usb_msc_cdb_sync_cache_10(uint8_t cdb[16])
+scsi_cdb_sync_cache10(uint8_t cdb[16])
 {
-	xhci_zero_mem(cdb, 16u);
-	cdb[0] = SCSI_OP_SYNCHRONIZE_CACHE_10;
+	memset(cdb, 0, 16u);
+	cdb[0] = SCSI_OP_SYNC_CACHE10;
 	return 10u;
 }
 
 static inline void
-usb_msc_copy_ascii(char *dst, const uint8_t *src, size_t len)
+scsi_trim_ascii(const uint8_t *src, size_t n, char *dst)
 {
+	size_t len = n;
+	while (len > 0 && (src[len - 1u] == ' ' || src[len - 1u] == '\0')) {
+		len--;
+	}
 	for (size_t i = 0; i < len; i++) {
 		uint8_t c = src[i];
-		dst[i] = (c >= 0x20u && c <= 0x7eu) ? (char)c : ' ';
+		dst[i] = (c >= 0x20u && c < 0x7fu) ? (char)c : ' ';
 	}
-	size_t end = len;
-	while (end > 0 && dst[end - 1u] == ' ') {
-		end--;
-	}
-	dst[end] = '\0';
+	dst[len] = '\0';
 }
 
 static inline bool
-usb_msc_parse_inquiry(const uint8_t *buf, size_t len, struct usb_msc_inquiry *out)
+scsi_parse_inquiry(const uint8_t *buf, size_t len, struct usb_msc_inquiry_info *out)
 {
-	if (buf == NULL || out == NULL || len < SCSI_INQUIRY_LEN) {
+	if (buf == NULL || out == NULL || len < 36u) {
 		return false;
 	}
-	out->peripheral_type = buf[0] & 0x1fu;
+	memset(out, 0, sizeof(*out));
+	out->pdt = buf[0] & 0x1fu;
 	out->removable = (buf[1] & 0x80u) != 0;
-	usb_msc_copy_ascii(out->vendor, buf + 8u, 8u);
-	usb_msc_copy_ascii(out->product, buf + 16u, 16u);
-	usb_msc_copy_ascii(out->rev, buf + 32u, 4u);
+	scsi_trim_ascii(buf + 8, 8u, out->vendor);
+	scsi_trim_ascii(buf + 16, 16u, out->product);
 	return true;
 }
 
 static inline bool
-usb_msc_parse_read_capacity_10(const uint8_t *buf, size_t len,
-    uint64_t *block_count_out, uint32_t *block_size_out)
+scsi_parse_sense(const uint8_t *buf, size_t len, struct usb_msc_sense_info *out)
 {
-	if (buf == NULL || block_count_out == NULL || block_size_out == NULL ||
-	    len < SCSI_READ_CAPACITY_10_LEN) {
+	if (buf == NULL || out == NULL || len < 8u) {
 		return false;
 	}
-	uint32_t last_lba = usb_msc_get_be32(buf + 0u);
-	uint32_t bsize = usb_msc_get_be32(buf + 4u);
-	if (bsize < 512u || (bsize & (bsize - 1u)) != 0 || bsize > XHCI_BULK_BUF_SIZE) {
-		return false;
-	}
-	*block_count_out = (uint64_t)last_lba + 1ULL;
-	*block_size_out = bsize;
-	return true;
-}
-
-static inline bool
-usb_msc_parse_sense(const uint8_t *buf, size_t len, struct usb_msc_sense *out)
-{
-	if (buf == NULL || out == NULL || len < SCSI_SENSE_LEN) {
-		return false;
-	}
-	out->sense_key = buf[2] & 0x0fu;
-	out->asc = buf[12];
-	out->ascq = buf[13];
-	return true;
-}
-
-static inline struct xhci_trb
-xhci_trb_msc_bomsr(uint8_t iface_num)
-{
-	return xhci_trb_setup_stage(0x21u, USB_MSC_REQ_BOMSR, 0u, iface_num, 0u,
-	    XHCI_TRB_TRT_NO_DATA);
-}
-
-static inline struct xhci_trb
-xhci_trb_msc_get_max_lun(uint8_t iface_num)
-{
-	return xhci_trb_setup_stage(0xa1u, USB_MSC_REQ_GET_MAX_LUN, 0u, iface_num, 1u,
-	    XHCI_TRB_TRT_IN_DATA);
-}
-
-static inline bool
-usb_msc_reset_recovery(struct usb_msc_dev *dev, unsigned max_polls)
-{
-	if (dev == NULL || dev->ctrl == NULL || !dev->ctrl->bulk_configured) {
-		return false;
-	}
-	struct xhci_ctrl *ctrl = dev->ctrl;
-	uint8_t comp = 0;
-	bool ok = xhci_control_no_data(ctrl, ctrl->bulk_slot_id,
-	    xhci_trb_msc_bomsr(dev->iface_num), max_polls, &comp);
-	if (!xhci_reset_endpoint_halt(ctrl, ctrl->bulk_slot_id, ctrl->bulk_in_dci,
-	    ctrl->bulk_in_ep_addr, &ctrl->bulk_in_ring, max_polls, &comp)) {
-		ok = false;
-	}
-	if (!xhci_reset_endpoint_halt(ctrl, ctrl->bulk_slot_id, ctrl->bulk_out_dci,
-	    ctrl->bulk_out_ep_addr, &ctrl->bulk_out_ring, max_polls, &comp)) {
-		ok = false;
-	}
-	return ok;
-}
-
-static inline bool
-usb_msc_bot_command(struct usb_msc_dev *dev, const uint8_t *cdb, uint8_t cdb_len,
-    bool dir_in, void *data, uint32_t data_len, unsigned max_polls,
-    uint32_t *actual_out, uint8_t *csw_status_out)
-{
-	if (actual_out != NULL) {
-		*actual_out = 0;
-	}
-	if (csw_status_out != NULL) {
-		*csw_status_out = USB_MSC_CSW_STATUS_PHASE_ERR;
-	}
-	if (dev == NULL || dev->ctrl == NULL || !dev->ctrl->running ||
-	    !dev->ctrl->bulk_configured || cdb == NULL || cdb_len == 0 || cdb_len > 16u ||
-	    (data_len > 0 && data == NULL) || data_len > XHCI_BULK_BUF_SIZE) {
-		return false;
-	}
-	struct xhci_ctrl *ctrl = dev->ctrl;
-	dev->next_tag++;
-	if (dev->next_tag == 0) {
-		dev->next_tag = 1u;
-	}
-	struct usb_msc_cbw cbw = {
-		.tag = dev->next_tag,
-		.data_len = data_len,
-		.flags = (data_len > 0 && dir_in) ? USB_MSC_CBW_FLAG_IN : USB_MSC_CBW_FLAG_OUT,
-		.lun = dev->lun,
-		.cdb_len = cdb_len,
-	};
-	for (uint8_t i = 0; i < cdb_len; i++) {
-		cbw.cdb[i] = cdb[i];
-	}
-	uint8_t cbw_buf[USB_MSC_CBW_LEN];
-	if (!usb_msc_encode_cbw(&cbw, cbw_buf)) {
-		return false;
-	}
-
-	uint32_t xfer_actual = 0;
-	uint8_t comp = 0;
-	if (!xhci_bulk_transfer(ctrl, false, cbw_buf, USB_MSC_CBW_LEN, max_polls,
-	    &xfer_actual, &comp)) {
-		if (comp == XHCI_TRB_COMP_STALL) {
-			(void)usb_msc_reset_recovery(dev, max_polls);
+	uint8_t code = buf[0] & 0x7fu;
+	memset(out, 0, sizeof(*out));
+	out->response_code = code;
+	if (code == 0x70u || code == 0x71u) {
+		out->sense_key = buf[2] & 0x0fu;
+		if (len >= 13u && buf[7] >= 5u) {
+			out->asc = buf[12];
 		}
-		return false;
-	}
-
-	uint32_t data_actual = 0;
-	if (data_len > 0) {
-		if (!xhci_bulk_transfer(ctrl, dir_in, data, data_len, max_polls,
-		    &data_actual, &comp)) {
-			if (comp == XHCI_TRB_COMP_STALL) {
-				uint8_t dci = dir_in ? ctrl->bulk_in_dci : ctrl->bulk_out_dci;
-				uint8_t ep = dir_in ? ctrl->bulk_in_ep_addr : ctrl->bulk_out_ep_addr;
-				struct xhci_ring *ring = dir_in ? &ctrl->bulk_in_ring : &ctrl->bulk_out_ring;
-				if (!xhci_reset_endpoint_halt(ctrl, ctrl->bulk_slot_id, dci, ep,
-				    ring, max_polls, &comp)) {
-					(void)usb_msc_reset_recovery(dev, max_polls);
-					return false;
-				}
-			} else {
-				return false;
-			}
+		if (len >= 14u && buf[7] >= 6u) {
+			out->ascq = buf[13];
 		}
-	}
-
-	uint8_t csw_buf[USB_MSC_CSW_LEN] = {0};
-	uint32_t csw_actual = 0;
-	if (!xhci_bulk_transfer(ctrl, true, csw_buf, USB_MSC_CSW_LEN, max_polls,
-	    &csw_actual, &comp)) {
-		if (comp == XHCI_TRB_COMP_STALL) {
-			if (!xhci_reset_endpoint_halt(ctrl, ctrl->bulk_slot_id, ctrl->bulk_in_dci,
-			    ctrl->bulk_in_ep_addr, &ctrl->bulk_in_ring, max_polls, &comp) ||
-			    !xhci_bulk_transfer(ctrl, true, csw_buf, USB_MSC_CSW_LEN, max_polls,
-			    &csw_actual, &comp)) {
-				(void)usb_msc_reset_recovery(dev, max_polls);
-				return false;
-			}
-		} else {
-			return false;
-		}
-	}
-
-	struct usb_msc_csw csw;
-	if (csw_actual != USB_MSC_CSW_LEN || !usb_msc_decode_csw(csw_buf, &csw) ||
-	    csw.tag != cbw.tag) {
-		(void)usb_msc_reset_recovery(dev, max_polls);
-		return false;
-	}
-	if (csw_status_out != NULL) {
-		*csw_status_out = csw.status;
-	}
-	if (actual_out != NULL) {
-		*actual_out = data_actual;
-	}
-	if (csw.status == USB_MSC_CSW_STATUS_PHASE_ERR) {
-		(void)usb_msc_reset_recovery(dev, max_polls);
-		return false;
-	}
-	return csw.status == USB_MSC_CSW_STATUS_PASSED;
-}
-
-static inline uint8_t
-usb_msc_get_max_lun(struct usb_msc_dev *dev, unsigned max_polls)
-{
-	if (dev == NULL || dev->ctrl == NULL || !dev->ctrl->running || !dev->ctrl->bulk_configured) {
-		return 0u;
-	}
-	uint8_t comp = 0;
-	if (xhci_control_in(dev->ctrl, dev->ctrl->bulk_slot_id,
-	    xhci_trb_msc_get_max_lun(dev->iface_num), 1u, max_polls, &comp)) {
-		uint8_t max_lun = dev->ctrl->xfer_buf[0];
-		return max_lun <= 15u ? max_lun : 0u;
-	}
-	return 0u;
-}
-
-static inline bool
-usb_msc_request_sense(struct usb_msc_dev *dev, unsigned max_polls, struct usb_msc_sense *out)
-{
-	uint8_t cdb[16];
-	uint8_t cdb_len = usb_msc_cdb_request_sense(cdb, SCSI_SENSE_LEN);
-	uint8_t buf[SCSI_SENSE_LEN] = {0};
-	uint32_t actual = 0;
-	uint8_t status = 0;
-	if (!usb_msc_bot_command(dev, cdb, cdb_len, true, buf, sizeof(buf),
-	    max_polls, &actual, &status) || actual < SCSI_SENSE_LEN) {
-		return false;
-	}
-	struct usb_msc_sense sense;
-	if (!usb_msc_parse_sense(buf, actual, &sense)) {
-		return false;
-	}
-	dev->last_sense = sense;
-	if (out != NULL) {
-		*out = sense;
-	}
-	return true;
-}
-
-static inline bool
-usb_msc_inquiry(struct usb_msc_dev *dev, unsigned max_polls, struct usb_msc_inquiry *out)
-{
-	uint8_t cdb[16];
-	uint8_t cdb_len = usb_msc_cdb_inquiry(cdb, SCSI_INQUIRY_LEN);
-	uint8_t buf[SCSI_INQUIRY_LEN] = {0};
-	uint32_t actual = 0;
-	uint8_t status = 0;
-	if (!usb_msc_bot_command(dev, cdb, cdb_len, true, buf, sizeof(buf),
-	    max_polls, &actual, &status) || actual < SCSI_INQUIRY_LEN) {
-		return false;
-	}
-	struct usb_msc_inquiry inq;
-	if (!usb_msc_parse_inquiry(buf, actual, &inq)) {
-		return false;
-	}
-	dev->inquiry = inq;
-	if (out != NULL) {
-		*out = inq;
-	}
-	return true;
-}
-
-static inline bool
-usb_msc_test_unit_ready(struct usb_msc_dev *dev, unsigned max_polls)
-{
-	uint8_t cdb[16];
-	uint8_t cdb_len = usb_msc_cdb_test_unit_ready(cdb);
-	uint8_t status = 0;
-	if (usb_msc_bot_command(dev, cdb, cdb_len, false, NULL, 0u, max_polls, NULL, &status)) {
 		return true;
 	}
-	if (status == USB_MSC_CSW_STATUS_FAILED) {
-		(void)usb_msc_request_sense(dev, max_polls, NULL);
+	if (code == 0x72u || code == 0x73u) {
+		out->sense_key = buf[1] & 0x0fu;
+		out->asc = buf[2];
+		out->ascq = buf[3];
+		return true;
 	}
 	return false;
 }
 
-static inline bool
-usb_msc_read_capacity_10(struct usb_msc_dev *dev, unsigned max_polls,
-    uint64_t *blocks_out, uint32_t *bsize_out)
+static inline enum usb_msc_sense_action
+scsi_classify_sense(const struct usb_msc_sense_info *s)
 {
-	uint8_t cdb[16];
-	uint8_t cdb_len = usb_msc_cdb_read_capacity_10(cdb);
-	uint8_t buf[SCSI_READ_CAPACITY_10_LEN] = {0};
-	uint32_t actual = 0;
-	uint8_t status = 0;
-	if (!usb_msc_bot_command(dev, cdb, cdb_len, true, buf, sizeof(buf),
-	    max_polls, &actual, &status)) {
-		if (status == USB_MSC_CSW_STATUS_FAILED) {
-			(void)usb_msc_request_sense(dev, max_polls, NULL);
+	if (s == NULL) {
+		return USB_MSC_SENSE_FATAL;
+	}
+	switch (s->sense_key) {
+	case SCSI_SK_NO_SENSE:
+	case SCSI_SK_RECOVERED_ERR:
+		return USB_MSC_SENSE_OK;
+	case SCSI_SK_UNIT_ATTENTION:
+	case SCSI_SK_ABORTED_CMD:
+		return USB_MSC_SENSE_RETRY_IMMEDIATE;
+	case SCSI_SK_NOT_READY:
+		if (s->asc == SCSI_ASC_NO_MEDIUM) {
+			return USB_MSC_SENSE_NO_MEDIA;
 		}
+		return USB_MSC_SENSE_RETRY_DELAY;
+	case SCSI_SK_ILLEGAL_REQ:
+	case SCSI_SK_DATA_PROTECT:
+	case SCSI_SK_MEDIUM_ERR:
+	case SCSI_SK_HARDWARE_ERR:
+	default:
+		return USB_MSC_SENSE_FATAL;
+	}
+}
+
+/*
+ * Parse 8-byte READ CAPACITY(10) response.
+ * Sets *needs_cap16 = true if last_lba == 0xffffffff (capacity > 2 TiB).
+ */
+static inline bool
+scsi_parse_read_capacity10(const uint8_t buf[8], uint64_t *num_blocks, uint32_t *block_size,
+    bool *needs_cap16)
+{
+	if (buf == NULL || num_blocks == NULL || block_size == NULL) {
 		return false;
 	}
-	uint64_t blocks = 0;
-	uint32_t bsize = 0;
-	if (!usb_msc_parse_read_capacity_10(buf, actual, &blocks, &bsize)) {
+	uint32_t last_lba = usb_msc_be32(buf);
+	uint32_t bsize = usb_msc_be32(buf + 4);
+	if (needs_cap16 != NULL) {
+		*needs_cap16 = (last_lba == 0xffffffffu);
+	}
+	if (bsize < 512u || bsize > 65536u || (bsize & (bsize - 1u)) != 0) {
 		return false;
 	}
-	dev->block_count = blocks;
-	dev->block_size = bsize;
-	if (blocks_out != NULL) {
-		*blocks_out = blocks;
-	}
-	if (bsize_out != NULL) {
-		*bsize_out = bsize;
-	}
+	*num_blocks = (uint64_t)last_lba + 1ull;
+	*block_size = bsize;
 	return true;
 }
 
 static inline bool
-usb_msc_read_10(struct usb_msc_dev *dev, uint32_t lba, uint16_t blocks,
-    void *dst, unsigned max_polls)
+scsi_parse_read_capacity16(const uint8_t buf[32], uint64_t *num_blocks, uint32_t *block_size)
 {
-	if (dev == NULL || !dev->ready || dev->block_size == 0 || dst == NULL || blocks == 0) {
+	if (buf == NULL || num_blocks == NULL || block_size == NULL) {
 		return false;
 	}
-	if ((uint64_t)lba >= dev->block_count || (uint64_t)blocks > dev->block_count - lba) {
+	uint64_t last_lba = usb_msc_be64(buf);
+	uint32_t bsize = usb_msc_be32(buf + 8);
+	if (last_lba == UINT64_MAX || bsize < 512u || bsize > 65536u || (bsize & (bsize - 1u)) != 0) {
 		return false;
 	}
-	uint32_t max_blocks = XHCI_BULK_BUF_SIZE / dev->block_size;
-	if (max_blocks == 0) {
-		return false;
-	}
-	uint8_t *out = (uint8_t *)dst;
-	uint32_t cur_lba = lba;
-	uint16_t rem = blocks;
+	*num_blocks = last_lba + 1ull;
+	*block_size = bsize;
+	return true;
+}
 
-	while (rem > 0) {
-		uint16_t take = rem > max_blocks ? (uint16_t)max_blocks : rem;
-		uint32_t bytes = (uint32_t)take * dev->block_size;
-		uint8_t cdb[16];
-		uint8_t cdb_len = usb_msc_cdb_read_10(cdb, cur_lba, take);
-		uint32_t actual = 0;
-		uint8_t status = 0;
-		bool ok = usb_msc_bot_command(dev, cdb, cdb_len, true, out, bytes,
-		    max_polls, &actual, &status);
-		if (!ok && status == USB_MSC_CSW_STATUS_FAILED) {
-			struct usb_msc_sense sense = {0};
-			if (usb_msc_request_sense(dev, max_polls, &sense) &&
-			    sense.sense_key == SCSI_SENSE_UNIT_ATTENTION) {
-				ok = usb_msc_bot_command(dev, cdb, cdb_len, true, out, bytes,
-				    max_polls, &actual, &status);
+/*
+ * Parse a 512-byte MBR sector.
+ * Sets *is_gpt = true when a protective GPT entry (type 0xEE) is found.
+ */
+static inline size_t
+usb_msc_parse_mbr(const uint8_t sector[512], uint64_t disk_blocks,
+    struct usb_msc_partition *out, size_t max_out, bool *is_gpt)
+{
+	if (is_gpt != NULL) {
+		*is_gpt = false;
+	}
+	if (sector == NULL || out == NULL || max_out == 0 || disk_blocks == 0) {
+		return 0;
+	}
+	if (sector[510] != 0x55u || sector[511] != 0xaau) {
+		return 0;
+	}
+	/* Reject superfloppy FAT/exFAT VBRs whose boot sector also ends in 55 AA. */
+	if ((sector[0] == 0xebu || sector[0] == 0xe9u) &&
+	    (memcmp(sector + 54, "FAT", 3) == 0 || memcmp(sector + 82, "FAT32", 5) == 0 ||
+	    memcmp(sector + 3, "EXFAT   ", 8) == 0 || memcmp(sector + 3, "NTFS    ", 8) == 0)) {
+		return 0;
+	}
+	size_t count = 0;
+	for (unsigned i = 0; i < 4u; i++) {
+		const uint8_t *e = sector + 446u + i * 16u;
+		uint8_t boot = e[0];
+		uint8_t ptype = e[4];
+		uint32_t start = usb_msc_le32(e + 8);
+		uint32_t len = usb_msc_le32(e + 12);
+		if (boot != 0x00u && boot != 0x80u) {
+			return 0; /* Invalid boot flag -> not an MBR partition table. */
+		}
+		if (ptype == 0u || len == 0u) {
+			continue;
+		}
+		if (ptype == 0xeeu) {
+			if (is_gpt != NULL) {
+				*is_gpt = true;
 			}
+			return 0;
 		}
-		if (!ok || actual != bytes) {
-			return false;
+		if (start == 0u || (uint64_t)start >= disk_blocks ||
+		    (uint64_t)len > disk_blocks - (uint64_t)start) {
+			continue;
 		}
-		cur_lba += take;
-		out += bytes;
-		rem = (uint16_t)(rem - take);
+		if (count < max_out) {
+			out[count].start_lba = start;
+			out[count].num_blocks = len;
+			out[count].mbr_type = ptype;
+			count++;
+		}
 	}
+	return count;
+}
+
+/*
+ * Parse a GPT header (LBA 1) and extract partition table location, entry count, and entry size.
+ */
+static inline bool
+usb_msc_parse_gpt_header(const uint8_t *hdr, size_t hdr_len, uint64_t disk_blocks,
+    uint64_t *entries_lba, uint32_t *entry_count, uint32_t *entry_size)
+{
+	if (hdr == NULL || hdr_len < 92u || entries_lba == NULL ||
+	    entry_count == NULL || entry_size == NULL) {
+		return false;
+	}
+	if (memcmp(hdr, "EFI PART", 8) != 0) {
+		return false;
+	}
+	uint32_t hsize = usb_msc_le32(hdr + 12);
+	uint64_t elba = usb_msc_le64(hdr + 72);
+	uint32_t ecount = usb_msc_le32(hdr + 80);
+	uint32_t esize = usb_msc_le32(hdr + 84);
+	if (hsize < 92u || esize < 128u || esize > 1024u || (esize & (esize - 1u)) != 0 ||
+	    ecount == 0 || ecount > 1024u || elba == 0 || elba >= disk_blocks) {
+		return false;
+	}
+	*entries_lba = elba;
+	*entry_count = ecount;
+	*entry_size = esize;
 	return true;
 }
 
-static inline bool
-usb_msc_write_10(struct usb_msc_dev *dev, uint32_t lba, uint16_t blocks,
-    const void *src, unsigned max_polls)
+static inline size_t
+usb_msc_parse_gpt_entries(const uint8_t *entries, size_t entries_bytes, uint32_t entry_count,
+    uint32_t entry_size, uint64_t disk_blocks, struct usb_msc_partition *out, size_t max_out)
 {
-	if (dev == NULL || !dev->ready || dev->read_only || dev->block_size == 0 ||
-	    src == NULL || blocks == 0) {
-		return false;
+	if (entries == NULL || out == NULL || max_out == 0 || entry_size < 128u) {
+		return 0;
 	}
-	if ((uint64_t)lba >= dev->block_count || (uint64_t)blocks > dev->block_count - lba) {
-		return false;
-	}
-	uint32_t max_blocks = XHCI_BULK_BUF_SIZE / dev->block_size;
-	if (max_blocks == 0) {
-		return false;
-	}
-	const uint8_t *in = (const uint8_t *)src;
-	uint32_t cur_lba = lba;
-	uint16_t rem = blocks;
-
-	while (rem > 0) {
-		uint16_t take = rem > max_blocks ? (uint16_t)max_blocks : rem;
-		uint32_t bytes = (uint32_t)take * dev->block_size;
-		uint8_t cdb[16];
-		uint8_t cdb_len = usb_msc_cdb_write_10(cdb, cur_lba, take);
-		uint32_t actual = 0;
-		uint8_t status = 0;
-		bool ok = usb_msc_bot_command(dev, cdb, cdb_len, false, (void *)(uintptr_t)in,
-		    bytes, max_polls, &actual, &status);
-		if (!ok && status == USB_MSC_CSW_STATUS_FAILED) {
-			struct usb_msc_sense sense = {0};
-			if (usb_msc_request_sense(dev, max_polls, &sense)) {
-				if (sense.sense_key == SCSI_SENSE_DATA_PROTECT) {
-					dev->read_only = true;
-					return false;
-				}
-				if (sense.sense_key == SCSI_SENSE_UNIT_ATTENTION) {
-					ok = usb_msc_bot_command(dev, cdb, cdb_len, false,
-					    (void *)(uintptr_t)in, bytes, max_polls, &actual, &status);
-				}
-			}
-		}
-		if (!ok || actual != bytes) {
-			return false;
-		}
-		cur_lba += take;
-		in += bytes;
-		rem = (uint16_t)(rem - take);
-	}
-	return true;
-}
-
-static inline bool
-usb_msc_sync_cache_10(struct usb_msc_dev *dev, unsigned max_polls)
-{
-	if (dev == NULL || !dev->ready) {
-		return false;
-	}
-	uint8_t cdb[16];
-	uint8_t cdb_len = usb_msc_cdb_sync_cache_10(cdb);
-	uint8_t status = 0;
-	if (usb_msc_bot_command(dev, cdb, cdb_len, false, NULL, 0u, max_polls, NULL, &status)) {
-		return true;
-	}
-	if (status == USB_MSC_CSW_STATUS_FAILED) {
-		(void)usb_msc_request_sense(dev, max_polls, NULL);
-	}
-	return false;
-}
-
-static inline bool
-usb_msc_attach(struct usb_msc_dev *dev, struct xhci_ctrl *ctrl, uint8_t iface_num,
-    unsigned max_polls)
-{
-	if (dev == NULL || ctrl == NULL || !ctrl->running || !ctrl->bulk_configured ||
-	    max_polls == 0) {
-		return false;
-	}
-	*dev = (struct usb_msc_dev){
-		.ctrl = ctrl,
-		.iface_num = iface_num,
-		.lun = 0u,
-		.next_tag = 0u,
-	};
-	dev->max_lun = usb_msc_get_max_lun(dev, max_polls);
-
-	if (!usb_msc_inquiry(dev, max_polls, NULL)) {
-		return false;
-	}
-	bool tur_ok = false;
-	for (unsigned i = 0; i < 10u; i++) {
-		if (usb_msc_test_unit_ready(dev, max_polls)) {
-			tur_ok = true;
+	size_t count = 0;
+	for (uint32_t i = 0; i < entry_count && count < max_out; i++) {
+		size_t off = (size_t)i * entry_size;
+		if (off + 128u > entries_bytes) {
 			break;
 		}
+		const uint8_t *e = entries + off;
+		/* Empty partition entry has an all-zero Type GUID (bytes 0..15). */
+		bool nonzero = false;
+		for (unsigned b = 0; b < 16u; b++) {
+			if (e[b] != 0) {
+				nonzero = true;
+				break;
+			}
+		}
+		if (!nonzero) {
+			continue;
+		}
+		uint64_t first = usb_msc_le64(e + 32);
+		uint64_t last = usb_msc_le64(e + 40);
+		if (first == 0 || last < first || last >= disk_blocks) {
+			continue;
+		}
+		out[count].start_lba = first;
+		out[count].num_blocks = (last - first) + 1ull;
+		out[count].mbr_type = 0xeeu;
+		count++;
 	}
-	if (!tur_ok) {
-		return false;
-	}
-	if (!usb_msc_read_capacity_10(dev, max_polls, NULL, NULL) || dev->block_count == 0) {
-		return false;
-	}
-	dev->ready = true;
-	return true;
+	return count;
 }
 
-#endif
+#endif /* HAKIOS_USB_MSC_H */

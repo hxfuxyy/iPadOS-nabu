@@ -1,12 +1,11 @@
 /*
- * Qualcomm Bluetooth on a QUP GENI UART: power, the UART, H4 identification and, a level further, the controller
- * handed to Darwin (board/bt_host.c: bluetoothd's service, nodes, Skywalk channel and kernel control), H4
- * packets either way through the UART. Before it is handed over it is given the firmware bluetooth { } names, the
- * phone's own patch and configuration (board/bt_qca.h); without them it runs what its ROM has.
- * Wiring and resource names come from bluetooth { } and the SoC file. Register layouts and HCI
- * framing: Linux drivers/tty/serial/qcom_geni_serial.c, drivers/soc/qcom/qcom-geni-se.c,
- * drivers/pinctrl/qcom/pinctrl-spmi-gpio.c and drivers/bluetooth/btqca.{c,h}.
- * Inspect before powering; refuse a non-UART SE, a busy engine, or an unsupported PMIC arbiter.
+ * Qualcomm Bluetooth on a QUP GENI UART: power, the UART, H4 identification, and then the
+ * controller handed to Darwin (board/bt_host.c: bluetoothd's service, nodes, Skywalk channel and
+ * kernel control), with H4 packets both ways through the UART. Before handover it gets the firmware
+ * named in bluetooth { } (board/bt_qca.h); without it, it runs its ROM. Wiring and resources come
+ * from bluetooth { } and the SoC file. References: Linux qcom_geni_serial.c, qcom-geni-se.c,
+ * pinctrl-spmi-gpio.c, btqca.{c,h}. Inspect before powering; refuse a non-UART SE, a busy engine,
+ * or an unsupported PMIC arbiter.
  */
 #include <kern/locks.h>
 #include <kern/thread.h>
@@ -52,10 +51,11 @@ enum {
 	HCI_IBS_WAKE_ACK = 0xfc,
 	HCI_IBS_WAKE_IND = 0xfd,
 	HCI_IBS_SLEEP_IND = 0xfe,
-	BT_DARK_POLL_US = 1000,
+	BT_DARK_POLL_US = 25000,
+	BT_DARK_IBS_POLL_US = 250000,
 };
 
-extern bool hakios_display_dark(void);
+#include "display_power.h"
 static LCK_GRP_DECLARE(bt_uart_lck_grp, "board-bt-uart");
 static LCK_MTX_DECLARE(bt_uart_tx_lock, &bt_uart_lck_grp);
 static bool rf_added;
@@ -894,7 +894,14 @@ receive_byte_poll(uint8_t *byte, uint64_t deadline, unsigned poll_us)
 		if (now_us() >= deadline) {
 			return false;
 		}
-		sleep_us(poll_us);
+		if (poll_us >= 1000 && hakios_audio_busy()) {
+			poll_us = 200;
+		}
+		if (poll_us >= 1000 && hakios_audio_idle_dark()) {
+			hakios_audio_idle_sleep_ms(poll_us / 1000);
+		} else {
+			sleep_us(poll_us);
+		}
 	}
 	return false;
 }
@@ -1602,10 +1609,10 @@ controller_send(const uint8_t *h4, unsigned length)
 }
 
 /*
- * Out of step with the controller: what is left of the FIFO's word and what comes until the line has been quiet for
- * 5 ms is thrown away, so that the next byte read is, as like as not, the start of a packet -- for 50 ms at most: a
- * controller that does not pause (a scan's reports back to back) would otherwise keep bluetoothd's packets waiting for
- * seconds, and the next look tries again. -1.
+ * Resynchronize with the controller: drop the rest of the FIFO word and everything until the line
+ * has been quiet for 5 ms, so the next byte is probably a packet start. At most 50 ms, since a
+ * controller that never pauses (back-to-back scan reports) would otherwise stall bluetoothd's
+ * packets for seconds; the next look tries again. -1.
  */
 static int
 out_of_step(void)
@@ -1630,8 +1637,8 @@ controller_receive(uint8_t *h4, unsigned room, unsigned wait_ms)
 	uint64_t deadline = now_us() + wait_ms * 1000ull;
 	unsigned have = 0, length = 0, header, poll_us = uart_baud == CHEROKEE_OPER_BAUD ? 200 : 100;
 
-	if (poll_us == 200 && wait_ms > 1 && hakios_display_dark()) {
-		poll_us = BT_DARK_POLL_US;
+	if (poll_us == 200 && wait_ms > 1 && hakios_audio_idle_dark()) {
+		poll_us = __atomic_load_n(&ibs_asleep, __ATOMIC_ACQUIRE) ? BT_DARK_IBS_POLL_US : BT_DARK_POLL_US;
 		if (!dark_said) {
 			dark_said = true;
 			hakios_say("sleep_key: bt-uart idle RX poll %u us while dark (lit: 200 us)\n", poll_us);

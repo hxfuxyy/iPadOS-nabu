@@ -17,6 +17,7 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 #include "camera_isp.h"
+#include "recording_rate.h"
 
 void hakios_camera_say(const char *format, ...) __attribute__((format(printf, 1, 2)));
 extern void hakios_camera_transfer_reset(void);
@@ -90,21 +91,15 @@ static CFStringRef port_back;           /* kFigCapturePortType_BackFacingCamera 
 static CFStringRef port_front;          /* kFigCapturePortType_FrontFacingCamera */
 
 /*
- * The frames' metadata: what H10ISP's stream attaches to every frame (a dictionary under
- * kFigCaptureSampleBufferAttachmentKey_MetadataDictionary, through the stream's
- * AddAttachmentsToSampleBuffer when the graph defers it), and what the capture device keeps its frame
- * statistics of. -[BWFrameStatisticsByPortType updateWithFrameMetadata:updateFocusDistance:] counts
- * a frame only for a buffer that has it, and -[BWFigVideoCaptureDevice
- * _stillImageCaptureInProgressSubstateForFrameStatisticsByPortType:...] puts a standard photograph
- * off until more than four frames have been counted (then only while AFStatus is 2, a coarse focus
- * scan): without it the shutter's capture was put off on every frame (the retry in
- * _updateStateUsingVideoSampleBuffer:fromCaptureStream:), for ever, and StillImageCaptureNow never
- * came. The dictionary goes on the pixel buffer too, and mutable, as the ISP's does: FigImageControl_Focus
- * (the device's camera controls, on every frame once the sample buffer has metadata) reads it from
- * the pixel buffer with no check that it is there -- CFDictionaryGetValue(NULL, ...): mediaserverd
- * died of SIGSEGV -- and adds its own keys to it. The keys are CoreMedia's; the values come from the
- * frame's header and our ISP's levels, in Apple's units where they are known (the exposure in seconds,
- * gains with 256 for 1x); lux and SNR are rough.
+ * Frame metadata: what H10ISP attaches to every frame (a dictionary under
+ * kFigCaptureSampleBufferAttachmentKey_MetadataDictionary) and what the capture device keeps frame
+ * statistics from. -[BWFrameStatisticsByPortType updateWithFrameMetadata:updateFocusDistance:]
+ * counts only frames that have it, and a standard photo waits until more than four frames are
+ * counted (then only while AFStatus is 2); without it StillImageCaptureNow never came. The
+ * dictionary also goes on the pixel buffer, mutable, as the ISP's does: FigImageControl_Focus reads
+ * it there without a NULL check (mediaserverd died of SIGSEGV) and adds its own keys. Keys are
+ * CoreMedia's; values come from the frame header and our ISP levels, in Apple's units where known
+ * (exposure in seconds, gains with 256 = 1x); lux and SNR are rough.
  */
 enum {
 	MD_PORT, MD_PTS, MD_EXPOSURE, MD_AGC, MD_ISP_DGAIN, MD_SENSOR_DGAIN, MD_ISO_BASE, MD_FRAME_RATE, MD_LUX, MD_SNR,
@@ -246,9 +241,9 @@ key_is(CFStringRef key, const char *name)
 /* ---- what the device and the stream say they have ---------------------------------------------------- */
 
 /*
- * The capture stack asks only for the properties an object lists in its "SupportedPropertiesDictionary"
- * ({ name: { PropertyType, ReadWriteStatus } }). Listed here: what is answered, and what is taken
- * (and, for now, mostly not acted on) without failing the graph that sets it.
+ * The capture stack asks only for properties listed in "SupportedPropertiesDictionary" ({ name: {
+ * PropertyType, ReadWriteStatus } }). Listed here: what is answered, and what is accepted (mostly
+ * not acted on yet) so the graph that sets it does not fail.
  */
 struct prop {
 	const char *name, *type, *access;
@@ -461,7 +456,7 @@ format(const struct fmt *spec, bool binned, double fov, bool nabu_still, bool ip
 
 /* ---- the stream ------------------------------------------------------------------------------------- */
 
-#define MOVING_POOL_LIMIT 10
+#define MOVING_POOL_LIMIT 20
 #define STILL_POOL_LIMIT 2
 #define HELD    3               /* the moving pictures kept from the pool after they are given (see deliver) */
 
@@ -483,6 +478,8 @@ struct output {
 	unsigned        surface_count;
 	uint64_t        surface_reuses;
 	bool            pool_said;
+	bool            nv12_layout_said;
+	uint64_t        nv12_fill_failures;
 };
 
 static void release_pool(struct output *out);
@@ -644,10 +641,9 @@ stream_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocato
 		value = number_f(0);
 	} else if (key_is(key, "VideoOutputConfigurations") || key_is(key, "VideoOutputsEnabled")) {
 		/*
-		 * ReadWrite, but the capture-graph builder READS these back while it builds the graph
-		 * (BWMultiStreamCameraSourceNode's _updateOutputsStorage does a getProperty: for
-		 * VideoOutputConfigurations, not IfSupported:), and a failed read tears the graph down. Return
-		 * what each output holds now.
+		 * ReadWrite, but the capture-graph builder reads these back while building the graph
+		 * (BWMultiStreamCameraSourceNode _updateOutputsStorage uses getProperty:, not IfSupported:), and
+		 * a failed read tears the graph down. Return what each output holds now.
 		 */
 		bool configs = key_is(key, "VideoOutputConfigurations");
 		CFMutableDictionaryRef d = (CFMutableDictionaryRef)new_dict();
@@ -669,17 +665,13 @@ stream_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocato
 		value = d;
 	} else if (key_is(key, "VideoOutputsColorInfo")) {
 		/*
-		 * ReadWrite, and the capture graph READS it before it starts the session:
-		 * -[BWMultiStreamCameraSourceNode _verifyColorSpacePropertiesForAllOutputs] does a
-		 * getProperty:error: for it, and an error there fails the session's transition to running
-		 * and tears the whole graph down again. For each output whose colour space the node has set
-		 * (0 is "unset"; 1 is sRGB, Rec. 709 primaries and transfer with the 601 matrix), the
-		 * pixel buffer attachments of that colour space must equal this property's entry for the
-		 * output, key for key. On iOS 26/27 the still image output always has one (sRGB, the iPhone
-		 * 11's 12 MP format uses packed 10-bit stills), and with no entry for it every start of the
-		 * session failed there (BWMultiStreamCameraSourceNode.m:15630, err -12780: some 160 tries a
-		 * run, the preview black, no photograph): H10ISP gives an entry for every output, as here --
-		 * the attachments this stream's buffers carry (see deliver()), its only colour space.
+		 * ReadWrite, and read before the session starts: -[BWMultiStreamCameraSourceNode
+		 * _verifyColorSpacePropertiesForAllOutputs] fails the transition to running on an error. For each
+		 * output whose colour space the node set (0 unset; 1 sRGB: Rec. 709 primaries and transfer, 601
+		 * matrix), the pixel buffer attachments must equal this property's entry, key for key. On iOS
+		 * 26/27 the still image output always has one, and without an entry every session start failed
+		 * (err -12780, black preview). Like H10ISP, give an entry for every output: the attachments
+		 * deliver() puts on this stream's buffers.
 		 */
 		CFMutableDictionaryRef all = (CFMutableDictionaryRef)new_dict();
 		const void *keys[] = { kCVImageBufferColorPrimariesKey, kCVImageBufferYCbCrMatrixKey, kCVImageBufferTransferFunctionKey };
@@ -702,11 +694,10 @@ stream_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocato
 		value = number_f(s->camera->f_number);
 	} else if (key_is(key, "PixelSize")) {
 		/*
-		 * The capture-graph builder REQUIRES this of the stream: -[BWFigVideoCaptureStream
-		 * initWithCaptureStream:...] does a getProperty: (not IfSupported:) for it, and without it the
-		 * init fails, so FigVideoCaptureSourcesActivateAndCreateDevices errors and the graph is never
-		 * built. The sensor's pixel pitch in micrometres (the iPhone X cameras'); any value in
-		 * (0, 100) is accepted.
+		 * Required by -[BWFigVideoCaptureStream initWithCaptureStream:...] (getProperty:, not
+		 * IfSupported:); without it FigVideoCaptureSourcesActivateAndCreateDevices fails and no graph is
+		 * built. The sensor's pixel pitch in micrometres (the iPhone X cameras'); any value in (0, 100)
+		 * is accepted.
 		 */
 		value = number_f(s->camera->pixel_size);
 	} else if (key_is(key, "MaxZoomFactor")) {
@@ -1095,12 +1086,8 @@ render_piece(void *context, size_t i)
 	struct render_job *j = context;
 	/* Each worker owns whole chroma rows and the corresponding pair of luma rows. */
 	uint32_t rows = j->preview ? 4 : 2;
-	uint32_t groups = (j->height + rows - 1) / rows;
-	uint32_t first = rows * (groups * i / j->pieces);
-	uint32_t end = rows * (groups * (i + 1) / j->pieces);
-	if (end > j->height) {
-		end = j->height;
-	}
+	uint32_t first = isp_render_boundary(j->height, rows, i, j->pieces);
+	uint32_t end = isp_render_boundary(j->height, rows, i + 1, j->pieces);
 	if (j->format == PF_BGRA) {
 		isp_render_bgra(j->isp, j->f, j->raw, CVPixelBufferGetBaseAddress(j->pb), CVPixelBufferGetBytesPerRow(j->pb), j->width,
 		    j->height, first, end);
@@ -1234,15 +1221,9 @@ output_buffer(struct stream *s, struct output *out, bool still)
 		out->pool = (CVPixelBufferPoolRef)value;
 	}
 	CVReturn status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(NULL, out->pool, out->pool_aux, &pb);
-	if (status == kCVReturnWouldExceedAllocationThreshold && !still && out->held[out->held_next] != NULL) {
-		CVPixelBufferRelease(out->held[out->held_next]);
-		out->held[out->held_next] = NULL;
-		out->held_next = (out->held_next + 1) % HELD;
-		status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(NULL, out->pool, out->pool_aux, &pb);
-	}
 	if (status != kCVReturnSuccess) {
 		uint64_t n = out->refused++;
-		if (n % 120 == 0 || (status != -6689 && n % 15 == 0)) {
+		if (n % 120 == 0 || (status != kCVReturnWouldExceedAllocationThreshold && n % 15 == 0)) {
 			say("%s %s: pool acquisition %d (limit=%d, refused=%llu)", s->camera->name, out->name,
 			    status, limit, (unsigned long long)(n + 1));
 		}
@@ -1260,6 +1241,25 @@ output_buffer(struct stream *s, struct output *out, bool still)
 
 	if (new_surface) {
 		out->surfaces[out->surface_count++] = id;
+		OSType init_pf = CVPixelBufferGetPixelFormatType(pb);
+		if ((init_pf == PF_420F || init_pf == PF_420V) &&
+		    CVPixelBufferLockBaseAddress(pb, 0) == kCVReturnSuccess) {
+			uint8_t *y_base = CVPixelBufferGetBaseAddressOfPlane(pb, 0);
+			uint8_t *uv_base = CVPixelBufferGetBaseAddressOfPlane(pb, 1);
+			size_t left, right, top, bottom;
+			CVPixelBufferGetExtendedPixels(pb, &left, &right, &top, &bottom);
+			size_t y_bytes = left == 0 ? CVPixelBufferGetBytesPerRowOfPlane(pb, 0) *
+			    CVPixelBufferGetHeightOfPlane(pb, 0) : 0;
+			size_t uv_bytes = left == 0 ? CVPixelBufferGetBytesPerRowOfPlane(pb, 1) *
+			    CVPixelBufferGetHeightOfPlane(pb, 1) : 0;
+			if (y_base != NULL && y_bytes > 0) {
+				memset(y_base, init_pf == PF_420V ? 16 : 0, y_bytes);
+			}
+			if (uv_base != NULL && uv_bytes > 0) {
+				memset(uv_base, 128, uv_bytes);
+			}
+			CVPixelBufferUnlockBaseAddress(pb, 0);
+		}
 	} else if (surface != NULL && i < out->surface_count) {
 		out->surface_reuses++;
 	}
@@ -1305,6 +1305,8 @@ release_pool(struct output *out)
 		out->pool_aux = NULL;
 	}
 	out->pool_said = false;
+	out->nv12_layout_said = false;
+	out->nv12_fill_failures = 0;
 	out->surface_count = 0;
 	out->surface_reuses = 0;
 	out->refused = 0;
@@ -1415,12 +1417,10 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 
 	dispatch_apply_f(job.pieces, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), &job, render_piece);
 	/*
-	 * Under iOS 27 here the preview showed the picture in bands, the rest of each frame black, at 6.5 frames a second;
-	 * with one piece the whole picture, at 0.9. The pieces now count themselves, each with a release as it ends and
-	 * this thread with an acquire, and wait here if any is not done: with that the whole picture shows, at 8 a second
-	 * (logs/085827-run.log in hakios-sm7325) -- and the wait was never needed, dispatch_apply_f came back with every
-	 * piece done. What the bands were is then the order of the pieces' writes as the frame's next readers see them,
-	 * the window server and the kernel's display reading the same pages; the release and acquire put them in order.
+	 * The pieces count themselves done, each with a release as it ends and this thread with an
+	 * acquire. Without that ordering the window server and the display read the pages before the
+	 * pieces' writes were visible, and the iOS 27 preview showed bands with the rest of each frame
+	 * black. dispatch_apply_f already returns with every piece done, so the wait never actually waits.
 	 */
 	for (unsigned waited = 0; __atomic_load_n(&job.done, __ATOMIC_ACQUIRE) < job.pieces && waited < 1000; waited++) {
 		static int told;
@@ -1435,6 +1435,25 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 	uint64_t rendered = mach_absolute_time();
 	if (!job.preview) {
 		finish(&job, scratch);
+	}
+	if (video_mode && !still && pf != PF_BGRA) {
+		size_t left, right, top, bottom;
+
+		CVPixelBufferGetExtendedPixels(pb, &left, &right, &top, &bottom);
+		CVReturn extended = (left | right | top | bottom) != 0 ? CVPixelBufferFillExtendedPixels(pb) : kCVReturnSuccess;
+
+		if (!out->nv12_layout_said || (extended != kCVReturnSuccess && out->nv12_fill_failures % 120 == 0)) {
+			say("%s %s: NV12 %ux%u strides=%zu/%zu extended=%zu/%zu/%zu/%zu fill=%d",
+			    s->camera->name, out->name, width, height, CVPixelBufferGetBytesPerRowOfPlane(pb, 0),
+			    CVPixelBufferGetBytesPerRowOfPlane(pb, 1), left, right, top, bottom, extended);
+			out->nv12_layout_said = true;
+		}
+		if (extended != kCVReturnSuccess) {
+			out->nv12_fill_failures++;
+			CVPixelBufferUnlockBaseAddress(pb, 0);
+			CVPixelBufferRelease(pb);
+			return false;
+		}
 	}
 	if (job.still || !out->said_shape || (!still && out->rate_frames == 30)) {
 		mach_timebase_info_data_t tb;
@@ -1486,11 +1505,10 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 		out->rate_frames = out->rate_frames >= 30 ? 1 : out->rate_frames + 1;
 	}
 	/*
-	 * The moving picture's buffers are kept for HELD frames after they are given. The preview's pool
-	 * would otherwise hand a buffer straight back -- the graph lets go of it as soon as it has passed
-	 * it on -- while it is still on its way to the screen (the preview sink, Camera.app's image queue,
-	 * the window server copying it), and the next frame drawn into it showed as bands of two frames,
-	 * torn across. Kept, they make the pool take others. (One kept was not enough.)
+	 * Video buffers are held for HELD frames after delivery. Otherwise the preview pool hands a buffer
+	 * straight back while it is still on its way to the screen (preview sink, Camera.app's image
+	 * queue, the window server), and the next frame drawn into it tears. One held buffer was not
+	 * enough.
 	 */
 	if (!still) {
 		if (out->held[out->held_next] != NULL) {
@@ -1554,15 +1572,14 @@ colour_temperature(const struct isp *isp)
 }
 
 /*
- * Focus, where the camera has a lens motor (the frames' focus is a position, not HAKIOS_CAMERA_NO_FOCUS:
- * the wide camera's): by contrast, as there is nothing else to go by -- the sensor's phase-detection
- * pixels are not read. A place is measured on the second frame that says the lens is there (the first was
- * exposed while it moved). A sweep walks the lens to the nearer end of its travel, measures towards the
- * other in steps of AF_COARSE until the picture is clearly past its sharpest, then half a step either side
- * of the sharpest, and puts the lens at the top of the parabola through the three. The lens is only ever
- * moved AF_STEP at a time: thrown across its travel it knocked, audibly, against its stop at 0. In focus,
- * it stays until the middle has been a good deal less sharp or quite differently lit for a while, and
- * then until the picture has kept still: no searching while the tablet is being moved.
+ * Contrast autofocus, for cameras with a lens motor (frames report a position, not
+ * HAKIOS_CAMERA_NO_FOCUS); phase-detection pixels are not read. A position is measured on the
+ * second frame at it (the first was exposed while moving). A sweep goes to the near end, steps by
+ * AF_COARSE until clearly past the peak, measures half a step either side of the best, and fits a
+ * parabola through the three. The lens moves at most AF_STEP at a time: thrown across its travel it
+ * hit its stop at 0 audibly. Once in focus it stays until the centre has been much less sharp or
+ * differently lit for a while and the picture has settled, so it does not hunt while the tablet
+ * moves.
  */
 enum { AF_WATCH, AF_STEADY, AF_CLIMB, AF_SWEEP, AF_FINE_SEARCH, AF_SETTLE };
 #define AF_NEAR         16              /* (off the stop at 0) */
@@ -1994,11 +2011,10 @@ worker(void *context)
 		CFDictionaryRef metadata = frame_metadata(&isp, f, &st, s->port, focusing, flash_fired);
 
 		/*
-		 * Only once the graph has started the stream. Its PixelBufferHandler blocks hand the buffer
-		 * to multiStreamCameraSourceNode_sendBufferToBufferServicingThread, which reaches into the
-		 * source node's innards: called before the graph is started (or after it has been torn down)
-		 * it walks a pointer that is not there yet and mediaserverd dies of SIGSEGV. The frames
-		 * before that are read and thrown away, which is also what settles the exposure.
+		 * Only once the graph has started the stream. The PixelBufferHandler reaches into the source node
+		 * via multiStreamCameraSourceNode_sendBufferToBufferServicingThread; before start (or after
+		 * teardown) mediaserverd dies of SIGSEGV. Frames before that are read and dropped, which also
+		 * settles the exposure.
 		 */
 		if (metadata != NULL) {
 			pthread_mutex_lock(&s->metadata_lock);
@@ -2025,7 +2041,8 @@ worker(void *context)
 #endif
 		bool skip_moving = false;
 		if (recording) {
-			if (CMTIME_IS_VALID(last_rec_pts) && CMTimeGetSeconds(CMTimeSubtract(pts, last_rec_pts)) < 0.060) {
+			if (CMTIME_IS_VALID(last_rec_pts) &&
+			    CMTimeCompare(CMTimeSubtract(pts, last_rec_pts), CMTimeMake(1, CAMERA_RECORDING_FPS)) < 0) {
 				skip_moving = true;
 			}
 		} else {

@@ -1,16 +1,14 @@
 /*
- * libhakios26.dylib: the touch screen and the buttons for Darwin 26's backboardd.
+ * libhakios26.dylib: touch screen and buttons for Darwin 26's backboardd.
  *
- * backboardd is the HID event server, and without Apple's multitouch driver it has no touch
- * screen. This library (inserted by the kernel, see kern.exec_inject and build.sh's INJECT) gives
- * it one: a "virtual" HID service that turns the samples of /dev/hakios-touch -- from the phone's
- * own touch controller, or from rwtouch -- into the events Apple's
- * driver would have sent, and a consumer-control service for the buttons.
+ * Without Apple's multitouch driver backboardd has no touch screen. This library (inserted by the
+ * kernel: kern.exec_inject, build.sh's INJECT) adds a virtual HID service that turns
+ * /dev/hakios-touch samples (from the touch controller or rwtouch) into the events Apple's driver
+ * would send, and a consumer-control service for the buttons.
  *
- * Only public-ish IOKit HID calls are used (IOHIDVirtualServiceClient*, IOHIDEvent*), no address
- * inside the shared cache: nothing here depends on a build of Darwin. (src/inject.c is the Darwin 16.5
- * library, whose window server patches are 16.5's addresses; the input code is the same.)
- * Lines go to stderr and to the console, "hakios26: ...".
+ * Only IOKit HID calls (IOHIDVirtualServiceClient*, IOHIDEvent*), no shared cache addresses, so it
+ * does not depend on a Darwin build. src/inject.c is the Darwin 16.5 version. Logs go to stderr and
+ * the console as "hakios26: ...".
  */
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
@@ -109,6 +107,9 @@ extern void IOHIDEventSetIntegerValue(IOHIDEventRef event, uint32_t field, CFInd
 
 #define HID_CLIENT_SIMPLE               4
 #define HID_CLIENT_RATE_CONTROLLED      3
+#define HID_PAGE_GENERIC_DESKTOP        0x01
+#define HID_USAGE_MOUSE                 0x02
+#define HID_USAGE_KEYBOARD              0x06
 #define HID_PAGE_DIGITIZER              0x0d
 #define HID_USAGE_TOUCH_SCREEN          0x04
 #define HID_PAGE_CONSUMER               0x0c
@@ -189,18 +190,46 @@ service_copy_property(__unused void *target, void *refcon, __unused IOHIDService
 #define TOUCH_MODE_OFF          0xff
 static volatile int touch_mode;
 
+static void
+publish_kbd_leds(uint32_t mask)
+{
+	uint32_t val = 0x80000000u | (mask & 0x07u);
+	(void)sysctlbyname("kern.hakios.kbd_leds", NULL, NULL, &val, sizeof(val));
+}
+
 /* What the event server tells a service of ours: said once per name, to learn what there is. */
 static Boolean
 service_set_property(__unused void *target, void *refcon, __unused IOHIDServiceClientRef service, CFStringRef key,
     CFTypeRef value)
 {
 	static CFMutableSetRef told;
+	static unsigned logged_caps;
 	char name[96] = "?", text[160] = "?";
 	CFStringRef description;
 
 	if (key != NULL && value != NULL && CFEqual(key, CFSTR("DeviceOpenedByEventSystem")) &&
 	    CFGetTypeID(value) == CFBooleanGetTypeID() && CFBooleanGetValue(value)) {
 		((struct service *)refcon)->opened = true;
+	}
+	if (key != NULL && value != NULL &&
+	    (CFEqual(key, CFSTR("HIDCapsLockState")) || CFEqual(key, CFSTR("HIDCapsLockStateCache")) ||
+	     CFEqual(key, CFSTR("CapsLockState")) || CFEqual(key, CFSTR("CapsLockLED")))) {
+		int on = -1;
+		if (CFGetTypeID(value) == CFBooleanGetTypeID()) {
+			on = CFBooleanGetValue(value) ? 1 : 0;
+		} else if (CFGetTypeID(value) == CFNumberGetTypeID()) {
+			int n = 0;
+			if (CFNumberGetValue(value, kCFNumberIntType, &n)) {
+				on = n != 0 ? 1 : 0;
+			}
+		}
+		if (on >= 0) {
+			publish_kbd_leds(on ? 0x02u : 0x00u);
+			if (logged_caps < 12u) {
+				logged_caps++;
+				say("hakios: input: CapsLock LED -> %d\n", on);
+			}
+		}
 	}
 	if (key != NULL && value != NULL && CFEqual(key, CFSTR("TouchDetectionMode")) && CFGetTypeID(value) == CFNumberGetTypeID()) {
 		int mode = 0;
@@ -233,6 +262,40 @@ service_set_property(__unused void *target, void *refcon, __unused IOHIDServiceC
 	return true;
 }
 
+static int
+service_set_output_event(__unused void *target, __unused void *refcon, __unused IOHIDServiceClientRef service,
+    IOHIDEventRef event)
+{
+	typedef uint32_t (*hid_get_type_fn)(IOHIDEventRef);
+	typedef CFIndex (*hid_get_int_fn)(IOHIDEventRef, uint32_t);
+	static bool resolved;
+	static hid_get_type_fn get_type;
+	static hid_get_int_fn get_int;
+	static unsigned logged_out;
+
+	if (event == NULL) {
+		return 0;
+	}
+	if (!resolved) {
+		resolved = true;
+		get_type = (hid_get_type_fn)dlsym(RTLD_DEFAULT, "IOHIDEventGetType");
+		get_int = (hid_get_int_fn)dlsym(RTLD_DEFAULT, "IOHIDEventGetIntegerValue");
+	}
+	if (get_type != NULL && get_int != NULL) {
+		uint32_t etype = get_type(event);
+		/* kIOHIDEventTypeLED is 25/26 across Darwin SDKs; field 0 of its base is LED mask. */
+		if (etype == 25u || etype == 26u) {
+			CFIndex mask = get_int(event, (etype << 16) | 0u);
+			publish_kbd_leds((uint32_t)mask);
+			if (logged_out < 12u) {
+				logged_out++;
+				say("hakios: input: output LED event type=%u mask=0x%lx\n", etype, (long)mask);
+			}
+		}
+	}
+	return 0;
+}
+
 static void
 service_notification(__unused void *target, __unused void *refcon, __unused IOHIDServiceClientRef service,
     __unused uint32_t type, __unused CFDictionaryRef property)
@@ -241,23 +304,21 @@ service_notification(__unused void *target, __unused void *refcon, __unused IOHI
 
 static const struct virtual_service_callbacks service_callbacks = {
 	.version = 2, .notification = service_notification, .setProperty = service_set_property,
-	.copyProperty = service_copy_property,
+	.copyProperty = service_copy_property, .setOutputEvent = service_set_output_event,
 };
 
 /*
  * A HID service of ours inside the event server: built in, with one usage.
  *
- * The event server is this very program, and it is still starting. A client that reaches it at
- * the wrong moment of that (backboardd's "HID system open ... start": the connection is made
- * and then replaced, "IOHIDEventSystemServer died. Reestablishing connection.") is left with a
- * service the server cannot talk to and never opens -- and a touch screen that backboardd waits
- * for in vain ("still waiting for a main screen digitizer"). When that moment comes depends on
- * how fast the machine is and on how many processors it has, so no fixed delay avoids it:
- * the service is made again until the server has opened it.
+ * The event server is this program and is still starting. A client that connects at the wrong
+ * moment (the connection is made and replaced: "IOHIDEventSystemServer died. Reestablishing
+ * connection.") holds a service the server never opens, and backboardd waits forever for a
+ * digitizer. The timing depends on CPU speed and count, so no fixed delay avoids it: the service is
+ * recreated until the server opens it.
  */
 static IOHIDServiceClientRef
 make_service_kept(IOHIDEventSystemClientRef client, const char *product, int page, int usage, bool display,
-    struct service **kept)
+    struct service **kept, bool external_consumer)
 {
 	struct service *made = calloc(1, sizeof(*made));
 	IOHIDServiceClientRef service = NULL;
@@ -277,7 +338,7 @@ make_service_kept(IOHIDEventSystemClientRef client, const char *product, int pag
 	CFDictionarySetValue(properties, CFSTR("DeviceUsagePage"), page_number);
 	CFDictionarySetValue(properties, CFSTR("DeviceUsage"), usage_number);
 	CFDictionarySetValue(properties, CFSTR("DeviceUsagePairs"), pairs);
-	if (sleep_key && !display && page == HID_PAGE_CONSUMER) {
+	if (sleep_key && !display && page == HID_PAGE_CONSUMER && !external_consumer) {
 		CFMutableDictionaryRef phone = CFDictionaryCreateMutable(NULL, 0,
 		    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 		CFNumberRef phone_page = number(0x0b), phone_usage = number(1);
@@ -296,12 +357,40 @@ make_service_kept(IOHIDEventSystemClientRef client, const char *product, int pag
 		CFRelease(phone);
 		say("sleep_key: built-in buttons Consumer 0x30, Telephony/Phone collection\n");
 	}
-	CFDictionarySetValue(properties, CFSTR("Built-In"), kCFBooleanTrue);
-	CFDictionarySetValue(properties, CFSTR("Transport"), CFSTR("SPI"));
+	if (page == HID_PAGE_GENERIC_DESKTOP && usage == HID_USAGE_KEYBOARD) {
+		CFNumberRef vid = number(0x3206), pid = number(0x3ffc);
+		CFDictionarySetValue(properties, CFSTR("Built-In"), kCFBooleanFalse);
+		CFDictionarySetValue(properties, CFSTR("Transport"), CFSTR("USB"));
+		CFDictionarySetValue(properties, CFSTR("CountryCode"), zero);
+		CFDictionarySetValue(properties, CFSTR("StandardType"), zero);
+		CFDictionarySetValue(properties, CFSTR("VendorID"), vid);
+		CFDictionarySetValue(properties, CFSTR("ProductID"), pid);
+		CFRelease(vid);
+		CFRelease(pid);
+	} else if (page == HID_PAGE_GENERIC_DESKTOP && usage == HID_USAGE_MOUSE) {
+		CFNumberRef vid = number(0x046d), pid = number(0xc077);
+		CFNumberRef ptr_res = number(400 << 16);
+		CFDictionarySetValue(properties, CFSTR("Built-In"), kCFBooleanFalse);
+		CFDictionarySetValue(properties, CFSTR("Transport"), CFSTR("USB"));
+		CFDictionarySetValue(properties, CFSTR("VendorID"), vid);
+		CFDictionarySetValue(properties, CFSTR("ProductID"), pid);
+		CFDictionarySetValue(properties, CFSTR("PointerResolution"), ptr_res);
+		CFRelease(vid);
+		CFRelease(pid);
+		CFRelease(ptr_res);
+	} else if (external_consumer) {
+		CFDictionarySetValue(properties, CFSTR("Built-In"), kCFBooleanFalse);
+		CFDictionarySetValue(properties, CFSTR("Transport"), CFSTR("USB"));
+		CFDictionarySetValue(properties, CFSTR("VendorID"), zero);
+		CFDictionarySetValue(properties, CFSTR("ProductID"), zero);
+	} else {
+		CFDictionarySetValue(properties, CFSTR("Built-In"), kCFBooleanTrue);
+		CFDictionarySetValue(properties, CFSTR("Transport"), CFSTR("SPI"));
+		CFDictionarySetValue(properties, CFSTR("VendorID"), zero);
+		CFDictionarySetValue(properties, CFSTR("ProductID"), zero);
+	}
 	CFDictionarySetValue(properties, CFSTR("Manufacturer"), CFSTR("HakiOS"));
 	CFDictionarySetValue(properties, CFSTR("Product"), name);
-	CFDictionarySetValue(properties, CFSTR("VendorID"), zero);
-	CFDictionarySetValue(properties, CFSTR("ProductID"), zero);
 	if (display) {
 		CFDictionarySetValue(properties, CFSTR("DisplayIntegrated"), kCFBooleanTrue);
 	}
@@ -339,7 +428,7 @@ make_service_kept(IOHIDEventSystemClientRef client, const char *product, int pag
 static IOHIDServiceClientRef
 make_service(IOHIDEventSystemClientRef client, const char *product, int page, int usage, bool display)
 {
-	return make_service_kept(client, product, page, usage, display, NULL);
+	return make_service_kept(client, product, page, usage, display, NULL, false);
 }
 
 #include "hid_sensors.h"
@@ -440,6 +529,77 @@ send_button(IOHIDServiceClientRef buttons, const struct hakios_touch *t)
 	CFRelease(event);
 }
 
+static void
+send_key(IOHIDServiceClientRef keyboard, const struct hakios_touch *t)
+{
+	static unsigned logged_keys, logged_consumer;
+	if (keyboard == NULL || t->finger == 0 || t->x == 0) {
+		return;
+	}
+	IOHIDEventRef event = IOHIDEventCreateKeyboardEvent(NULL, t->time,
+	    t->finger, t->x, t->type == HAKIOS_KEY_DOWN, 0);
+	if (event != NULL) {
+		Boolean sent = IOHIDVirtualServiceClientDispatchEvent(keyboard, event);
+		unsigned *logged = t->finger == HID_PAGE_CONSUMER ? &logged_consumer : &logged_keys;
+		if (*logged < 16u) {
+			(*logged)++;
+			say("hakios: input: %s %s page=0x%x usage=0x%x sent=%d\n",
+			    t->finger == HID_PAGE_CONSUMER ? "consumer" : "key",
+			    t->type == HAKIOS_KEY_DOWN ? "down" : "up", t->finger, t->x, (int)sent);
+		}
+		CFRelease(event);
+	}
+}
+
+typedef IOHIDEventRef (*hid_rel_ptr_fn)(CFAllocatorRef, uint64_t, double, double, double, uint32_t, uint32_t);
+typedef IOHIDEventRef (*hid_scroll_fn)(CFAllocatorRef, uint64_t, double, double, double, uint32_t);
+
+static void
+send_mouse(IOHIDServiceClientRef mouse, const struct hakios_touch *t)
+{
+	static bool resolved;
+	static hid_rel_ptr_fn create_rel_ptr;
+	static hid_scroll_fn create_scroll;
+	static uint32_t last_buttons;
+	static unsigned logged_mouse;
+
+	if (mouse == NULL) {
+		return;
+	}
+	if (!resolved) {
+		resolved = true;
+		create_rel_ptr = (hid_rel_ptr_fn)dlsym(RTLD_DEFAULT, "IOHIDEventCreateRelativePointerEvent");
+		create_scroll = (hid_scroll_fn)dlsym(RTLD_DEFAULT, "IOHIDEventCreateScrollEvent");
+		say("hakios: input: mouse HID symbols rel=%p scroll=%p\n",
+		    (void *)create_rel_ptr, (void *)create_scroll);
+	}
+	double dx = (double)((int32_t)t->x - (int32_t)HAKIOS_MOUSE_DELTA_BIAS);
+	double dy = (double)((int32_t)t->y - (int32_t)HAKIOS_MOUSE_DELTA_BIAS);
+	IOHIDEventRef event = NULL;
+
+	if (t->type == HAKIOS_MOUSE_MOVE && create_rel_ptr != NULL) {
+		if (dx == 0.0 && dy == 0.0 && t->finger == last_buttons) {
+			return;
+		}
+		last_buttons = t->finger;
+		event = create_rel_ptr(NULL, t->time, dx, dy, 0.0, t->finger, 0u);
+	} else if (t->type == HAKIOS_MOUSE_SCROLL && create_scroll != NULL) {
+		if (dx == 0.0 && dy == 0.0) {
+			return;
+		}
+		event = create_scroll(NULL, t->time, dx, dy, 0.0, 0u);
+	}
+	if (event != NULL) {
+		Boolean sent = IOHIDVirtualServiceClientDispatchEvent(mouse, event);
+		if (logged_mouse < 12u) {
+			logged_mouse++;
+			say("hakios: input: mouse type=%u btn=0x%x dx=%.0f dy=%.0f sent=%d\n",
+			    t->type, t->finger, dx, dy, (int)sent);
+		}
+		CFRelease(event);
+	}
+}
+
 #include "board/input_controls.h"
 
 /*
@@ -459,12 +619,90 @@ micros(uint64_t absolute)
 
 static void script_start(IOHIDServiceClientRef screen, IOHIDServiceClientRef buttons);
 
+static void
+free_service_async(void *ctx)
+{
+	struct service *svc = (struct service *)ctx;
+	if (svc == NULL) {
+		return;
+	}
+	if (svc->properties != NULL) {
+		CFRelease(svc->properties);
+	}
+	free(svc);
+}
+
+static void
+sync_hid_keyboard(IOHIDEventSystemClientRef client, dispatch_queue_t queue,
+    IOHIDServiceClientRef *keyboard, struct service **keyboard_svc, bool hint_attached)
+{
+	if (client == NULL) {
+		return;
+	}
+	unsigned int kb_ready = 0, usb_kbd = 0;
+	size_t sz = sizeof(kb_ready);
+	bool have_xiaomi = (sysctlbyname("kern.hakios.xiaomi_kb", &kb_ready, &sz, NULL, 0) == 0 && kb_ready != 0);
+	sz = sizeof(usb_kbd);
+	bool have_usb = (sysctlbyname("kern.hakios.usbhost_kbd", &usb_kbd, &sz, NULL, 0) == 0 && usb_kbd != 0);
+	bool present = have_xiaomi || have_usb || hint_attached;
+
+	if (present && *keyboard == NULL) {
+		const char *label = have_xiaomi ? "Xiaomi Pad Keyboard" : "HakiOS USB Keyboard";
+		*keyboard = make_service_kept(client, label,
+		    HID_PAGE_GENERIC_DESKTOP, HID_USAGE_KEYBOARD, false, keyboard_svc, false);
+		say("hakios: input: keyboard attached (\"%s\") -> service %p\n", label, (void *)*keyboard);
+	} else if (!present && *keyboard != NULL) {
+		IOHIDServiceClientRef old = *keyboard;
+		struct service *old_svc = *keyboard_svc;
+		*keyboard = NULL;
+		*keyboard_svc = NULL;
+		IOHIDVirtualServiceClientRemove(old);
+		CFRelease(old);
+		if (old_svc != NULL && queue != NULL) {
+			dispatch_async_f(queue, old_svc, free_service_async);
+		}
+		say("hakios: input: keyboard detached -> service removed\n");
+	}
+}
+
+static void
+sync_hid_mouse(IOHIDEventSystemClientRef client, dispatch_queue_t queue,
+    IOHIDServiceClientRef *mouse, struct service **mouse_svc, bool hint_attached)
+{
+	if (client == NULL) {
+		return;
+	}
+	unsigned int usb_mouse = 0;
+	size_t sz = sizeof(usb_mouse);
+	bool present = (sysctlbyname("kern.hakios.usbhost_mouse", &usb_mouse, &sz, NULL, 0) == 0 && usb_mouse != 0) ||
+	    hint_attached;
+
+	if (present && *mouse == NULL) {
+		*mouse = make_service_kept(client, "HakiOS USB Mouse",
+		    HID_PAGE_GENERIC_DESKTOP, HID_USAGE_MOUSE, false, mouse_svc, false);
+		say("hakios: input: mouse attached -> service %p\n", (void *)*mouse);
+	} else if (!present && *mouse != NULL) {
+		IOHIDServiceClientRef old = *mouse;
+		struct service *old_svc = *mouse_svc;
+		*mouse = NULL;
+		*mouse_svc = NULL;
+		IOHIDVirtualServiceClientRemove(old);
+		CFRelease(old);
+		if (old_svc != NULL && queue != NULL) {
+			dispatch_async_f(queue, old_svc, free_service_async);
+		}
+		say("hakios: input: mouse detached -> service removed\n");
+	}
+}
+
 static void *
 input_thread(__unused void *arg)
 {
 	static const int types[] = { HID_CLIENT_SIMPLE, HID_CLIENT_RATE_CONTROLLED };
 	IOHIDEventSystemClientRef client = NULL;
-	IOHIDServiceClientRef screen = NULL, buttons = NULL;
+	dispatch_queue_t hid_queue = NULL;
+	IOHIDServiceClientRef screen = NULL, buttons = NULL, keyboard = NULL, mouse = NULL, consumer = NULL;
+	struct service *keyboard_svc = NULL, *mouse_svc = NULL;
 	struct hakios_touch t;
 	unsigned count = 0, waking = 0;
 	bool lock_held = false;
@@ -501,8 +739,9 @@ input_thread(__unused void *arg)
 			say("hakios: input: no HID client of type %d\n", types[i]);
 			continue;
 		}
-		IOHIDEventSystemClientScheduleWithDispatchQueue(client, dispatch_queue_create("hakios.input",
-		    dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0)));
+		hid_queue = dispatch_queue_create("hakios.input",
+		    dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+		IOHIDEventSystemClientScheduleWithDispatchQueue(client, hid_queue);
 		screen = make_service(client, "HakiOS touch screen", HID_PAGE_DIGITIZER, HID_USAGE_TOUCH_SCREEN, true);
 		if (screen == NULL) {
 			say("hakios: input: a HID client of type %d may not create services\n", types[i]);
@@ -510,6 +749,11 @@ input_thread(__unused void *arg)
 	}
 	if (screen != NULL) {
 		buttons = make_service(client, "HakiOS buttons", HID_PAGE_CONSUMER, HID_USAGE_CONSUMER_CONTROL, false);
+		consumer = make_service_kept(client, "HakiOS external media controls",
+		    HID_PAGE_CONSUMER, HID_USAGE_CONSUMER_CONTROL, false, NULL, true);
+		say("hakios: input: external consumer service %p\n", (void *)consumer);
+		sync_hid_keyboard(client, hid_queue, &keyboard, &keyboard_svc, false);
+		sync_hid_mouse(client, hid_queue, &mouse, &mouse_svc, false);
 		sensors_hid_start(client);
 	}
 	say("hakios: input: touch screen service %p, buttons %p\n", (void *)screen, (void *)buttons);
@@ -525,6 +769,26 @@ input_thread(__unused void *arg)
 
 		if (t.type == HAKIOS_COVER_STATE) {
 			cover_state(buttons, t.finger, lock_held);
+		} else if (t.type == HAKIOS_DEVICE_STATE) {
+			if (t.finger == HAKIOS_DEV_KEYBOARD) {
+				sync_hid_keyboard(client, hid_queue, &keyboard, &keyboard_svc, t.x != 0);
+			} else if (t.finger == HAKIOS_DEV_MOUSE) {
+				sync_hid_mouse(client, hid_queue, &mouse, &mouse_svc, t.x != 0);
+			}
+		} else if (t.type == HAKIOS_KEY_DOWN || t.type == HAKIOS_KEY_UP) {
+			if (t.finger == HID_PAGE_CONSUMER) {
+				send_key(consumer, &t);
+			} else {
+				if (keyboard == NULL) {
+					sync_hid_keyboard(client, hid_queue, &keyboard, &keyboard_svc, true);
+				}
+				send_key(keyboard, &t);
+			}
+		} else if (t.type == HAKIOS_MOUSE_MOVE || t.type == HAKIOS_MOUSE_SCROLL) {
+			if (mouse == NULL) {
+				sync_hid_mouse(client, hid_queue, &mouse, &mouse_svc, true);
+			}
+			send_mouse(mouse, &t);
 		} else if (t.type > HAKIOS_TOUCH_UP) {
 			if (buttons != NULL) {
 				if (t.finger == HAKIOS_BUTTON_LOCK) {
@@ -550,7 +814,8 @@ input_thread(__unused void *arg)
 				    micros(mach_absolute_time()));
 			}
 		}
-		if (t.type == HAKIOS_TOUCH_DOWN || t.type == HAKIOS_TOUCH_UP || count++ < 4) {
+		if (t.type >= HAKIOS_TOUCH_DOWN && t.type <= HAKIOS_TOUCH_UP &&
+		    (t.type == HAKIOS_TOUCH_DOWN || t.type == HAKIOS_TOUCH_UP || count++ < 4)) {
 			say("hakios: input: %s finger %u at %u %u (%.0f%% %.0f%%)\n",
 			    t.type == HAKIOS_TOUCH_DOWN ? "DOWN" : t.type == HAKIOS_TOUCH_UP ? "UP  " : "move",
 			    t.finger, t.x, t.y, t.x * 100.0 / 65535, t.y * 100.0 / 65535);
@@ -669,12 +934,11 @@ input_start(void)
 /* ---- big thread stacks, and CoreAnimation switches from the boot-args ------------------------------- */
 
 /*
- * No GPU: CoreAnimation draws with its software renderer, which walks the layer tree recursively
- * (CA::OGL render_layers -> LayerNode::apply -> ImagingNode::render -> ...). A deep but finite tree --
- * the app switcher's blurred snapshots of every app, a Settings push transition -- overflows the small
- * stack of the render thread and the process aborts (what looks like a "log out": SpringBoard and
- * backboardd respawn). Every thread this process makes with a stack under BIG_STACK_MIN gets BIG_STACK
- * instead, by interposing pthread_create, so the recursion has room.
+ * No GPU: CoreAnimation's software renderer walks the layer tree recursively (CA::OGL render_layers
+ * -> LayerNode::apply -> ImagingNode::render -> ...). Deep trees (the app switcher's blurred
+ * snapshots, a Settings push) overflow the render thread's small stack and abort the process, which
+ * looks like a log out. Interposing pthread_create gives every thread with a stack under
+ * BIG_STACK_MIN a BIG_STACK one.
  */
 #define BIG_STACK_MIN   (4u << 20)
 #define BIG_STACK       (24u << 20)
@@ -859,16 +1123,16 @@ caenv_from_bootargs(void)
 /* ---- SpringBoard: the device is "activated", and the setup assistant is not needed ------------------ */
 
 /*
- * SpringBoard decides whether to show the lock/home screen or the setup assistant from two things,
- * both of which depend on daemons this port does not run:
- *   - whether the device is "activated" (-[SBLockdownManager isActivated], normally the answer of
- *     mobileactivationd): forced to YES;
- *   - whether the setup assistant is required (-[SBSetupManager _setSetupRequiredReason:], normally
- *     driven by the purplebuddy state): forced to 0, "no reason".
- * Without these, unlocking launches Setup.app, whose first screen the software renderer cannot draw --
- * backboardd runs out of stack in CoreAnimation's render tree and SpringBoard respawns with it (the
- * "log out"). Swizzled by selector name only, so nothing here depends on a build of Darwin. (src/inject_sb.c
- * does the same for Darwin 16.5, by hard-coded address.)
+ * SpringBoard shows the lock/home screen or the setup assistant based on two answers from daemons
+ * this port does not run:
+ *
+ * - -[SBLockdownManager isActivated] (mobileactivationd): forced to YES;
+ *
+ * - -[SBSetupManager _setSetupRequiredReason:] (purplebuddy state): forced to 0, no reason.
+ *
+ * Otherwise unlocking launches Setup.app, which the software renderer cannot draw (backboardd runs
+ * out of stack). Swizzled by selector name only. src/inject_sb.c does the same for Darwin 16.5 by
+ * address.
  */
 static BOOL
 sb_is_activated(__unused id self, __unused SEL sel)
@@ -930,11 +1194,10 @@ sb_restore_wallpaper(void *context)
 }
 
 /*
- * PosterBoard is started by its clients' requests (its Mach service does not start it), and SpringBoard asks only
- * once it has a poster: so nothing starts it, and no poster is ever made (runs flip2, wp1). Asked here as a client
- * asks, through PosterBoardServices' PRSService: prewarm, which starts it and sets up its data store, the role
- * coordinators and their first posters. The reply's arguments are not looked at: what they are is not known, and
- * describing one took SpringBoard down (run wp4: a trap in snprintf inside the reply block).
+ * Nothing starts PosterBoard: its Mach service does not, and SpringBoard asks only once it has a
+ * poster. Ask as a client does, through PosterBoardServices' PRSService prewarm, which starts it
+ * and sets up its data store, role coordinators and first posters. The reply's arguments are not
+ * inspected: describing one crashed SpringBoard (a trap in snprintf inside the reply block).
  */
 static void
 sb_prewarm_done(void *context)
@@ -985,10 +1248,9 @@ springboard_fixes(void)
 }
 
 /*
- * PosterBoard: why no poster is made. The first lock and home screen posters are made by PosterBoard's role
- * coordinators from +[PBFInitialPosterHelper initialPosterConfigurationsWithModelCoordinatorProvider:role:], out of
- * the poster extensions it knows. Each step is said here, and 30 s on what the data store has: its extensions and
- * each role's posters.
+ * PosterBoard: why no poster is made. The first posters come from the role coordinators via
+ * +[PBFInitialPosterHelper initialPosterConfigurationsWithModelCoordinatorProvider:role:]. Each
+ * step is logged, and after 30 s what the data store has: its extensions and each role's posters.
  */
 static const char *
 pb_desc(id object, char *buffer, size_t size)
@@ -1051,23 +1313,21 @@ pb_setup_coordinators(id self, SEL sel)
 static void pb_report(void *context);
 
 /*
- * ... and the first lock screen poster, asked for again once the poster extensions are known. The role coordinators
- * are set up as the data store is built, which here is before PosterBoard has found a single poster extension (/var
- * is made at every boot and the extension registry is still being filled), so +[PBFInitialPosterHelper
- * initialPosterConfigurationsWithModelCoordinatorProvider:role:] finds neither the hero poster's extension nor
- * com.apple.PaperBoard.LegacyPoster (-pbf_posterExtensionStoreCoordinatorForProviderIdentifier:error: answers nil)
- * and the role starts with none (runs glass8, glass10: "initial posters for PRPosterRoleLockScreen: 0 (nil)").
- * PosterBoard asks again only when a change to the role is finalised with no poster left
- * (-[PBFPosterRoleCoordinator finalizeChangesWithChangeHandler:outEvents:error:]). Asked here the same way, and what
- * it answers -- PRMutablePosterConfigurations -- handed in as incoming posters, which adds them to the role
- * (-processIncomingPosterConfiguration:completion: -> addPosterToRole:incomingPoster:). Once per boot.
+ * ... and the first lock screen poster is requested again once the poster extensions are known. The
+ * role coordinators are set up before PosterBoard has found any extension (/var is fresh at every
+ * boot), so the initial helper finds neither the hero poster nor com.apple.PaperBoard.LegacyPoster
+ * and the role starts empty ("initial posters for PRPosterRoleLockScreen: 0 (nil)"). PosterBoard
+ * only asks again when a role change leaves it empty (-[PBFPosterRoleCoordinator
+ * finalizeChangesWithChangeHandler:outEvents:error:]). Asked here the same way, and the returned
+ * PRMutablePosterConfigurations are fed in as incoming posters
+ * (-processIncomingPosterConfiguration:completion:). Once per boot.
  */
 static int pb_initial_tried;
 
 /*
- * What the helper finds, step by step, while it is asked again (pb_tracing) -- and every failure to find an extension's
- * store at any time. PosterBoard's own log of these steps (PBFLogPosterContents) reaches the console only in the live
- * log of a run, not in what is kept of it (run glass11).
+ * What the helper finds, step by step, while it is asked again (pb_tracing), and every failure to
+ * find an extension's store. PosterBoard's own log of these steps (PBFLogPosterContents) only shows
+ * in the live console.
  */
 static volatile int pb_tracing;
 static id (*orig_store_for_provider)(id, SEL, id, id *);
@@ -1251,10 +1511,9 @@ pb_report(void *context)
 }
 
 /*
- * Why the data store is not made: PosterBoard's own log (run glass1, 28 October) says "Beginning migration to
- * Version 59", "Failed to migrate to Version 61 from 59", then "could not initialize data store: Data store
- * could not be created for an un[known reason]" -- on a /var made fresh at every boot. The migration and the
- * build, with their arguments and the NSError they give back.
+ * Why the data store is not made: PosterBoard logs "Failed to migrate to Version 61 from 59", then
+ * "could not initialize data store", on a /var made fresh at every boot. Log the migration and the
+ * build with their arguments and NSError.
  */
 static BOOL (*orig_migrate)(Class, SEL, id, unsigned long, unsigned long, BOOL, id *);
 
@@ -1309,12 +1568,12 @@ pb_without(id dict, const char *key)
 }
 
 /*
- * The check that fails it. The migrator makes a version's directories (store, extension container, gallery
- * cache) and then asks __PBFDetermineDataStoreViabilityForVersionWithinBaseURL whether that version is viable:
- * each must exist AND -[NSURL pbf_URLIsReachableAndConformToResourceValues:error:] against
- * PFPosterPathURLResourceValues(), whose file protection class this port's /var (no keybag, no data protection)
- * never reports -- so a store made a moment ago was "not viable" and the migration gave up with no error (run
- * glass4: 59 -> 61 FAILED, every directory made). Checked again without the class when the first answer is no.
+ * The check that fails it: after making a version's directories, the migrator asks
+ * __PBFDetermineDataStoreViabilityForVersionWithinBaseURL, which requires -[NSURL
+ * pbf_URLIsReachableAndConformToResourceValues:error:] against PFPosterPathURLResourceValues().
+ * That includes a file protection class this /var never reports (no keybag, no data protection), so
+ * a fresh store was "not viable" and the migration gave up silently. If the first answer is no,
+ * check again without the class.
  */
 static BOOL (*orig_url_conform)(id, SEL, id, id *);
 
@@ -1366,12 +1625,11 @@ pb_fm_create(id self, SEL sel, id url, BOOL intermediate, id attributes, id *err
 }
 
 /*
- * ... and the files it writes with -[NSData writeToURL:options:error:]: a descriptor's identity
- * (PRBPosterExtensionDataStore/61/Extensions/<extension>/descriptors/<UUID>/com.apple.posterkit.provider.descriptor.identifier)
- * is written NSDataWritingAtomic | NSDataWritingFileProtectionNone by +[PBFPosterModelStoreCoordinator
- * createNewStoreCoordinatorWithPath:error:], and that write failed for every default poster (run glass12: "dynamic
- * descriptor space.dynamic made: NO ... errno=-1"), so no lock screen poster was ever made. Said with its error, then
- * once more without the protection class, then without the atomic rename as well.
+ * ... and files written with -[NSData writeToURL:options:error:]. A descriptor's identity file is
+ * written NSDataWritingAtomic | NSDataWritingFileProtectionNone by +[PBFPosterModelStoreCoordinator
+ * createNewStoreCoordinatorWithPath:error:], and that write failed for every default poster, so no
+ * lock screen poster was made. Log the error, then retry without the protection class, then also
+ * without the atomic rename.
  */
 static BOOL (*orig_data_write)(id, SEL, id, unsigned long, id *);
 
@@ -1402,9 +1660,9 @@ pb_data_write(id self, SEL sel, id url, unsigned long options, id *error)
 }
 
 /*
- * Who makes PosterBoard's "errno=-1" errors: the dynamic descriptor of every default poster failed with one whose
- * URL is the descriptor's identity file, after that file was written (run glass13: no write failed). Each such error
- * is said with the calls that made it, as image + offset from the image's header (dladdr names only exported symbols).
+ * Who makes PosterBoard's "errno=-1" errors (the default posters' dynamic descriptors failed with
+ * one naming the identity file even after it was written). Each such error is logged with its
+ * callers as image + offset (dladdr names only exported symbols).
  */
 static id (*orig_general_error)(id, SEL, long, id);
 
@@ -1470,14 +1728,11 @@ pb_error_with_domain(id self, SEL sel, id domain, long code, id info)
 }
 
 /*
- * THE WALLPAPER'S LAST STEP. Every store PosterBoard makes for a poster or a descriptor has its internal directories
- * marked purgeable first (-[PBFPosterModelStoreCoordinator _accessQueue_correctPermissionsForInternalDirectories:],
- * -[PBFPosterExtensionStoreCoordinator _correctPermissionsForInternalDirectories]) by -[NSURL pbf_setPurgable:error:]:
- * open() and ffsctl(fd, APFSIOC_MARK_PURGEABLE). That is APFS's, and /var here is the kernel's ramfs, whose ioctl
- * answers ENOTTY to everything; the failure comes back as an error with "errno" -1 (the return value), the store is
- * not made, and so neither the hero poster (com.apple.MercuryPoster) nor the legacy one could be set up: no lock screen
- * poster, a black wallpaper (runs glass12-14: "failed to correct file purgable", "errno=-1"). Purgeable is a hint
- * for reclaiming space, which a memory filesystem has no use for: a failure is taken as done.
+ * The wallpaper's last step. PosterBoard marks each store's internal directories purgeable (-[NSURL
+ * pbf_setPurgable:error:]: open() and ffsctl(fd, APFSIOC_MARK_PURGEABLE)). /var here is not APFS
+ * and answers ENOTTY, the error comes back as "errno" -1, the store is not made, and neither
+ * com.apple.MercuryPoster nor the legacy poster can be set up: black wallpaper. Purgeable is only a
+ * space-reclaim hint, useless on a memory filesystem, so a failure is treated as success.
  */
 static BOOL (*orig_set_purgable)(id, SEL, BOOL, id *);
 
@@ -1539,9 +1794,9 @@ pb_url_update(id self, SEL sel, id values, id *error)
 }
 
 /*
- * Where PosterBoard traps. With its data store made at last (pb_url_conform) it dies of SIGTRAP ~100 ms after
- * every launch, right after "Data store migration not needed" (run glass5), and no crash report reaches the
- * console. The trap's pc and the frame chain, each named by dladdr, then the default action.
+ * Where PosterBoard traps: with its data store made (pb_url_conform) it dies of SIGTRAP about 100
+ * ms after launch, right after "Data store migration not needed", with no crash report. Log the
+ * trap's pc and frame chain (named by dladdr), then take the default action.
  */
 static void
 pb_say_frame(const char *what, uintptr_t pc)

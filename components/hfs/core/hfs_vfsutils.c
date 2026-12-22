@@ -931,8 +931,10 @@ OSErr hfs_MountHFSPlusVolume(struct hfsmount *hfsmp, HFSPlusVolumeHeader *vhp,
 	hfs_privatedir_init(hfsmp, FILE_HARDLINKS);
 	hfs_privatedir_init(hfsmp, DIR_HARDLINKS);
 
-	if ((hfsmp->hfs_flags & HFS_READ_ONLY) == 0)
+	if ((hfsmp->hfs_flags & HFS_READ_ONLY) == 0) {
 		hfs_remove_orphans(hfsmp);
+		hfs_remove_stale_attrs(hfsmp);
+	}
 
 	/* See if we need to erase unused Catalog nodes due to <rdar://problem/6947811>. */
 	if ((hfsmp->hfs_flags & HFS_READ_ONLY) == 0)
@@ -1626,6 +1628,27 @@ GetFileInfo(ExtendedVCB *vcb, __unused u_int32_t dirid, const char *name,
  * If the volume was not cleanly unmounted then some of these may
  * have persisted and need to be removed.
  */
+void
+hfs_remove_stale_attrs(struct hfsmount *hfsmp)
+{
+	unsigned removed = 0;
+	for (unsigned i = 0; i < hfsmp->hfs_stale_attr_count; i++) {
+		bool started_tr = false;
+		int error = hfs_removeallattr(hfsmp, hfsmp->hfs_stale_attrs[i], &started_tr);
+		if (started_tr)
+			hfs_end_transaction(hfsmp);
+		if (error == 0)
+			removed++;
+		else
+			hfs_say("hfs: attributes of gone file %u not removed (%d)\n",
+			    hfsmp->hfs_stale_attrs[i], error);
+	}
+	if (hfsmp->hfs_stale_attr_count)
+		hfs_say("hfs: removed the attributes of %u of %u gone files\n",
+		    removed, hfsmp->hfs_stale_attr_count);
+	hfsmp->hfs_stale_attr_count = 0;
+}
+
 void
 hfs_remove_orphans(struct hfsmount * hfsmp)
 {
