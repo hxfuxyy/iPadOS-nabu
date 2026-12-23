@@ -6,7 +6,7 @@
 > **Не хочете вводити все руками?** Цей скрипт сам зробить усі кроки нижче й спитає, що потрібно:
 >
 > ```sh
-> curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/18.6.2-wip/get-hakios.sh | bash
+> curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/18.6.2/get-hakios.sh | bash
 > ```
 
 ## Що потрібно

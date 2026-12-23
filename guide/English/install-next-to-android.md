@@ -6,7 +6,7 @@
 > **Prefer not to type?** This script does every step below for you and asks what it needs:
 >
 > ```sh
-> curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/18.6.2-wip/get-hakios.sh | bash
+> curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/18.6.2/get-hakios.sh | bash
 > ```
 
 ## What you need

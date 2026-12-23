@@ -4,7 +4,7 @@ Bug reports, fixes and translations are welcome. Questions and help with install
 
 ## Sending a change
 
-1. Fork the repository and branch from `27.2`. iPadOS 18.6.2 lives in `18.6.2-wip`.
+1. Fork the repository and branch from `27.2`. iPadOS 18.6.2 lives in `18.6.2`.
 2. Make one logical change per commit. Start the subject with the part you changed, for example `wifi: ...` or `docs: ...`.
 3. Run the checks:
 

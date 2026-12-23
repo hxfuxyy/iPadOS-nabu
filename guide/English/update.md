@@ -6,7 +6,7 @@
 > **Prefer not to type?** Put the tablet in fastboot (own partitions) or in Android (DSU) and run the script:
 >
 > ```sh
-> curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/18.6.2-wip/get-hakios.sh | bash
+> curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/18.6.2/get-hakios.sh | bash
 > ```
 
 The commands are for `bash`, one block after another in the same terminal. Start it first:

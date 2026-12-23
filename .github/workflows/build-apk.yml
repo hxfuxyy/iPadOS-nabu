@@ -3,7 +3,7 @@ name: CI — HakiOS Installer (Android APK)
 on:
   workflow_dispatch:
   push:
-    branches: [27.2, 18.6.2-wip]
+    branches: [27.2, 18.6.2]
     paths:
       - tools/android/hakios-installer/**
       - .github/workflows/build-apk.yml

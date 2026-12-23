@@ -6,7 +6,7 @@
 > **Не хотите вводить всё руками?** Переведите планшет в fastboot (свои разделы) или включите в Android (DSU) и запустите скрипт:
 >
 > ```sh
-> curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/18.6.2-wip/get-hakios.sh | bash
+> curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/18.6.2/get-hakios.sh | bash
 > ```
 
 Команды рассчитаны на `bash`. Выполняйте блоки по очереди в одном терминале. Сначала запустите его:

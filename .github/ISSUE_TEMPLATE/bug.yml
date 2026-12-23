@@ -26,7 +26,7 @@ body:
     attributes:
       label: iPadOS version / branch
       options:
-        - "iPadOS 18.6.2 (22G100) — branch 18.6.2-wip"
+        - "iPadOS 18.6.2 (22G100) — branch 18.6.2"
         - "iPadOS 27.2 (24B119) — branch 27.2"
         - "Host tools / CI only"
     validations:

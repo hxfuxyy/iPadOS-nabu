@@ -9,7 +9,7 @@
 > **Не хотите вводить всё руками?** Этот скрипт сам сделает все шаги ниже и спросит, что нужно:
 >
 > ```sh
-> curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/18.6.2-wip/get-hakios.sh | bash
+> curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/18.6.2/get-hakios.sh | bash
 > ```
 
 ## Что нужно

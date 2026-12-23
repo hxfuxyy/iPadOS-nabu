@@ -6,7 +6,7 @@
 > **Prefer not to type?** This script builds everything and can also install it:
 >
 > ```sh
-> curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/18.6.2-wip/get-hakios.sh | bash
+> curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/18.6.2/get-hakios.sh | bash
 > ```
 
 On Windows, start with [**`🪟 Windows 10 and 11`**](windows.md).
@@ -45,7 +45,7 @@ sudo dnf install gcc gcc-c++ make clang llvm lld python3 python3-pip meson ninja
 ## 2. Download HakiOS
 
 ```sh
-git clone -b 18.6.2-wip https://github.com/hxfuxyy/iPadOS-nabu.git ~/hakios
+git clone -b 18.6.2 https://github.com/hxfuxyy/iPadOS-nabu.git ~/hakios
 cd ~/hakios
 mkdir -p .hakios/bin .hakios/ios out
 ```

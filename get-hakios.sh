@@ -4,7 +4,7 @@ set -euo pipefail
 repo=https://github.com/hxfuxyy/iPadOS-nabu.git
 raw=https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu
 directory=${HAKIOS_DIR:-}
-ref=18.6.2-wip
+ref=18.6.2
 serial=${ANDROID_SERIAL:-}
 container=0 install=0 install_only=0 clean=0 dry=0 jb=1 yes=0 apk=0
 userdata_gib=
@@ -16,7 +16,7 @@ usage() {
 Usage: get-hakios.sh [options]
 
   --dir PATH         checkout and work directory (default ~/hakios)
-  --ref REF          branch or tag to build (default 18.6.2-wip)
+  --ref REF          branch or tag to build (default 18.6.2)
   --serial SERIAL    tablet to install to (adb/fastboot serial)
   --install          install on the tablet without asking
   --no-install       only build, do not offer to install

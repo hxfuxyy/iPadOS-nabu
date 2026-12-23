@@ -6,7 +6,7 @@
 > **Не хотите вводить всё руками?** Этот скрипт сам всё соберёт и может сразу установить:
 >
 > ```sh
-> curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/18.6.2-wip/get-hakios.sh | bash
+> curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/18.6.2/get-hakios.sh | bash
 > ```
 
 Если у вас Windows, начните с [**`🪟 Windows 10 и 11`**](windows.md).
@@ -45,7 +45,7 @@ sudo dnf install gcc gcc-c++ make clang llvm lld python3 python3-pip meson ninja
 ## 2. Скачайте HakiOS
 
 ```sh
-git clone -b 18.6.2-wip https://github.com/hxfuxyy/iPadOS-nabu.git ~/hakios
+git clone -b 18.6.2 https://github.com/hxfuxyy/iPadOS-nabu.git ~/hakios
 cd ~/hakios
 mkdir -p .hakios/bin .hakios/ios out
 ```
