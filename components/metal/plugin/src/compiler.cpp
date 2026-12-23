@@ -75,6 +75,8 @@ bool argumentBufferLayout(const void*, size_t, uint32_t, std::vector<std::pair<u
     return false;
 }
 
+std::vector<StageArgument> stageArguments(const void*, size_t) { return {}; }
+
 bool knownBufferControlBytes(const void*, size_t, const FunctionConstants&, uint32_t, size_t, std::vector<uint8_t>*, std::string* why) {
     *why = "no compiler in this build: it is linked in with MESA_BUILD= (tools/compiler.mk), and was not";
     return false;
@@ -1684,6 +1686,19 @@ bool specialisationIndexSave(const void* bitcode, size_t size, const FunctionCon
     for (const std::vector<uint8_t>* k : keys) w.raw(k->data(), length);
     cacheWrite(dir, name, w);
     return true;
+}
+
+std::vector<StageArgument> stageArguments(const void* bitcode, size_t size) {
+    std::vector<StageArgument> list;
+    void* mem = ralloc_context(nullptr);
+    air_argument* found = nullptr;
+    const unsigned count = air_module_arguments(mem, bitcode, size, &found);
+    for (unsigned i = 0; i < count; i++) {
+        const air_argument& a = found[i];
+        list.push_back(StageArgument{StageArgument::Kind(a.kind), a.name, a.type, a.depth, a.index, a.count, a.size, a.align, a.offset, a.reads, a.writes});
+    }
+    ralloc_free(mem);
+    return list;
 }
 
 bool knownBufferControlBytes(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t binding, size_t length,
