@@ -68,7 +68,7 @@ MIN_FILES = ['usr/lib/dyld', 'sbin/launchd', 'bin/ps', 'bin/df', 'usr/bin/uname'
              'usr/bin/id', 'usr/bin/true', 'usr/sbin/sysctl', 'usr/libexec/xpcproxy',
              'System/Library/CoreServices/SystemVersion.plist']
 
-PRUNED_APPS = ('Podcasts', 'Maps', 'Freeform', 'Music', 'Books', 'Setup', 'Journal', 'Bridge', 'Fitness',
+PRUNED_APPS = ('MTLReplayer', 'Podcasts', 'Maps', 'Freeform', 'Music', 'Books', 'Setup', 'Journal', 'Bridge', 'Fitness',
                'SOSBuddy', 'Diagnostics', 'DiagnosticsService', 'SequoiaTranslator', 'Games', 'AppleTV', 'News',
                'ContinuityCaptureShieldUI')
 PRUNED_PATHS = ('System/Library/CoreServices/RawCamera.bundle/RawSFD/',
