@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <string.h>
 
+enum { WifiAutoJoinAlreadyAssociated = 11 };
 enum wifi_link_state { WifiLinkUnknown, WifiLinkDown, WifiLinkUp };
 
 static inline enum wifi_link_state
@@ -15,7 +16,7 @@ wifi_autojoin_link_state(bool valid, bool active)
 static inline bool
 wifi_autojoin_false_association(enum wifi_link_state link, long long error, unsigned long long reason)
 {
-	return link == WifiLinkDown && error == 37 && reason == 11;
+	return link == WifiLinkDown && error == 37 && reason == WifiAutoJoinAlreadyAssociated;
 }
 
 static inline bool

@@ -50,6 +50,7 @@ static id<AutoJoinInterface> active_wifi;
 static bool (*unlocked)(void *);
 static void (*set_associated_network)(id, SEL, id);
 static BOOL (*allow_auto_join)(id, SEL, long long, NSError *__autoreleasing *, unsigned long long *);
+static BOOL (*allow_auto_join18)(id, SEL, long long, NSError *__autoreleasing *);
 static Class scan_result_class;
 static enum wifi_link_state station_link_state(void);
 
@@ -116,6 +117,27 @@ allow_disconnected_auto_join(id manager, SEL selector, long long trigger, NSErro
 	}
 	if (reason != NULL) {
 		*reason = denied;
+	}
+	return allowed;
+}
+
+static BOOL
+allow_disconnected_auto_join18(id manager, SEL selector, long long trigger, NSError *__autoreleasing *error)
+{
+	NSError *__autoreleasing rejection = nil;
+	BOOL allowed = allow_auto_join18(manager, selector, trigger, &rejection);
+	if (!allowed && wifi_autojoin_false_association(station_link_state(), rejection.code, WifiAutoJoinAlreadyAssociated)) {
+		static unsigned logged;
+		if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 4) {
+			fprintf(stderr, "hakios-autojoin: wifid cleared AlreadyAssoc rejection with en0 link down\n");
+		}
+		if (error != NULL) {
+			*error = nil;
+		}
+		return YES;
+	}
+	if (error != NULL && rejection != nil) {
+		*error = rejection;
 	}
 	return allowed;
 }
@@ -199,7 +221,16 @@ watch_association(void)
 		    method_getTypeEncoding(allow_method));
 		fprintf(stderr, "hakios-autojoin: wifid watching %s.%s\n", class_getName(manager), sel_getName(allow_selector));
 	} else {
-		fprintf(stderr, "hakios-autojoin: wifid allow auto-join callout unavailable\n");
+		allow_selector = NSSelectorFromString(@"__calloutToAllowAutoJoinWithTrigger:error:");
+		allow_method = class_getInstanceMethod(manager, allow_selector);
+		if (allow_method != NULL && strcmp(method_getTypeEncoding(allow_method), "B32@0:8q16^@24") == 0) {
+			allow_auto_join18 = (void *)method_getImplementation(allow_method);
+			class_replaceMethod(manager, allow_selector, (IMP)allow_disconnected_auto_join18,
+			    method_getTypeEncoding(allow_method));
+			fprintf(stderr, "hakios-autojoin: wifid watching %s.%s\n", class_getName(manager), sel_getName(allow_selector));
+		} else {
+			fprintf(stderr, "hakios-autojoin: wifid allow auto-join callout unavailable\n");
+		}
 	}
 	watch_network_getter(manager, @selector(associatedNetwork));
 	watch_associated_flag(manager, @selector(isAssociated));
