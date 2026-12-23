@@ -92,6 +92,9 @@ adb reboot bootloader
 fastboot boot out/hakios-wipe.img
 ```
 
+> [!IMPORTANT]
+> The first start takes 2 to 3 minutes. The screen can stay black or frozen for about a minute: do not turn the tablet off. [What to do if it does not pass](troubleshooting.md#the-wallpaper-stays-black-and-everything-is-very-slow).
+
 > [!NOTE]
 > Use `hakios-wipe.img` only once: it erases iPadOS data when that data is damaged.
 

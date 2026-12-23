@@ -29,6 +29,21 @@ Wait until the recovery menu is on the screen and repeat the step that releases 
 
 ## Starting
 
+### The screen is black or frozen on the first start
+
+Wait. The first start takes 2 to 3 minutes: iPadOS prepares its graphics, and for about a minute the screen can stay black or not react to touch. The wallpaper appears last. Do not turn the tablet off during this. Later starts are faster.
+
+### The wallpaper stays black and everything is very slow
+
+If this does not pass after 5 minutes, the graphics chip (GPU) probably did not start and the processor draws everything. Leave the tablet on, connect it to the PC and run:
+
+```sh
+cd ~/hakios
+bash scripts/logs.sh --check
+```
+
+If it says `GPU: NOT WORKING`, restart the tablet and start iPadOS once more. If it happens again, send us that text and the log file: we cannot find the cause without them.
+
 ### The tablet hangs or shows only text
 
 Hold **Power** for about 10 seconds. With `fastboot boot`, the next start opens Android again. Then start iPadOS once more. If it happens every time, take a log.
