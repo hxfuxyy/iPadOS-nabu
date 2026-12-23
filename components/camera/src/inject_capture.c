@@ -857,13 +857,39 @@ ext_attrs_init(id self, SEL selector, id dict)
 	return original_ext_attrs_init(self, selector, dict);
 }
 
+static bool
+fix_source_attributes(CFMutableDictionaryRef attrs)
+{
+	CFStringRef key = CFSTR("StillImageNoiseReductionAndFusionScheme");
+	CFTypeRef asked = CFDictionaryGetValue(attrs, key);
+	int scheme = 0;
+	bool fixed = false;
+
+	if (asked != NULL && CFGetTypeID(asked) == CFNumberGetTypeID() &&
+	    CFNumberGetValue((CFNumberRef)asked, kCFNumberIntType, &scheme) && clamp_fusion_scheme(scheme) != scheme) {
+		scheme = clamp_fusion_scheme(scheme);
+		CFNumberRef number = CFNumberCreate(NULL, kCFNumberIntType, &scheme);
+		if (number != NULL) {
+			CFDictionarySetValue(attrs, key, number);
+			CFRelease(number);
+			fixed = true;
+		}
+	}
+	if (torch >= 0 && dict_is_rear_camera(attrs)) {
+		CFDictionarySetValue(attrs, CFSTR("Flash"), kCFBooleanTrue);
+		CFDictionarySetValue(attrs, CFSTR("Torch"), kCFBooleanTrue);
+		fixed = true;
+	}
+	return fixed;
+}
+
 typedef void (*add_source_info_fn)(id, SEL, id);
 static add_source_info_fn original_add_source_info;
 
 static void
 add_source_info_dicts(id self, SEL selector, id dicts)
 {
-	if (torch < 0 || dicts == nil || CFGetTypeID((CFTypeRef)dicts) != CFArrayGetTypeID()) {
+	if (dicts == nil || CFGetTypeID((CFTypeRef)dicts) != CFArrayGetTypeID()) {
 		original_add_source_info(self, selector, dicts);
 		return;
 	}
@@ -883,15 +909,12 @@ add_source_info_dicts(id self, SEL selector, id dicts)
 		if (item != NULL && CFGetTypeID(item) == CFDictionaryGetTypeID()) {
 			attrs = CFDictionaryGetValue((CFDictionaryRef)item, CFSTR("Attributes"));
 		}
-		if (attrs != NULL && CFGetTypeID(attrs) == CFDictionaryGetTypeID() &&
-		    dict_is_rear_camera((CFDictionaryRef)attrs)) {
+		if (attrs != NULL && CFGetTypeID(attrs) == CFDictionaryGetTypeID()) {
 			CFMutableDictionaryRef fixed_attrs = CFDictionaryCreateMutableCopy(NULL, 0, (CFDictionaryRef)attrs);
 			CFMutableDictionaryRef fixed_item = fixed_attrs != NULL ?
 			    CFDictionaryCreateMutableCopy(NULL, 0, (CFDictionaryRef)item) : NULL;
 
-			if (fixed_attrs != NULL && fixed_item != NULL) {
-				CFDictionarySetValue(fixed_attrs, CFSTR("Flash"), kCFBooleanTrue);
-				CFDictionarySetValue(fixed_attrs, CFSTR("Torch"), kCFBooleanTrue);
+			if (fixed_attrs != NULL && fixed_item != NULL && fix_source_attributes(fixed_attrs)) {
 				CFDictionarySetValue(fixed_item, CFSTR("Attributes"), fixed_attrs);
 				CFArrayAppendValue(out, fixed_item);
 				CFRelease(fixed_item);
@@ -912,7 +935,7 @@ add_source_info_dicts(id self, SEL selector, id dicts)
 		static bool logged;
 		if (!logged) {
 			logged = true;
-			say("hakios: cameracaptured: rear camera Flash/Torch enabled in FigCaptureSourceBackings\n");
+			say("hakios: cameracaptured: camera attributes fixed in FigCaptureSourceBackings\n");
 		}
 	}
 	original_add_source_info(self, selector, patched ? (id)out : dicts);
