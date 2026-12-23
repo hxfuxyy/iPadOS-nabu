@@ -197,12 +197,12 @@ diff --git a/bsd/kern/kern_event.c b/bsd/kern/kern_event.c
  #endif /* SKYWALK && XNU_TARGET_OS_OSX */
  
 -	/* Verify the message is small enough to fit in one mbuf w/o cluster */
-+	/* The iPadOS Wi-Fi association completion has a 540-byte report after the interface name. */
-+	bool wifi_assoc_done = event_msg->vendor_code == KEV_VENDOR_APPLE &&
-+	    event_msg->kev_class == KEV_IEEE80211_CLASS && event_msg->kev_subclass == 1 &&
-+	    event_msg->event_code == 9 && event_msg->dv[0].data_length == 16 &&
-+	    event_msg->dv[1].data_length == 0x21c && event_msg->dv[2].data_length == 0;
-+	u_int32_t max_size = wifi_assoc_done ? MCLBYTES : MLEN;
++	/* Two iPadOS Wi-Fi events do not fit one mbuf after the interface name: the association's end and the signal. */
++	bool wifi_report = event_msg->vendor_code == KEV_VENDOR_APPLE &&
++	    event_msg->kev_class == KEV_IEEE80211_CLASS && event_msg->kev_subclass == 1 && event_msg->dv[0].data_length == 16 &&
++	    ((event_msg->event_code == 9 && event_msg->dv[1].data_length == 0x21c) ||
++	    (event_msg->event_code == 39 && event_msg->dv[1].data_length == 0x250)) && event_msg->dv[2].data_length == 0;
++	u_int32_t max_size = wifi_report ? MCLBYTES : MLEN;
  	total_size = KEV_MSG_HEADER_SIZE;
  
  	for (i = 0; i < 5; i++) {

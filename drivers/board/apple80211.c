@@ -235,6 +235,7 @@ _Static_assert(sizeof(struct apple80211_scan_result) == 1164 && offsetof(struct 
 /* Apple80211's events (APPLE80211_M_...) */
 enum { EVENT_POWER_CHANGED = 1, EVENT_SSID_CHANGED = 2, EVENT_BSSID_CHANGED = 3, EVENT_LINK_CHANGED = 4, EVENT_ASSOC_DONE = 9,
        EVENT_SCAN_DONE = 10, EVENT_RSN_HANDSHAKE_DONE = 20, EVENT_RSSI_CHANGED = 39 };
+enum { BSSID_CHANGED_SIZE = 28 };
 
 static const char interface_name[16] = "en0";
 
@@ -1202,7 +1203,8 @@ hakios_apple80211_event(enum hakios_sta_event event, int status)
 		link.noise = DEFAULT_NOISE_DBM;
 		link.snr = (uint16_t)bss_snr(state->bss.rssi);
 		post(EVENT_SSID_CHANGED, NULL, 0);
-		post(EVENT_BSSID_CHANGED, NULL, 0);
+		static const uint8_t bssid_changed[BSSID_CHANGED_SIZE];
+		post(EVENT_BSSID_CHANGED, bssid_changed, sizeof(bssid_changed));
 		if (state->security == HAKIOS_STA_WPA2_PSK) {
 			post(EVENT_RSN_HANDSHAKE_DONE, NULL, 0);
 		}
