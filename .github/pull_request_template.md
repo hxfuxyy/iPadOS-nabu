@@ -5,7 +5,7 @@
 ## Target branch
 
 - [ ] `27.2` (iPadOS 27.2 / `24B119`)
-- [ ] `18.6.2-wip` (iPadOS 18.6.2 / `22G100`)
+- [ ] `18.6.2` (iPadOS 18.6.2 / `22G100`)
 
 ## How it was verified
 

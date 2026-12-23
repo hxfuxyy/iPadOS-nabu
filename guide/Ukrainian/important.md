@@ -32,6 +32,6 @@ adb shell getprop ro.product.device
 
 ## Яка це версія?
 
-Це iPadOS 27.2 з новим дизайном. Вона важча й витрачає більше заряду, ніж [18.6.2](https://github.com/hxfuxyy/iPadOS-nabu/tree/18.6.2-wip), яка ще в роботі.
+Це iPadOS 27.2 з новим дизайном. Вона важча й витрачає більше заряду, ніж [18.6.2](https://github.com/hxfuxyy/iPadOS-nabu/tree/18.6.2), яка ще в роботі.
 
 [**`📥 До встановлення`**](install.md)

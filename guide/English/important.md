@@ -32,6 +32,6 @@ There is no Apple Account, App Store, iCloud, iMessage or notifications from App
 
 ## Which version?
 
-This is iPadOS 27.2 with the new design. It is heavier and uses more battery than [18.6.2](https://github.com/hxfuxyy/iPadOS-nabu/tree/18.6.2-wip), which is still in progress.
+This is iPadOS 27.2 with the new design. It is heavier and uses more battery than [18.6.2](https://github.com/hxfuxyy/iPadOS-nabu/tree/18.6.2), which is still in progress.
 
 [**`📥 Go to installation`**](install.md)

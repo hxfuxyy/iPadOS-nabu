@@ -36,7 +36,7 @@ Something went wrong? See [**`🔧 Troubleshooting`**](guide/English/troubleshoo
 - [Building from source](guide/English/building.md)
 - [Technical documentation](Documentation/README.md)
 - [Contributing](CONTRIBUTING.md)
-- [iPadOS 18.6.2 branch](https://github.com/hxfuxyy/iPadOS-nabu/tree/18.6.2-wip) (work in progress)
+- [iPadOS 18.6.2 branch](https://github.com/hxfuxyy/iPadOS-nabu/tree/18.6.2) (work in progress)
 - [Licence](LICENSE) and [third-party notices](NOTICE.md)
 
 </details>
