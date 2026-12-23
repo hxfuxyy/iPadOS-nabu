@@ -605,7 +605,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  	return error;
  }
  
-@@ -6724,16 +6893,198 @@ bad:
+@@ -6724,16 +6893,212 @@ bad:
   * Note:	The argument and environment vectors are user space pointers
   *		to arrays of user space pointers.
   */
@@ -649,6 +649,19 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 +}
 +
 +static bool
++exec_inject_app_tweaks(void)
++{
++	vnode_t vp = NULLVP;
++
++	if (vnode_lookup("/private/var/mobile/Library/Caches/com.hakios.app-tweaks", VNODE_LOOKUP_NOFOLLOW, &vp,
++	    vfs_context_current()) != 0) {
++		return false;
++	}
++	vnode_put(vp);
++	return true;
++}
++
++static bool
 +exec_inject_app_selector(struct image_params *imgp, const char *word, size_t len,
 +    const char *name, size_t namelen)
 +{
@@ -661,8 +674,9 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 +		return strcmp(path, "/System/Library/CoreServices/SpringBoard.app/SpringBoard") == 0;
 +	}
 +	if (len == sizeof("@installedapp") - 1 && strncmp(word, "@installedapp", len) == 0) {
-+		return exec_inject_app_path(path, "/var/containers/Bundle/Application/", true) ||
-+		       exec_inject_app_path(path, "/private/var/containers/Bundle/Application/", true);
++		return (exec_inject_app_path(path, "/var/containers/Bundle/Application/", true) ||
++		       exec_inject_app_path(path, "/private/var/containers/Bundle/Application/", true)) &&
++		       exec_inject_app_tweaks();
 +	}
 +	size_t stocklen = sizeof("@stock:") - 1;
 +	if (len != stocklen + namelen || strncmp(word, "@stock:", stocklen) != 0 ||
@@ -804,7 +818,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  	/*
  	 * Adjust space reserved for the path name by however much padding it
  	 * needs. Doing this here since we didn't know if this would be a 32-
-@@ -6897,6 +7248,118 @@ exec_extract_strings(struct image_params *imgp)
+@@ -6897,6 +7262,118 @@ exec_extract_strings(struct image_params *imgp)
  		imgp->ip_envc++;
  	}
  
@@ -923,7 +937,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  	/* Save space for envv[] NULL terminator */
  	if (imgp->ip_argspace < new_ptr_size) {
  		error = E2BIG;
-@@ -7407,6 +7870,7 @@ exec_check_permissions(struct image_params *imgp)
+@@ -7407,6 +7884,7 @@ exec_check_permissions(struct image_params *imgp)
  
  	/* Only allow execution of regular files */
  	if (!vnode_isreg(vp)) {
@@ -931,7 +945,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  		return EACCES;
  	}
  
-@@ -7429,6 +7893,8 @@ exec_check_permissions(struct image_params *imgp)
+@@ -7429,6 +7907,8 @@ exec_check_permissions(struct image_params *imgp)
  	 * file really is executable.
  	 */
  	if (!vfs_authopaque(vnode_mount(vp)) && ((vap->va_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) == 0)) {
@@ -940,7 +954,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  		return EACCES;
  	}
  
-@@ -7463,6 +7929,9 @@ exec_check_permissions(struct image_params *imgp)
+@@ -7463,6 +7943,9 @@ exec_check_permissions(struct image_params *imgp)
  #if CONFIG_MACF
  	error = mac_vnode_check_exec(imgp->ip_vfs_context, vp, imgp);
  	if (error) {
@@ -950,7 +964,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  		return error;
  	}
  #endif
-@@ -7474,6 +7943,11 @@ exec_check_permissions(struct image_params *imgp)
+@@ -7474,6 +7957,11 @@ exec_check_permissions(struct image_params *imgp)
  		action |= KAUTH_VNODE_READ_DATA;
  	}
  	if ((error = vnode_authorize(vp, NULL, action, imgp->ip_vfs_context)) != 0) {
@@ -962,7 +976,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  		return error;
  	}
  
-@@ -7789,11 +8263,25 @@ handle_mac_transition:
+@@ -7789,11 +8277,25 @@ handle_mac_transition:
  	 * Also, ensure we always see a modified identity version (rdar://129775819).
  	 */
  	int previous_pid_version = proc_get_ro(p)->p_idversion;
@@ -993,7 +1007,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  	task_set_uniqueid(proc_task(p));
  
  	/*
-@@ -8767,6 +9255,12 @@ process_signature(proc_t p, struct image_params *imgp)
+@@ -8767,6 +9269,12 @@ process_signature(proc_t p, struct image_params *imgp)
  	}
  
  done:

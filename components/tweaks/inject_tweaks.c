@@ -430,15 +430,71 @@ open_tweak(const char *path)
 	return handle;
 }
 
+static bool
+names_apps(const char *path)
+{
+	CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, (CFIndex)strlen(path), false);
+	bool apps = true;
+	CFReadStreamRef stream = url != NULL ? CFReadStreamCreateWithFile(NULL, url) : NULL;
+	CFTypeRef list = NULL;
+	if (stream != NULL && CFReadStreamOpen(stream)) {
+		list = CFPropertyListCreateWithStream(NULL, stream, 0, kCFPropertyListImmutable, NULL, NULL);
+		CFReadStreamClose(stream);
+	}
+	CFTypeRef filter = list != NULL && CFGetTypeID(list) == CFDictionaryGetTypeID() ?
+	    CFDictionaryGetValue(list, CFSTR("Filter")) : NULL;
+	if (filter != NULL && CFGetTypeID(filter) == CFDictionaryGetTypeID() &&
+	    CFDictionaryGetValue(filter, CFSTR("Executables")) == NULL && CFDictionaryGetValue(filter, CFSTR("Classes")) == NULL) {
+		CFTypeRef bundles = CFDictionaryGetValue(filter, CFSTR("Bundles"));
+		if (bundles != NULL && CFGetTypeID(bundles) == CFArrayGetTypeID()) {
+			apps = false;
+			for (CFIndex i = 0; i < CFArrayGetCount(bundles); i++) {
+				CFTypeRef name = CFArrayGetValueAtIndex(bundles, i);
+				if (!CFEqual(name, CFSTR("com.apple.springboard")) && !CFEqual(name, CFSTR("com.apple.Preferences"))) {
+					apps = true;
+				}
+			}
+		}
+	}
+	if (list != NULL) {
+		CFRelease(list);
+	}
+	if (stream != NULL) {
+		CFRelease(stream);
+	}
+	if (url != NULL) {
+		CFRelease(url);
+	}
+	return apps;
+}
+
+static void
+mark_app_tweaks(bool any)
+{
+	static const char marker[] = "/private/var/mobile/Library/Caches/com.hakios.app-tweaks";
+
+	if (any) {
+		int fd = open(marker, O_CREAT | O_WRONLY | O_CLOEXEC, 0644);
+		if (fd >= 0) {
+			close(fd);
+		}
+	} else {
+		(void)unlink(marker);
+	}
+	say("hakios: tweaks: installed apps %s\n", any ? "get the loader" : "are left alone, no tweak is for them");
+}
+
 static void
 load_the_tweaks(const char *path)
 {
 	struct stat first = {0};
 	bool have_first = false;
 	unsigned scanned = 0, candidates = 0, matched = 0, loaded = 0;
+	bool for_apps = false;
 	const char *name = strrchr(path, '/') + 1;
+	const bool springboard = strcmp(path, springboard_path) == 0;
 	CFBundleRef bundle = CFBundleGetMainBundle();
-	if (strcmp(path, springboard_path) != 0 && !eligible_bundle(bundle, name)) {
+	if (!springboard && !eligible_bundle(bundle, name)) {
 		say("hakios: tweaks: %s is not an eligible app bundle\n", name);
 		return;
 	}
@@ -472,6 +528,7 @@ load_the_tweaks(const char *path)
 			candidates++;
 			snprintf(plist, sizeof(plist), "%s/%s", where, entry->d_name);
 			snprintf(dylib, sizeof(dylib), "%s/%.*s.dylib", where, (int)(length - 6), entry->d_name);
+			for_apps = for_apps || (springboard && names_apps(plist));
 			if (!wanted_here(plist, name, bundle)) {
 				continue;
 			}
@@ -485,6 +542,9 @@ load_the_tweaks(const char *path)
 	}
 	say("hakios: tweaks: %s scanned %u directories, %u plists, %u matched, %u loaded\n",
 	    name, scanned, candidates, matched, loaded);
+	if (springboard) {
+		mark_app_tweaks(for_apps);
+	}
 }
 
 static bool
