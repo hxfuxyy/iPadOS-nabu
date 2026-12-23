@@ -23,6 +23,12 @@ tools/components.py check || failed=1
 
 tools/check-publishable.sh > /dev/null || { tools/check-publishable.sh; failed=1; }
 
+names=$(git grep -hoE 'system[0-9]+-ipad\.apfs' -- get-hakios.sh 'scripts/*.sh' 'guide/*.md' | sort -u)
+if [ "$(wc -l <<< "$names")" != 1 ]; then
+	echo "lint: the scripts and guides name different system images:" $names
+	failed=1
+fi
+
 seen_by_programs() {
 	sed '1,/^ \*\/$/d' "$1" | awk '/^#ifdef KERNEL$/ { skip = 1; next } skip && /^#endif/ { skip = 0; next } !skip'
 }
