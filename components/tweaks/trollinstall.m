@@ -515,6 +515,34 @@ static BOOL patchBinary(NSString *path, uint32_t magic, NSString *app, BOOL main
     return modified;
 }
 
+/* The identity and keychain group securityd asks for, for an app or extension that came unsigned; nil: it has its own. */
+static NSString *defaultEntitlements(NSString *path, NSString *app)
+{
+    NSString *bundle = path.stringByDeletingLastPathComponent, *kind = bundle.pathExtension;
+    if (![kind isEqual:@"app"] && ![kind isEqual:@"appex"]) return nil;
+    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[bundle stringByAppendingPathComponent:@"Info.plist"]];
+    NSString *bid = info[@"CFBundleIdentifier"];
+    NSString *appBid = [NSDictionary dictionaryWithContentsOfFile:[app stringByAppendingPathComponent:@"Info.plist"]][@"CFBundleIdentifier"];
+    if (![path.lastPathComponent isEqual:info[@"CFBundleExecutable"]] || ![bid isKindOfClass:NSString.class] ||
+        !bid.length || ![appBid isKindOfClass:NSString.class] || !appBid.length) return nil;
+    NSString *plist = [app.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent
+                       stringByAppendingPathComponent:@"entitlements.plist"];
+    NSMutableDictionary *all = [NSMutableDictionary dictionary];
+    if (run(@[@"/var/jb/usr/bin/ldid", @"-e", path], plist, 60) == 0) {
+        NSData *had = [NSData dataWithContentsOfFile:plist];
+        if (had.length) {
+            NSDictionary *own = [NSPropertyListSerialization propertyListWithData:had options:0 format:NULL error:nil];
+            if (![own isKindOfClass:NSDictionary.class]) return nil;
+            [all addEntriesFromDictionary:own];
+        }
+    }
+    if (all[@"application-identifier"] || all[@"keychain-access-groups"]) return nil;
+    all[@"application-identifier"] = [@"TROLLTROLL." stringByAppendingString:bid];
+    if (!all[@"com.apple.developer.team-identifier"]) all[@"com.apple.developer.team-identifier"] = @"TROLLTROLL";
+    all[@"keychain-access-groups"] = @[[@"TROLLTROLL." stringByAppendingString:appBid]];
+    return [all writeToFile:plist atomically:YES] ? plist : nil;
+}
+
 static int signApp(NSString *app, NSString *exe)
 {
     NSString *ldid = @"/var/jb/usr/bin/ldid";
@@ -523,7 +551,7 @@ static int signApp(NSString *app, NSString *exe)
         return 173;
     }
     BOOL hasEncryptedCode = NO;
-    unsigned signedCount = 0, patchedCount = 0;
+    unsigned signedCount = 0, patchedCount = 0, entitledCount = 0;
     for (NSString *rel in [fm enumeratorAtPath:app]) {
         @autoreleasepool {
             NSString *path = [app stringByAppendingPathComponent:rel];
@@ -563,7 +591,14 @@ static int signApp(NSString *app, NSString *exe)
                 continue;
             }
             if (patchBinary(path, magic, app, mainExecutable)) patchedCount++;
-            int signedStatus = run(@[ldid, @"-Cadhoc", @"-S", @"-M", path], nil, 60);
+            NSString *entitlements = defaultEntitlements(path, app);
+            int signedStatus = 1;
+            if (entitlements) {
+                signedStatus = run(@[ldid, @"-Cadhoc", [@"-S" stringByAppendingString:entitlements], path], nil, 60);
+                if (!signedStatus) entitledCount++;
+            }
+            if (signedStatus)
+                signedStatus = run(@[ldid, @"-Cadhoc", @"-S", @"-M", path], nil, 60);
             if (signedStatus)
                 signedStatus = run(@[ldid, @"-Cadhoc", @"-S", path], nil, 60);
             if (signedStatus) {
@@ -577,7 +612,7 @@ static int signApp(NSString *app, NSString *exe)
             }
         }
     }
-    say("trollinstall: signed %u Mach-O files (patched %u)\n", signedCount, patchedCount);
+    say("trollinstall: signed %u Mach-O files (patched %u, given entitlements %u)\n", signedCount, patchedCount, entitledCount);
     return hasEncryptedCode ? 184 : 0;
 }
 static NSArray<NSString *> *installed(void)
