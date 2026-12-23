@@ -3015,7 +3015,7 @@ TEST(the_cost_of_a_draw_on_this_machine) {
 
 namespace hakios::metal {
 void appendStream(pm4::Stream&, const pm4::Stream&);
-bool appendDeduped(pm4::Stream&, const pm4::Stream&, CommandBuffer::RegShadow&);
+bool appendDeduped(pm4::Stream&, const pm4::Stream&, CommandBuffer::RegShadow&, size_t* = nullptr);
 }
 namespace {
 bool referenceAppendDeduped(pm4::Stream& to, const pm4::Stream& from, CommandBuffer::RegShadow& regs) {
@@ -7131,6 +7131,36 @@ TEST(runtime_profile_draws_under_an_opaque_quad_are_left_out) {
             CHECK(r.fake->stats().draws <= (on ? 1 + after : 5 + after) * (tiles + 64));
         }
     }
+}
+
+TEST(runtime_profile_draws_under_a_part_covering_quad_are_left_out) {
+    Rig r;
+    auto t = target(r, 1600, 2560);
+    RenderPass pass;
+    pass.color0 = t.get();
+    pass.load = LoadAction::kLoad;
+    const Cover whole(r), half(r, 0.0f), third(r, -0.3f);
+    Program blended = half.program;
+    blended.blend.enabled = true;
+    DropCovered dropping;
+    const auto dropped = [&](std::initializer_list<std::pair<const Cover*, const Program*>> order) {
+        const uint64_t before = r.fake->stats().draws;
+        auto cb = r.queue->commandBuffer();
+        for (const auto& [quad, program] : order) CHECK(cb->draw(*program, pass, quad->draw(1600, 2560), quad->bindings, Bindings{}));
+        const uint32_t n = cb->counts().drawsDropped;
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK_EQ(cb->status(), CommandBuffer::kCompleted);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+        CHECK_EQ((r.fake->stats().draws - before) % (order.size() - n), 0u);
+        return n;
+    };
+    CHECK_EQ(dropped({{&third, &third.program}, {&half, &half.program}}), 1u);
+    CHECK_EQ(dropped({{&half, &half.program}, {&half, &blended}, {&half, &half.program}}), 2u);
+    CHECK_EQ(dropped({{&half, &half.program}, {&third, &third.program}}), 0u);
+    CHECK_EQ(dropped({{&third, &third.program}, {&half, &blended}}), 0u);
+    CHECK_EQ(dropped({{&whole, &whole.program}, {&half, &half.program}}), 0u);
+    CHECK(a6xx::dropCovered.load());
 }
 
 TEST(a_quad_changed_before_the_commit_stops_the_leaving_out) {
