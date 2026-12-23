@@ -1932,6 +1932,8 @@ HakiosVenusDecoder_CreateInstance(CMVideoCodecType codecType, CFAllocatorRef all
 		return kVTParameterErr;
 	}
 	*videoDecoderOut = NULL;
+	venus_vt_say("asked for a %c%c%c%c decoder%s\n", codecType >> 24, codecType >> 16 & 0xff, codecType >> 8 & 0xff,
+	    codecType & 0xff, venus_vt_in_sw_create > 0 ? " (software wanted)" : "");
 	if (venus_vt_in_sw_create > 0) {
 		return kVTVideoDecoderNotAvailableNowErr;
 	}
@@ -2005,18 +2007,27 @@ HakiosVTRegisterVenusDecoder(void)
 		venus_vt_say("VideoToolbox or CoreMedia symbols missing; decoder not registered\n");
 		return;
 	}
+	const CFStringRef *rating_key = dlsym(vt, "kVTVideoDecoderInfo_Rating");
+	const CFStringRef *hardware_key = dlsym(vt, "kVTVideoDecoder_IsHardwareAccelerated");
+	const int32_t first = 1000;
+	CFNumberRef rating = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &first);
 	const void *keys[] = {
 		CFSTR("DecoderID"),
 		CFSTR("DecoderName"),
-		CFSTR("IsHardwareAccelerated"),
+		hardware_key != NULL ? *hardware_key : CFSTR("VTIsHardwareAccelerated"),
+		rating_key != NULL ? *rating_key : NULL,
 	};
 	const void *values[] = {
 		CFSTR("com.hakios.videotoolbox.videodecoder.venus"),
 		CFSTR("Qualcomm Venus HW Video Decoder"),
 		kCFBooleanTrue,
+		rating,
 	};
-	CFDictionaryRef info = CFDictionaryCreate(kCFAllocatorDefault, keys, values, 3,
+	CFDictionaryRef info = CFDictionaryCreate(kCFAllocatorDefault, keys, values, keys[3] != NULL && rating != NULL ? 4 : 3,
 	    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	if (rating != NULL) {
+		CFRelease(rating);
+	}
 	if (!info) {
 		return;
 	}
