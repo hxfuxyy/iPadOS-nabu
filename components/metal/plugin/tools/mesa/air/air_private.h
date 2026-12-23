@@ -149,6 +149,7 @@ struct air_ctx {
    const struct air_module *m;
    const struct air_function *fn;
    nir_shader *nir;
+   unsigned call_depth;
    nir_builder b;
 
    unsigned srgb_table_offset_plus_one[2];

@@ -113,6 +113,7 @@ enum {
    FUNC_CODE_DECLAREBLOCKS = 1,
    FUNC_CODE_INST_BINOP = 2,
    FUNC_CODE_INST_CAST = 3,
+   FUNC_CODE_INST_GEP_OLD = 4,
    FUNC_CODE_INST_SELECT = 5,
    FUNC_CODE_INST_EXTRACTELT = 6,
    FUNC_CODE_INST_INSERTELT = 7,
@@ -125,10 +126,12 @@ enum {
    FUNC_CODE_INST_PHI = 16,
    FUNC_CODE_INST_ALLOCA = 19,
    FUNC_CODE_INST_LOAD = 20,
+   FUNC_CODE_INST_STORE_OLD = 24,
    FUNC_CODE_INST_EXTRACTVAL = 26,
    FUNC_CODE_INST_INSERTVAL = 27,
    FUNC_CODE_INST_CMP2 = 28,
    FUNC_CODE_INST_VSELECT = 29,
+   FUNC_CODE_INST_INBOUNDS_GEP_OLD = 30,
    FUNC_CODE_DEBUG_LOC_AGAIN = 33,
    FUNC_CODE_INST_CALL = 34,
    FUNC_CODE_DEBUG_LOC = 35,
@@ -196,6 +199,8 @@ struct reader {
    struct air_inst **fn_insts;
 
    const char *pending_md_name;
+   struct air_md **unnamed_md;
+   unsigned num_unnamed_md;
 };
 
 static bool
@@ -687,6 +692,35 @@ read_md_strings(struct reader *r, const struct air_bs_entry *e)
 }
 
 static bool
+read_old_node(struct reader *r, const struct air_bs_entry *e)
+{
+   if (e->num_ops % 2)
+      return fail(r, "METADATA_OLD_NODE of %u operands", e->num_ops);
+   struct air_md *md = new_md(r, AIR_MD_NODE);
+   md->num_ops = e->num_ops / 2;
+   md->ops = rzalloc_array(r->m, struct air_md *, MAX2(md->num_ops, 1));
+   md->pending = rzalloc_array(r->m, unsigned, MAX2(md->num_ops, 1));
+   for (unsigned i = 0; i < md->num_ops; i++) {
+      const struct air_type *type = type_by_id(r, e->ops[2 * i]);
+      if (!type)
+         return false;
+      if (type->kind == AIR_TYPE_METADATA) {
+         md->pending[i] = e->ops[2 * i + 1] + 1;
+      } else if (type->kind != AIR_TYPE_VOID) {
+         struct air_md *value = rzalloc(r->m, struct air_md);
+         value->kind = AIR_MD_VALUE;
+         value->value_type = type;
+         value->value_id = e->ops[2 * i + 1];
+         value->function_local = r->cur_fn != NULL;
+         r->unnamed_md = reralloc(r->m, r->unnamed_md, struct air_md *, r->num_unnamed_md + 1);
+         r->unnamed_md[r->num_unnamed_md++] = value;
+         md->ops[i] = value;
+      }
+   }
+   return true;
+}
+
+static bool
 md_other_code(unsigned code)
 {
    return code == METADATA_LOCATION || (code >= 12 && code <= 34) || code == 37 ||
@@ -771,6 +805,9 @@ read_metadata_block(struct reader *r)
       case METADATA_GLOBAL_DECL_ATTACHMENT:
          break;
       case METADATA_OLD_NODE:
+         if (!read_old_node(r, &e))
+            return false;
+         break;
       case METADATA_OLD_FN_NODE:
       case METADATA_ARG_LIST:
          return fail(r, "unsupported metadata record %u", e.id);
@@ -813,6 +850,12 @@ resolve_md_values(struct reader *r, unsigned first)
          if (!(md->value = value_by_id(r, md->value_id)))
             return false;
    }
+   for (unsigned i = 0; i < r->num_unnamed_md; i++) {
+      struct air_md *md = r->unnamed_md[i];
+      if (!(md->value = value_by_id(r, md->value_id)))
+         return false;
+   }
+   r->num_unnamed_md = 0;
    return true;
 }
 
@@ -1161,15 +1204,20 @@ read_instruction(struct reader *r, const struct air_bs_entry *e, struct air_bloc
          in->flags = take(&rc);
       break;
    }
+   case FUNC_CODE_INST_GEP_OLD:
+   case FUNC_CODE_INST_INBOUNDS_GEP_OLD:
    case FUNC_CODE_INST_GEP: {
-      bool inbounds = take(&rc) & 1;
-      const struct air_type *src = type_by_id(r, take(&rc));
+      const bool typed = e->id == FUNC_CODE_INST_GEP;
+      bool inbounds = typed ? take(&rc) & 1 : e->id == FUNC_CODE_INST_INBOUNDS_GEP_OLD;
+      const struct air_type *src = typed ? type_by_id(r, take(&rc)) : NULL;
       unsigned ids[64], n = 0;
       while (more(&rc) && n < ARRAY_SIZE(ids))
          ids[n++] = take_value_type(r, &rc);
+      const struct air_type *pt = n ? type_of_id(r, ids[0]) : NULL;
+      if (!typed && pt)
+         src = pt->elem;
       if (!src || n == 0 || more(&rc))
          return fail(r, "GEP of %u operands", n);
-      const struct air_type *pt = type_of_id(r, ids[0]);
       if (!pt)
          return false;
       in = new_inst(r, AIR_OP_GEP, NULL, n);
@@ -1381,9 +1429,10 @@ read_instruction(struct reader *r, const struct air_bs_entry *e, struct air_bloc
       in->is_volatile = take(&rc);
       break;
    }
+   case FUNC_CODE_INST_STORE_OLD:
    case FUNC_CODE_INST_STORE: {
       a = take_value_type(r, &rc);
-      b = take_value_type(r, &rc);
+      b = e->id == FUNC_CODE_INST_STORE ? take_value_type(r, &rc) : take_value(r, &rc);
       in = new_inst(r, AIR_OP_STORE, NULL, 2);
       in->operand_ids[0] = b;
       in->operand_ids[1] = a;
