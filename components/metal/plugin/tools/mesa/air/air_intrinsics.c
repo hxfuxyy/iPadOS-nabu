@@ -1704,6 +1704,8 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
       nir_def *offset = NULL, *ddx = NULL, *ddy = NULL, *min_lod = NULL, *level = NULL;
 
       if (t.grad) {
+         if (in->num_operands < arg + 3)
+            return air_error(c, "intrinsic: air.%s of %u arguments", n->part[0], in->num_operands - 1);
          ddx = air_get_ssa(c, in->operands[arg++]);
          ddy = air_get_ssa(c, in->operands[arg++]);
          min_lod = air_get_ssa(c, in->operands[arg++]);
@@ -1713,6 +1715,8 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
             if (!tex_flag(c, in, arg, &has_offset))
                return false;
             arg++;
+            if (in->num_operands <= arg)
+               return air_error(c, "intrinsic: air.%s of %u arguments", n->part[0], in->num_operands - 1);
             if (!(offset = air_get_ssa(c, in->operands[arg++])))
                return false;
          }
@@ -1721,14 +1725,19 @@ texture_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *
             if (!tex_flag(c, in, arg, &has_offset))
                return false;
             arg++;
+            if (in->num_operands <= arg)
+               return air_error(c, "intrinsic: air.%s of %u arguments", n->part[0], in->num_operands - 1);
             if (!(offset = air_get_ssa(c, in->operands[arg++])))
                return false;
          }
          if (!tex_flag(c, in, arg, &is_level))
             return false;
          arg++;
+         if (in->num_operands <= arg)
+            return air_error(c, "intrinsic: air.%s of %u arguments", n->part[0], in->num_operands - 1);
          level = air_get_ssa(c, in->operands[arg++]);
-         min_lod = air_get_ssa(c, in->operands[arg++]);
+         min_lod = in->num_operands > arg ? air_get_ssa(c, in->operands[arg++])
+                                          : nir_imm_floatN_t(&c->b, 0.0, level ? level->bit_size : 32);
          if (!level || !min_lod)
             return false;
       }

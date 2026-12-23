@@ -640,6 +640,36 @@ reinterpret_float(struct air_ctx *c, const struct air_type *t, nir_def *bits)
    return nir_mov(&c->b, bits);
 }
 
+static unsigned
+add_inline_sampler(struct air_ctx *c, const char *name, uint64_t word)
+{
+   struct air_shader_info *info = c->info;
+   unsigned next = 0;
+
+   for (unsigned i = 0; i < info->num_resources; i++)
+      if (info->resources[i].kind == AIR_RESOURCE_SAMPLER)
+         next = MAX2(next, info->resources[i].index + 1);
+   info->resources = reralloc(c->mem_ctx, info->resources, struct air_resource, info->num_resources + 1);
+   info->resources[info->num_resources++] = (struct air_resource) {
+      .kind = AIR_RESOURCE_SAMPLER, .index = next, .read = true,
+      .param = ~0u, .name = name,
+      .inline_sampler = true, .sampler_state = word,
+      .sampler = air_decode_sampler_state(word),
+      .raster_order_group = -1,
+      .argbuf_set = ~0u, .argbuf_id = ~0u,
+   };
+   return next;
+}
+
+static bool
+literal_sampler(const struct air_constant *k, uint64_t *word)
+{
+   const struct air_type *t = k->base.type;
+
+   return k->expr_op == AIR_OP_CAST && k->expr_sub == AIR_CAST_INTTOPTR && t->kind == AIR_TYPE_POINTER && t->elem &&
+          t->elem->name && strstr(t->elem->name, "sampler_t") && air_const_uint(k->operands[0], word);
+}
+
 static struct air_val *
 air_constant_val(struct air_ctx *c, const struct air_constant *k)
 {
@@ -717,12 +747,25 @@ air_constant_val(struct air_ctx *c, const struct air_constant *k)
       return v;
    }
 
-   case AIR_CONST_EXPR:
+   case AIR_CONST_EXPR: {
+      uint64_t word;
+      if (literal_sampler(k, &word)) {
+         struct air_ptr p = { .class = AIR_PTR_SAMPLER, .pointee = t->elem };
+         unsigned i = 0;
+         while (i < c->info->num_resources &&
+                (!c->info->resources[i].inline_sampler || c->info->resources[i].sampler_state != word))
+            i++;
+         p.binding = i < c->info->num_resources ? c->info->resources[i].index : add_inline_sampler(c, "", word);
+         return air_val_ptr(c, p);
+      }
       if (k->expr_op == AIR_OP_CAST && k->expr_sub == AIR_CAST_BITCAST &&
           k->base.type->kind == AIR_TYPE_POINTER)
          return air_get(c, k->operands[0]);
       if (k->expr_op == AIR_OP_GEP) {
-         if (k->num_operands < 2 || !k->src_type)
+         const struct air_type *src = k->src_type;
+         if (!src && k->num_operands && k->operands[0]->type->kind == AIR_TYPE_POINTER)
+            src = k->operands[0]->type->elem;
+         if (k->num_operands < 2 || !src)
             return air_error(c, "instruction: a constant getelementptr with no base "
                                 "or no source type"), NULL;
          struct air_val *base = air_get(c, k->operands[0]);
@@ -732,7 +775,7 @@ air_constant_val(struct air_ctx *c, const struct air_constant *k)
             return air_error(c, "instruction: a constant getelementptr on something "
                                 "that is not a pointer"), NULL;
          struct air_ptr p = base->ptr;
-         const struct air_type *t = k->src_type;
+         const struct air_type *t = src;
          uint64_t off = 0, idx = 0;
          if (!air_const_uint(k->operands[1], &idx))
             return air_error(c, "instruction: a constant getelementptr whose first "
@@ -765,6 +808,7 @@ air_constant_val(struct air_ctx *c, const struct air_constant *k)
          return air_val_ptr(c, p);
       }
       return air_error(c, "instruction: constant expression %u", k->expr_op), NULL;
+   }
    }
    return air_error(c, "instruction: constant kind %u", k->ckind), NULL;
 }
@@ -3815,8 +3859,26 @@ linked_prepare_all(struct air_ctx *c)
 }
 
 static nir_function *
+translate_callee_body(struct air_ctx *c, const struct air_function *f,
+                      struct air_val **argv, bool *is_param);
+
+static nir_function *
 translate_callee(struct air_ctx *c, const struct air_function *f,
                  struct air_val **argv, bool *is_param)
+{
+   if (c->call_depth >= 64) {
+      air_error(c, "interface: calls nested deeper than 64");
+      return NULL;
+   }
+   c->call_depth++;
+   nir_function *fn = translate_callee_body(c, f, argv, is_param);
+   c->call_depth--;
+   return fn;
+}
+
+static nir_function *
+translate_callee_body(struct air_ctx *c, const struct air_function *f,
+                      struct air_val **argv, bool *is_param)
 {
    if (f->is_declaration && c->num_linked) {
       const char *name = linked_name_of(c, f);
@@ -5774,13 +5836,7 @@ plan_globals(struct air_ctx *c)
          pl->class = AIR_PTR_FUNCTION_CONSTANT;
          pl->binding = idx;
       } else if (!strncmp(name, "__air_sampler_state", 19)) {
-         unsigned next = 0;
-         for (unsigned k = 0; k < c->info->num_resources; k++)
-            if (c->info->resources[k].kind == AIR_RESOURCE_SAMPLER)
-               next = MAX2(next, c->info->resources[k].index + 1);
          pl->class = AIR_PTR_SAMPLER;
-         pl->binding = next;
-
          uint64_t word = 0;
          if (g->init && !air_const_uint(g->init, &word)) {
             const struct air_constant *k = air_value_as_constant(g->init);
@@ -5796,17 +5852,7 @@ plan_globals(struct air_ctx *c)
                return;
             }
          }
-         struct air_shader_info *info = c->info;
-         info->resources = reralloc(c->mem_ctx, info->resources, struct air_resource,
-                                    info->num_resources + 1);
-         info->resources[info->num_resources++] = (struct air_resource) {
-            .kind = AIR_RESOURCE_SAMPLER, .index = next, .read = true,
-            .param = ~0u, .name = name,
-            .inline_sampler = true, .sampler_state = word,
-            .sampler = air_decode_sampler_state(word),
-            .raster_order_group = -1,
-            .argbuf_set = ~0u, .argbuf_id = ~0u,
-         };
+         pl->binding = add_inline_sampler(c, name, word);
       } else if (g->addrspace == 3) {
          unsigned align = MAX2(g->align, air_type_abi_align(c->m, g->value_type));
          c->shared_size = ALIGN_POT(c->shared_size, MAX2(align, 1));
