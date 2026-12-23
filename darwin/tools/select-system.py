@@ -45,8 +45,9 @@ SKIP_SYSTEM_LIBRARY = ('LinguisticData', 'PreinstalledAssetsV2', 'NanoTimeKit', 
                        'ImagingNetworks', 'ProductDocuments', 'AppPlaceholders', 'UserNotifications',
                        'Caches')
 FRAMEWORKS = ('System/Library/Frameworks/', 'System/Library/PrivateFrameworks/')
-BLACKPEARL_PACKAGE = ('System/Library/PrivateFrameworks/MCCKitCategorization.framework/'
-                      'BlackPearlAssets/assets_BLACKPEARL_SPARROW/BlackPearlModelPackage/BlackPearl.mlpackage/')
+BLACKPEARL_PACKAGES = tuple('System/Library/PrivateFrameworks/MCCKitCategorization.framework/'
+                            f'BlackPearlAssets/assets_BLACKPEARL_SPARROW/{name}ModelPackage/{name}.mlpackage/'
+                            for name in ('BlackPearl', 'BlackPearlTS', 'BlackPearlSender'))
 SPOTLIGHT_MODELS = ('System/Library/PrivateFrameworks/SpotlightResources.framework/'
                     'RequiredAssets_root.bundle/AssetData/spotlightservices/',
                     'System/Library/PrivateFrameworks/SpotlightResources.framework/'
@@ -116,7 +117,7 @@ def mode_bits(text):
     return mode
 
 def wanted_file(path, size):
-    if path.startswith(BLACKPEARL_PACKAGE) or path.startswith(SPOTLIGHT_MODELS) or path.startswith(HANDWRITING):
+    if path.startswith(BLACKPEARL_PACKAGES) or path.startswith(SPOTLIGHT_MODELS) or path.startswith(HANDWRITING):
         return True
     lproj = re.search(r'/([^/]+)\.lproj/', path)
     if lproj and lproj.group(1) not in KEEP_LANG:

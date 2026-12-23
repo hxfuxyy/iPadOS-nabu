@@ -22,6 +22,9 @@ class SelectionTests(unittest.TestCase):
             f'{package}/Data/com.apple.CoreML/weights/weight.bin': 3_185_600,
             f'{package}/Data/nested.mlmodelc/fr.lproj/resource.dat': 5 << 20,
         }
+        for name in ('BlackPearlTS', 'BlackPearlSender'):
+            other = f'{Path(package).parent.parent}/{name}ModelPackage/{name}.mlpackage'
+            package_files[f'{other}/Data/com.apple.CoreML/weights/weight.bin'] = 2_351_576
         other_files = {
             f'{package}.backup/Data/com.apple.CoreML/weights/weight.bin': 1024,
             f'{Path(package).parent}/Other.mlpackage/Data/weights/weight.bin': 1024,
