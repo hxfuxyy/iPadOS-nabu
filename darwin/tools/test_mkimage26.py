@@ -59,6 +59,27 @@ class SelectionTests(unittest.TestCase):
                 selected = {rel for rel, _ in image.selection(minimal=False) if not image.pruned(rel)}
         self.assertEqual(selected, set(kept))
 
+    def test_pruned_selection_keeps_handwriting_models(self):
+        base = 'System/Library/PrivateFrameworks/CoreHandwriting.framework'
+        kept = {
+            f'{base}/gd.bundle/model.espresso.net': 5876,
+            f'{base}/gd.bundle/model.espresso.shape': 2053,
+            f'{base}/gd.bundle/model.espresso.weights': 874_376,
+            f'{base}/ctc_latn.bundle/model.espresso.weights': 10_670_976,
+            f'{base}/ctc_latn.bundle/coremldata.bin': 395,
+        }
+        skipped = {'System/Library/PrivateFrameworks/TextRecognition.framework/a.bundle/model.espresso.weights': 1024}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / 'rootfs'
+            for rel, size in (kept | skipped).items():
+                file = root / rel
+                file.parent.mkdir(parents=True, exist_ok=True)
+                with file.open('wb') as out:
+                    out.truncate(size)
+            with patch.multiple(image, ROOT=str(root), I=temp, METAL=False), patch.dict(os.environ, clear=True):
+                selected = {rel for rel, _ in image.selection(minimal=False) if not image.pruned(rel)}
+        self.assertEqual(selected, set(kept))
+
     def test_links_into_the_unpacked_tree_point_at_the_phone_path(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / 'rootfs'
