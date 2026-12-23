@@ -14,8 +14,8 @@ if ((ui_fancy)); then
 	i_ok="✔" i_fail="✖" i_warn="!" i_dot="•" i_arrow="➜"
 	b_h=─ b_v=│ b_tl=╭ b_tr=╮ b_bl=╰ b_br=╯ b_full=█ b_empty=░
 else
-	c_reset= c_bold= c_dim= c_red= c_green= c_yellow= c_blue= c_cyan= c_white=
-	c_g1= c_g2= c_g3= c_g4= c_g5= c_g6=
+	c_reset='' c_bold='' c_dim='' c_red='' c_green='' c_yellow='' c_blue='' c_cyan='' c_white=''
+	c_g1='' c_g2='' c_g3='' c_g4='' c_g5='' c_g6=''
 	i_ok="ok" i_fail="FAIL" i_warn="warn" i_dot="-" i_arrow=">"
 	b_h=- b_v='|' b_tl=+ b_tr=+ b_bl=+ b_br=+ b_full='#' b_empty=.
 fi
