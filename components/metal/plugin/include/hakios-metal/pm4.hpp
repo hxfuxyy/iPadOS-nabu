@@ -3,6 +3,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <memory>
+#include <new>
+#include <utility>
 #include <vector>
 
 namespace hakios::metal::pm4 {
@@ -49,9 +53,28 @@ struct Header {
 
 Header decode(uint32_t word);
 
+template <typename T>
+struct Unset : std::allocator<T> {
+    template <typename U> struct rebind { using other = Unset<U>; };
+    template <typename U> void construct(U* p) { ::new (static_cast<void*>(p)) U; }
+    template <typename U, typename... A> void construct(U* p, A&&... a) { ::new (static_cast<void*>(p)) U(std::forward<A>(a)...); }
+};
+struct Words : std::vector<uint32_t, Unset<uint32_t>> {
+    using std::vector<uint32_t, Unset<uint32_t>>::vector;
+    operator std::vector<uint32_t>() const { return std::vector<uint32_t>(begin(), end()); }
+};
+
 class Stream {
 public:
-    void registers(uint32_t reg, const uint32_t* values, uint32_t count);
+    void registers(uint32_t reg, const uint32_t* values, uint32_t count) {
+        if (count == 0 || count > kMaxType4Count) return manyRegisters(reg, values, count);
+        ready();
+        const size_t at = words_.size();
+        words_.resize(at + 1 + count);
+        uint32_t* out = words_.data() + at;
+        *out = type4(reg, count);
+        for (uint32_t i = 0; i < count; i++) out[1 + i] = values[i];
+    }
     void nop(uint32_t words = 0);
     void waitForIdle();
     void waitMemWrites();
@@ -72,23 +95,24 @@ public:
         return words_.data() + at;
     }
     void trim(size_t size) { words_.resize(size); }
-    const std::vector<uint32_t>& words() const { return words_; }
+    const Words& words() const { return words_; }
     void put(size_t at, uint32_t word) { words_[at] = word; }
     size_t size() const { return words_.size(); }
     size_t capacity() const { return words_.capacity(); }
     void clear() { words_.clear(); }
     void reserve(size_t words) { words_.reserve(words); }
-    std::vector<uint32_t> release() {
-        std::vector<uint32_t> w = std::move(words_);
+    Words release() {
+        Words w = std::move(words_);
         words_.clear();
         return w;
     }
-    void adopt(std::vector<uint32_t>&& w) {
+    void adopt(Words&& w) {
         w.clear();
         words_ = std::move(w);
     }
 
 private:
+    void manyRegisters(uint32_t reg, const uint32_t* values, uint32_t count);
     void command(uint32_t opcode, uint32_t count);
     void ready() {
         if (words_.capacity() == 0) words_.reserve(512);
@@ -97,7 +121,7 @@ private:
         words_.push_back(uint32_t(a));
         words_.push_back(uint32_t(a >> 32));
     }
-    std::vector<uint32_t> words_;
+    Words words_;
 };
 
 }

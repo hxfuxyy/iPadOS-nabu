@@ -34,7 +34,7 @@ void Stream::command(uint32_t opcode, uint32_t count) {
     words_.push_back(type7(opcode, count));
 }
 
-void Stream::registers(uint32_t reg, const uint32_t* values, uint32_t count) {
+void Stream::manyRegisters(uint32_t reg, const uint32_t* values, uint32_t count) {
     ready();
     const size_t at = words_.size();
     words_.resize(at + count + (size_t(count) + kMaxType4Count - 1) / kMaxType4Count);

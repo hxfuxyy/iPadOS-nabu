@@ -771,7 +771,7 @@ void CommandQueue::submit(std::shared_ptr<CommandBuffer> cb) {
     }
     cb->stream_.waitMemWrites();
     cb->stream_.waitForIdle();
-    const std::vector<uint32_t>& w = cb->stream_.words();
+    const pm4::Words& w = cb->stream_.words();
     int error = 0;
     cb->commands_ = takeCommandBo(4 * w.size(), &error);
     if (cb->commands_ == nullptr) {
@@ -781,7 +781,7 @@ void CommandQueue::submit(std::shared_ptr<CommandBuffer> cb) {
     }
     memcpy(cb->commands_->cpu(), w.data(), 4 * w.size());
     const uint32_t words = uint32_t(w.size());
-    std::vector<uint32_t> released = cb->stream_.release();
+    pm4::Words released = cb->stream_.release();
     {
         std::lock_guard<std::mutex> g(lock_);
         if (spareStreams_.size() < kSpareStreams) spareStreams_.push_back(std::move(released));

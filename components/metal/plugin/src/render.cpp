@@ -41,10 +41,7 @@ void reg64(pm4::Stream& st, uint32_t r, uint64_t a) {
 }
 
 void regs(pm4::Stream& st, uint32_t r, std::initializer_list<uint32_t> values) {
-    uint32_t v[16];
-    uint32_t count = 0;
-    for (uint32_t x : values) v[count++] = x;
-    st.registers(r, v, count);
+    st.registers(r, values.begin(), uint32_t(values.size()));
 }
 
 void command1(pm4::Stream& st, uint32_t opcode, uint32_t word) { st.packet(opcode, &word, 1); }
@@ -2668,7 +2665,7 @@ void encodeBytes(pm4::Stream& stream, uint64_t from, uint64_t to, uint64_t lengt
 }
 
 void appendStream(pm4::Stream& to, const pm4::Stream& from) {
-    const std::vector<uint32_t>& w = from.words();
+    const pm4::Words& w = from.words();
     uint32_t* out = to.appendRegion(w.size() + 1);
     *out++ = pm4::type7(pm4::kNop, 0);
     if (!w.empty()) std::memcpy(out, w.data(), w.size() * sizeof(uint32_t));
@@ -2677,20 +2674,21 @@ void appendStream(pm4::Stream& to, const pm4::Stream& from) {
 bool appendDeduped(pm4::Stream& to, const pm4::Stream& from, CommandBuffer::RegShadow& regs) {
     bool forgot = false;
     using namespace a6xx;
-    const std::vector<uint32_t>& w = from.words();
+    const pm4::Words& w = from.words();
     const size_t start = to.size();
     uint32_t* const begin = to.appendRegion(2 * w.size() + 1);
     uint32_t* out = begin;
     *out++ = pm4::type7(pm4::kNop, 0);
+    const bool cpRegWrite = deviceProfile().hasCpRegWrite;
     for (size_t i = 0; i < w.size();) {
-        pm4::Header h = pm4::decode(w[i]);
-        if (h.kind == pm4::Header::kRegisters) {
+        struct { bool registers; uint32_t reg, opcode, count; } h{w[i] >> 28 == 4, w[i] >> 8 & 0x3ffff, w[i] >> 16 & 0x7f, w[i] >> 28 == 4 ? w[i] & 0x7f : w[i] & 0x3fff};
+        if (h.registers) {
             uint32_t* header = nullptr;
             uint32_t runStart = 0, runLen = 0;
             for (uint32_t k = 0; k < h.count; k++) {
                 const uint32_t reg = h.reg + k, value = w[i + 1 + k];
                 const bool same = regs.hold(reg, value) && reg != REG_A6XX_HLSQ_INVALIDATE_CMD &&
-                                  !(deviceProfile().hasCpRegWrite && reg == REG_A6XX_RB_RENDER_CNTL);
+                                  !(cpRegWrite && reg == REG_A6XX_RB_RENDER_CNTL);
                 if (!same) {
                     if (runLen == 0) { runStart = reg; header = out++; }
                     *out++ = value;
@@ -3576,7 +3574,7 @@ void CommandBuffer::closePass() {
     if (open_->gmem && open_->bodies.size() != 0) {
         counts_.clearsDropped += gmemClearsDropped;
         std::string why;
-        const std::vector<uint32_t>& w = open_->bodies.words();
+        const pm4::Words& w = open_->bodies.words();
         const bool inside = render::alignUp(plan.area[3] + 1, a6xx::deviceProfile().gmemAlignH) <= H;
         uint32_t load = 0, store = 0;
         for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
@@ -3760,7 +3758,7 @@ void CommandBuffer::noteClearBlits(const RenderPass& pass, const pm4::Stream& s,
         const render::Attachment a = render::attachmentOf(pass, i);
         if (a.texture != nullptr && a.load == LoadAction::kClear && !((skip >> i) & 1)) order[n++] = uint8_t(i);
     }
-    const std::vector<uint32_t>& w = s.words();
+    const pm4::Words& w = s.words();
     uint32_t k = 0;
     for (size_t i = from; i < w.size() && k < n;) {
         const pm4::Header h = pm4::decode(w[i]);
@@ -3805,7 +3803,7 @@ void CommandBuffer::dropDiscardedClears() {
         for (uint32_t j = 0; j < kMaxColorOutputs; j++) {
             if (((kept >> j) & 1) && render::attachmentOf(open_->pass, j).texture == t) shared = true;
         }
-        const std::vector<uint32_t>& w = stream_.words();
+        const pm4::Words& w = stream_.words();
         if (shared || b.at + 1 >= w.size() || w[b.at] != pm4::type7(a6xx::CP_BLIT, 1)) continue;
         stream_.put(b.at, pm4::type7(pm4::kNop, 1));
         counts_.clearsDropped++;

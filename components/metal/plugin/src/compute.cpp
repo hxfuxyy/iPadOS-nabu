@@ -615,7 +615,7 @@ bool CommandBuffer::dispatchAny(const Kernel& k, const uint32_t* groups, const B
         return refuseWork(why);
     }
     counts_.dispatches++;
-    const std::vector<uint32_t>& w = added.words();
+    const pm4::Words& w = added.words();
     closePass();
     stampStart(kPassDispatch, groups ? groups[0] : 0, groups ? groups[1] : 0);
     stream_.packet(pm4::kNop, nullptr, 0);

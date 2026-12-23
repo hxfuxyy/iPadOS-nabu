@@ -177,38 +177,42 @@ public:
     class RegShadow {
     public:
         bool hold(uint32_t reg, uint32_t value) {
-            if (keys_.empty() || 2 * (used_ + 1) > keys_.size()) grow();
-            const size_t mask = keys_.size() - 1;
-            for (size_t i = (reg * 2654435761u) & mask;; i = (i + 1) & mask) {
-                if (keys_[i] == reg) {
-                    const bool same = values_[i] == value;
-                    values_[i] = value;
+            if (2 * (used_ + 1) > slots_.size()) grow();
+            const uint32_t key = now_ << 18 | reg;
+            const size_t mask = slots_.size() - 1;
+            for (size_t i = place(reg) & mask;; i = (i + 1) & mask) {
+                Slot& s = slots_[i];
+                if (s.key == key) {
+                    const bool same = s.value == value;
+                    s.value = value;
                     return same;
                 }
-                if (keys_[i] == kEmpty) {
-                    keys_[i] = reg;
-                    values_[i] = value;
+                if (s.key >> 18 != now_) {
+                    s = Slot{key, value};
                     used_++;
                     return false;
                 }
             }
         }
         void clear() {
-            std::fill(keys_.begin(), keys_.end(), kEmpty);
             used_ = 0;
+            if (++now_ < 1u << 14) return;
+            std::fill(slots_.begin(), slots_.end(), Slot{});
+            now_ = 1;
         }
     private:
-        static constexpr uint32_t kEmpty = ~0u;
+        struct Slot { uint32_t key = 0, value = 0; };
+        static size_t place(uint32_t reg) { return (reg >> 6) * 2654435761u >> 20 << 6 | (reg & 63); }
         void grow() {
-            std::vector<uint32_t> keys = std::move(keys_), values = std::move(values_);
-            keys_.assign(std::max<size_t>(1024, keys.size() * 2), kEmpty);
-            values_.assign(keys_.size(), 0);
+            const std::vector<Slot> old = std::move(slots_);
+            slots_.assign(std::max<size_t>(2048, old.size() * 2), Slot{});
             used_ = 0;
-            for (size_t i = 0; i < keys.size(); i++) {
-                if (keys[i] != kEmpty) hold(keys[i], values[i]);
+            for (const Slot& s : old) {
+                if (s.key >> 18 == now_) hold(s.key & 0x3ffff, s.value);
             }
         }
-        std::vector<uint32_t> keys_, values_;
+        std::vector<Slot> slots_;
+        uint32_t now_ = 1;
         size_t used_ = 0;
     };
 
@@ -376,7 +380,7 @@ private:
     std::deque<std::shared_ptr<CommandBuffer>> inFlight_;
     std::vector<std::unique_ptr<Bo>> idle_;
     std::vector<std::unique_ptr<CommandBuffer::OpenPass>> sparePasses_;
-    std::vector<std::vector<uint32_t>> spareStreams_;
+    std::vector<pm4::Words> spareStreams_;
     bool quit_ = false;
     std::thread thread_;
 };
