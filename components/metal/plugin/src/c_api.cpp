@@ -276,6 +276,13 @@ MemCacheKey memCacheKey(const void* bitcode, size_t size, const FunctionConstant
     uint64_t h0 = 0xcbf29ce484222325ull, h1 = 0x84222325cbf29ce4ull;
     auto mix = [&](const void* p, size_t n) {
         const auto* b = static_cast<const uint8_t*>(p);
+        for (; n >= 8; b += 8, n -= 8) {
+            uint64_t v;
+            std::memcpy(&v, b, sizeof v);
+            h0 = (h0 ^ v) * 0x9e3779b97f4a7c15ull;
+            h0 ^= h0 >> 32;
+            h1 = (h1 ^ v) * 0xc2b2ae3d27d4eb4full + (h1 >> 29);
+        }
         for (size_t i = 0; i < n; i++) {
             h0 = (h0 ^ b[i]) * 0x100000001b3ull;
             h1 = (h1 ^ b[i]) * 0x1000193ull + (h1 >> 29);
