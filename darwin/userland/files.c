@@ -61,6 +61,9 @@ static id (*original_spi_rename_sync)(id, SEL, id, id, id *);
 static void (*original_node_fetch_fp_item)(id, SEL, void (^)(id, id));
 static void (*original_fetch_item_for_url)(id, SEL, id, void (^)(id, id));
 static id (*original_item_for_url)(id, SEL, id, id *);
+static bool (*original_is_cloud_item)(id, SEL);
+static void (*original_fetch_url_for_item)(id, SEL, id, void (^)(id, id));
+static void (*original_fetch_url_creating)(id, SEL, id, bool, void (^)(id, id));
 static void (*original_rename_text_end)(id, SEL);
 static void (*original_rename_overlay_tap)(id, SEL);
 static bool (*original_validate_file_name)(id, SEL, id, id *);
@@ -1294,6 +1297,83 @@ fetch_item_for_url(id self, SEL selector, id url, void (^completion)(id, id))
 	Block_release(wrapped);
 }
 
+/* A local file has its address already: the file provider daemon, which knows no such item, is not to be asked for it. */
+static bool
+answer_local_item_url(id item, void (^completion)(id, id))
+{
+	char path[1024];
+	struct stat st;
+	if (completion == NULL || !resolve_fp_item_path(item, path, sizeof(path)) || !is_local_storage_path(path) ||
+	    stat(path, &st) != 0) {
+		return false;
+	}
+	CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, (CFIndex)strlen(path),
+	    S_ISDIR(st.st_mode));
+	if (url == NULL) {
+		return false;
+	}
+	if (diag_first("urlForItem", path, 0)) {
+		log_msg("hakios-files: url of item %s answered here\n", path);
+	}
+	void (^reply)(id, id) = Block_copy(completion);
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+		reply((id)url, nil);
+		CFRelease(url);
+		Block_release(reply);
+	});
+	return true;
+}
+
+static void
+fetch_url_for_item(id self, SEL selector, id item, void (^completion)(id, id))
+{
+	if (!answer_local_item_url(item, completion)) {
+		original_fetch_url_for_item(self, selector, item, completion);
+	}
+}
+
+static void
+fetch_url_creating_placeholder(id self, SEL selector, id item, bool create, void (^completion)(id, id))
+{
+	if (!answer_local_item_url(item, completion)) {
+		original_fetch_url_creating(self, selector, item, create, completion);
+	}
+}
+
+/* iPadOS 18 takes every item that is downloaded for a cloud one, and a local file is */
+static bool
+fp_item_is_cloud(id self, SEL selector)
+{
+	CFStringRef domain = (CFStringRef)((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("providerDomainID"));
+
+	return !is_local_provider_id_str(domain) && original_is_cloud_item(self, selector);
+}
+
+static void
+install_item_url_hooks(void)
+{
+	Class item = objc_getClass("FPItem");
+	Method cloud = item != Nil ? class_getInstanceMethod(item, sel_registerName("isCloudItem")) : NULL;
+	if (cloud != NULL) {
+		original_is_cloud_item = (bool (*)(id, SEL))method_getImplementation(cloud);
+		method_setImplementation(cloud, (IMP)fp_item_is_cloud);
+	}
+	Class manager = objc_getClass("FPItemManager");
+	if (manager == Nil) {
+		return;
+	}
+	Method m = class_getInstanceMethod(manager, sel_registerName("fetchURLForItem:completionHandler:"));
+	if (m != NULL) {
+		original_fetch_url_for_item = (void (*)(id, SEL, id, void (^)(id, id)))method_getImplementation(m);
+		method_setImplementation(m, (IMP)fetch_url_for_item);
+	}
+	m = class_getInstanceMethod(manager, sel_registerName("fetchURLForItem:creatingPlaceholderIfMissing:completionHandler:"));
+	if (m != NULL) {
+		original_fetch_url_creating = (void (*)(id, SEL, id, bool, void (^)(id, id)))method_getImplementation(m);
+		method_setImplementation(m, (IMP)fetch_url_creating_placeholder);
+	}
+}
+
 static id
 item_for_url(id self, SEL selector, id url, id *error)
 {
@@ -2327,6 +2407,123 @@ fpd_volume_low_disk_space(id self, SEL selector)
 	return original_fpd_low_disk_space(self, selector);
 }
 
+/*
+ * What a picker hands an app is a bookmark string of the daemon's, which the app gives back for the file's URL. The
+ * daemon has no domain for the local storage here and makes a string of no provider, domain or item ("fp:/...///") for
+ * a file in it, which leads nowhere. Such a string, or none, is replaced with a key to the path, kept here: given to a
+ * program that can read the file, good for the app it was asked for. (A string not of "fp:" never reaches the daemon.)
+ */
+#define LOCAL_BOOKMARK          "fp:/hakios-local/"
+#define LOCAL_BOOKMARKS_MOST    1024
+static void (*original_extend_bookmark)(id, SEL, id, id, void (^)(id, id));
+static void (*original_resolve_bookmark)(id, SEL, id, bool, bool, void (^)(id, id, id));
+static pthread_mutex_t local_bookmark_lock = PTHREAD_MUTEX_INITIALIZER;
+static CFMutableDictionaryRef local_bookmarks;
+
+static id
+connection_of(id servicer)
+{
+	return ((id (*)(id, SEL))objc_msgSend)(servicer, sel_registerName("connection"));
+}
+
+static CFStringRef
+make_local_bookmark(id url, id consumer)
+{
+	CFUUIDRef uuid = CFUUIDCreate(NULL);
+	CFStringRef text = CFUUIDCreateString(NULL, uuid);
+	CFStringRef key = CFStringCreateWithFormat(NULL, NULL, CFSTR(LOCAL_BOOKMARK "%@"), text);
+	const void *values[2] = { url, consumer != nil ? (const void *)consumer : kCFNull };
+	CFArrayRef entry = CFArrayCreate(NULL, values, 2, &kCFTypeArrayCallBacks);
+
+	pthread_mutex_lock(&local_bookmark_lock);
+	if (local_bookmarks == NULL) {
+		local_bookmarks = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	}
+	if (CFDictionaryGetCount(local_bookmarks) >= LOCAL_BOOKMARKS_MOST) {
+		CFDictionaryRemoveAllValues(local_bookmarks);
+	}
+	CFDictionarySetValue(local_bookmarks, key, entry);
+	pthread_mutex_unlock(&local_bookmark_lock);
+	CFRelease(entry);
+	CFRelease(text);
+	CFRelease(uuid);
+	return key;
+}
+
+static void
+fpd_extend_bookmark(id self, SEL selector, id url, id consumer, void (^completion)(id, id))
+{
+	char path[1024];
+	struct stat st;
+	bool readable = url_to_path(url, path, sizeof(path)) && stat(path, &st) == 0 &&
+	    ((bool (*)(id, SEL, id, int))objc_msgSend)(connection_of(self),
+	    sel_registerName("fp_hasSandboxAccessToFile:logLevel:"), url, 1);
+	if (!readable || completion == NULL) {
+		original_extend_bookmark(self, selector, url, consumer, completion);
+		return;
+	}
+	void (^wrapped)(id, id) = ^(id bookmark, id error) {
+		if (bookmark != nil && !CFStringHasSuffix((CFStringRef)bookmark, CFSTR("///"))) {
+			completion(bookmark, error);
+			return;
+		}
+		CFStringRef key = make_local_bookmark(url, consumer);
+		completion((id)key, nil);
+		CFRelease(key);
+	};
+	original_extend_bookmark(self, selector, url, consumer, wrapped);
+}
+
+static void
+fpd_resolve_bookmark(id self, SEL selector, id bookmark, bool create, bool ignore, void (^completion)(id, id, id))
+{
+	if (completion == NULL || bookmark == nil || CFGetTypeID((CFTypeRef)bookmark) != CFStringGetTypeID() ||
+	    !CFStringHasPrefix((CFStringRef)bookmark, CFSTR(LOCAL_BOOKMARK))) {
+		original_resolve_bookmark(self, selector, bookmark, create, ignore, completion);
+		return;
+	}
+	pthread_mutex_lock(&local_bookmark_lock);
+	CFArrayRef entry = local_bookmarks != NULL ? CFDictionaryGetValue(local_bookmarks, (const void *)bookmark) : NULL;
+	if (entry != NULL) {
+		CFRetain(entry);
+	}
+	pthread_mutex_unlock(&local_bookmark_lock);
+	id wrapper = nil, error = nil;
+	if (entry != NULL) {
+		CFTypeRef consumer = CFArrayGetValueAtIndex(entry, 1);
+		id caller = ((id (*)(id, SEL))objc_msgSend)(connection_of(self), sel_registerName("fp_bundleIdentifier"));
+		if (consumer == kCFNull || (caller != nil && CFEqual(consumer, (CFTypeRef)caller))) {
+			wrapper = ((id (*)(id, SEL, id, bool, id *))objc_msgSend)((id)objc_getClass("FPSandboxingURLWrapper"),
+			    sel_registerName("wrapperWithURL:readonly:error:"), (id)CFArrayGetValueAtIndex(entry, 0), false, &error);
+		}
+		CFRelease(entry);
+	}
+	log_msg("hakios-files: a local bookmark %s\n", wrapper != nil ? "resolved" : "refused");
+	if (wrapper == nil) {
+		original_resolve_bookmark(self, selector, bookmark, create, ignore, completion);
+		return;
+	}
+	completion(wrapper, nil, nil);
+}
+
+static void
+install_fpd_bookmark_hooks(void)
+{
+	Class servicer = objc_getClass("FPDXPCServicer");
+	Method extend = servicer != Nil ? class_getInstanceMethod(servicer,
+	    sel_registerName("extendBookmarkForFileURL:toConsumerID:completionHandler:")) : NULL;
+	Method resolve = servicer != Nil ? class_getInstanceMethod(servicer, sel_registerName(
+	    "documentURLFromBookmarkableString:creatingPlaceholderIfMissing:ignoreAlternateContentsURL:completionHandler:")) : NULL;
+	if (extend == NULL || resolve == NULL) {
+		log_msg("hakios-files: FPDXPCServicer bookmark methods unavailable\n");
+		return;
+	}
+	original_extend_bookmark = (void (*)(id, SEL, id, id, void (^)(id, id)))method_getImplementation(extend);
+	original_resolve_bookmark = (void (*)(id, SEL, id, bool, bool, void (^)(id, id, id)))method_getImplementation(resolve);
+	method_setImplementation(extend, (IMP)fpd_extend_bookmark);
+	method_setImplementation(resolve, (IMP)fpd_resolve_bookmark);
+}
+
 static void
 install_fpd_volume_hook(void)
 {
@@ -2981,6 +3178,7 @@ files_init(void)
 	}
 	if (prog != NULL && strcmp(prog, "fileproviderd") == 0) {
 		install_fpd_volume_hook();
+		install_fpd_bookmark_hooks();
 		return;
 	}
 	dispatch_once_f(&local_url_once, NULL, prepare_local_url);
@@ -3016,6 +3214,7 @@ files_init(void)
 		original_local_fp_item = (id (*)(id, SEL))method_getImplementation(local_fp_item);
 		method_setImplementation(local_fp_item, (IMP)local_node_fp_item);
 	}
+	install_item_url_hooks();
 	Class ds_node = objc_getClass("FIDSNode");
 	if (ds_node != Nil) {
 		Method ds_fp_item = class_getInstanceMethod(ds_node, sel_registerName("fpItem"));
