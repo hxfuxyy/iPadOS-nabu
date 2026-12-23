@@ -82,7 +82,7 @@ public:
     uint32_t skipped() const { return skipped_; }
     const std::string& lastSkipped() const { return lastSkipped_; }
     bool refuseWork(const std::string& why);
-    struct Counts { uint32_t passes = 0, draws = 0, dispatches = 0, copies = 0, clears = 0, gmemPasses = 0, tiles = 0, binnedPasses = 0, clearsDropped = 0, drawsDropped = 0; };
+    struct Counts { uint32_t passes = 0, draws = 0, dispatches = 0, copies = 0, clears = 0, gmemPasses = 0, tiles = 0, binnedPasses = 0, clearsDropped = 0, drawsDropped = 0; uint64_t pixelsDropped = 0; };
     const Counts& counts() const { return counts_; }
     enum PassKind : uint32_t { kPassDraw = 0, kPassCopy = 1, kPassClear = 2, kPassDispatch = 3 };
     struct PassTime {
@@ -258,6 +258,8 @@ private:
         bool replacedColor0 = false;
         struct ClearBlit { uint8_t where; uint8_t attachment; size_t at; };
         std::vector<ClearBlit> clearBlits;
+        struct Placed { render::Quad quad; uint32_t area[4], whole[4]; size_t at, sysAt; bool around = false; };
+        std::vector<Placed> placed;
     };
     void noteClearBlits(const RenderPass& pass, const pm4::Stream& s, size_t from, uint32_t skip, uint8_t where);
     void moveClearBlits(uint8_t from, size_t base);
@@ -268,8 +270,11 @@ private:
     std::unique_ptr<OpenPass> sparePass_;
     void useAttachments(const RenderPass& pass);
     void dropDraws();
+    void placeDraw(const Program& program, const RenderPass& pass, const Draw& d, const Bindings& vsBindings, uint32_t writes, bool alone, size_t at, size_t sysAt);
     void checkQuads();
     std::vector<render::Quad> quads_;
+    struct Covered { render::Quad quad; uint32_t area[4], inside[4]; bool above; };
+    std::vector<Covered> covered_;
     std::unique_ptr<OpenPass> open_;
     struct Piece {
         std::shared_ptr<Buffer> buffer;

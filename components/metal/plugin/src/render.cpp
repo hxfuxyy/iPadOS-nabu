@@ -2130,36 +2130,45 @@ bool drawArea(const RenderPass& pass, const Draw& draw, uint32_t area[4]) {
     return true;
 }
 
-bool quadCovers(const Quad& quad) {
-    constexpr uint32_t kCorners = 6;
-    constexpr double kSlack = 1.0 / 16.0;
+static bool quadCorners(const Quad& quad, double x[6], double y[6]) {
     float m[16];
-    double x[kCorners], y[kCorners];
     std::memcpy(m, quad.matrix, sizeof m);
-    for (uint32_t i = 0; i < kCorners; i++) {
-        int64_t index = i;
-        if (quad.indexSize == 2) {
-            uint16_t v;
-            std::memcpy(&v, quad.indices + 2 * i, sizeof v);
-            index = v;
-        } else if (quad.indexSize == 4) {
-            uint32_t v;
-            std::memcpy(&v, quad.indices + 4 * i, sizeof v);
-            index = v;
+    int64_t index[6] = {0, 1, 2, 3, 4, 5};
+    if (quad.indexSize == 2) {
+        uint16_t v[6];
+        std::memcpy(v, quad.indices, sizeof v);
+        std::copy(v, v + 6, index);
+    } else if (quad.indexSize == 4) {
+        uint32_t v[6];
+        std::memcpy(v, quad.indices, sizeof v);
+        std::copy(v, v + 6, index);
+    }
+    for (uint32_t i = 0; i < 6; i++) {
+        const uint32_t like = uint32_t(std::find(index, index + i, index[i]) - index);
+        if (like < i) {
+            x[i] = x[like], y[i] = y[like];
+            continue;
         }
-        index += quad.firstVertex;
-        if (index < 0 || uint64_t(index) * quad.stride + 16 > quad.vertexBytes) return false;
+        const int64_t at = index[i] + quad.firstVertex;
+        if (at < 0 || uint64_t(at) * quad.stride + 16 > quad.vertexBytes) return false;
         float v[4];
         double p[4];
-        std::memcpy(v, quad.vertices + uint64_t(index) * quad.stride, sizeof v);
+        std::memcpy(v, quad.vertices + uint64_t(at) * quad.stride, sizeof v);
         for (uint32_t r = 0; r < 4; r++) p[r] = double(m[r]) * v[0] + double(m[4 + r]) * v[1] + double(m[8 + r]) * v[2] + double(m[12 + r]) * v[3];
         if (!finite(p[0]) || !finite(p[1]) || !finite(p[2]) || !finite(p[3]) || !(p[3] > 1e-6) || p[2] < 0.0 || p[2] > p[3]) return false;
         x[i] = quad.viewport.x + (p[0] / p[3] + 1.0) * 0.5 * quad.viewport.width;
         y[i] = quad.viewport.y + (1.0 - p[1] / p[3]) * 0.5 * quad.viewport.height;
     }
-    const auto [x0, x1] = std::minmax_element(x, x + kCorners);
-    const auto [y0, y1] = std::minmax_element(y, y + kCorners);
-    if (*x0 > kSlack || *y0 > kSlack || *x1 < double(quad.width) - kSlack || *y1 < double(quad.height) - kSlack) return false;
+    return true;
+}
+
+static bool quadRect(const Quad& quad, double rect[4]) {
+    constexpr double kSlack = 1.0 / 16.0;
+    double x[6], y[6];
+    if (!quadCorners(quad, x, y)) return false;
+    const auto [x0, x1] = std::minmax_element(x, x + 6);
+    const auto [y0, y1] = std::minmax_element(y, y + 6);
+    if (*x1 - *x0 < 1.0 || *y1 - *y0 < 1.0) return false;
     uint32_t missing[2] = {0, 0};
     for (uint32_t t = 0; t < 2; t++) {
         uint32_t seen = 0;
@@ -2171,7 +2180,42 @@ bool quadCovers(const Quad& quad) {
         if (__builtin_popcount(seen) != 3) return false;
         missing[t] = uint32_t(__builtin_ctz(~seen));
     }
-    return (missing[0] ^ missing[1]) == 3;
+    if ((missing[0] ^ missing[1]) != 3) return false;
+    rect[0] = *x0, rect[1] = *y0, rect[2] = *x1, rect[3] = *y1;
+    return true;
+}
+
+bool quadCovers(const Quad& quad) {
+    constexpr double kSlack = 1.0 / 16.0;
+    double r[4];
+    return quadRect(quad, r) && r[0] <= kSlack && r[1] <= kSlack && r[2] >= double(quad.width) - kSlack && r[3] >= double(quad.height) - kSlack;
+}
+
+bool quadInside(const Quad& quad, const uint32_t area[4], uint32_t inside[4]) {
+    constexpr double kSlack = 1.0 / 16.0;
+    double r[4];
+    if (!quadRect(quad, r)) return false;
+    const double x0 = std::max(double(area[0]), std::ceil(r[0] - kSlack)), y0 = std::max(double(area[1]), std::ceil(r[1] - kSlack));
+    const double x1 = std::min(double(area[2]) + 1, std::floor(r[2] + kSlack)), y1 = std::min(double(area[3]) + 1, std::floor(r[3] + kSlack));
+    if (x0 >= x1 || y0 >= y1) return false;
+    inside[0] = uint32_t(x0), inside[1] = uint32_t(y0), inside[2] = uint32_t(x1) - 1, inside[3] = uint32_t(y1) - 1;
+    return true;
+}
+
+void quadAround(const Quad& quad, const uint32_t area[4], uint32_t around[4]) {
+    double x[6], y[6];
+    for (uint32_t i = 0; i < 4; i++) around[i] = area[i];
+    if (!quadCorners(quad, x, y)) return;
+    const auto [x0, x1] = std::minmax_element(x, x + 6);
+    const auto [y0, y1] = std::minmax_element(y, y + 6);
+    const double left = std::floor(*x0), top = std::floor(*y0), right = std::ceil(*x1), bottom = std::ceil(*y1);
+    if (left > double(area[2]) || top > double(area[3]) || right <= double(area[0]) || bottom <= double(area[1])) {
+        around[2] = around[0], around[3] = around[1];
+        return;
+    }
+    around[0] = uint32_t(std::max(double(area[0]), left)), around[1] = uint32_t(std::max(double(area[1]), top));
+    around[2] = uint32_t(std::min(double(area[2]), right - 1)), around[3] = uint32_t(std::min(double(area[3]), bottom - 1));
+    around[2] = std::max(around[2], around[0]), around[3] = std::max(around[3], around[1]);
 }
 
 bool onlyColours(const Program& program, const Draw& draw) {
@@ -2185,22 +2229,12 @@ bool onlyColours(const Program& program, const Draw& draw) {
     return true;
 }
 
-bool replacesTarget(const Program& program, const RenderPass& pass, const Draw& draw, const Bindings& vsBindings, Quad* quad) {
+bool quadOf(const Program& program, const RenderPass& pass, const Draw& draw, const Bindings& vsBindings, Quad* quad) {
     constexpr uint32_t kMatrixBuffer = 2;
     if (program.name == nullptr || std::strncmp(program.name, "Vfx", 3) != 0) return false;
-    if (pass.color0 == nullptr || pass.depth != nullptr || pass.stencil != nullptr || program.samples != 1) return false;
-    if (program.blend.enabled || (program.blend.writeMask & 0xf) != 0xf || program.fs.fbRead || program.fs.dualSrcBlend || program.fs.hasKill ||
-        program.fs.writesPos || program.fs.writesSmask || program.fs.writesStencilref || program.vs.clipMask || program.vs.cullMask ||
-        program.vs.writesLayer || program.vs.writesViewport || !onlyColours(program, draw)) {
+    if (draw.primitive != Primitive::kTriangle || draw.vertexCount != 6 || draw.instanceCount != 1 || draw.indirect != nullptr || draw.indexType > 1) {
         return false;
     }
-    if (draw.primitive != Primitive::kTriangle || draw.vertexCount != 6 || draw.instanceCount != 1 || draw.cullMode != 0 || draw.indirect != nullptr ||
-        draw.indexType > 1) {
-        return false;
-    }
-    uint32_t area[4];
-    const auto [W, H] = windowOf(pass);
-    if (!drawArea(pass, draw, area) || area[0] != 0 || area[1] != 0 || area[2] != W - 1 || area[3] != H - 1) return false;
     const VertexAttribute& a = program.vertexDescriptor.attributes[0];
     if (a.format != VertexFormat::kFloat4 || a.bufferIndex >= vsBindings.buffers.size() || a.bufferIndex >= kMaxVertexBuffers ||
         kMatrixBuffer >= vsBindings.buffers.size()) {
@@ -2217,8 +2251,7 @@ bool replacesTarget(const Program& program, const RenderPass& pass, const Draw& 
     q.vertices = static_cast<const uint8_t*>(v.buffer->contents()) + v.offset + a.offset;
     q.vertexBytes = v.buffer->length() - v.offset - a.offset;
     q.stride = l.stride;
-    q.width = W;
-    q.height = H;
+    std::tie(q.width, q.height) = windowOf(pass);
     q.viewport = draw.viewport;
     q.firstVertex = draw.vertexStart;
     if (draw.indexBuffer != nullptr) {
@@ -2230,6 +2263,26 @@ bool replacesTarget(const Program& program, const RenderPass& pass, const Draw& 
         q.indices = static_cast<const uint8_t*>(draw.indexBuffer->contents()) + draw.indexOffset;
         q.firstVertex = draw.baseVertex;
     }
+    *quad = q;
+    return true;
+}
+
+bool opaqueQuad(const Program& program, const RenderPass& pass, const Draw& draw, const Bindings& vsBindings, Quad* quad) {
+    if (pass.color0 == nullptr || pass.depth != nullptr || pass.stencil != nullptr || program.samples != 1) return false;
+    if (program.blend.enabled || (program.blend.writeMask & 0xf) != 0xf || program.fs.fbRead || program.fs.dualSrcBlend || program.fs.hasKill ||
+        program.fs.writesPos || program.fs.writesSmask || program.fs.writesStencilref || program.vs.clipMask || program.vs.cullMask ||
+        program.vs.writesLayer || program.vs.writesViewport || draw.cullMode != 0 || !onlyColours(program, draw)) {
+        return false;
+    }
+    return quadOf(program, pass, draw, vsBindings, quad);
+}
+
+bool replacesTarget(const Program& program, const RenderPass& pass, const Draw& draw, const Bindings& vsBindings, Quad* quad) {
+    uint32_t area[4];
+    const auto [W, H] = windowOf(pass);
+    Quad q;
+    if (!opaqueQuad(program, pass, draw, vsBindings, &q)) return false;
+    if (!drawArea(pass, draw, area) || area[0] != 0 || area[1] != 0 || area[2] != W - 1 || area[3] != H - 1) return false;
     if (!quadCovers(q)) return false;
     *quad = q;
     return true;
@@ -2671,7 +2724,7 @@ void appendStream(pm4::Stream& to, const pm4::Stream& from) {
     if (!w.empty()) std::memcpy(out, w.data(), w.size() * sizeof(uint32_t));
 }
 
-bool appendDeduped(pm4::Stream& to, const pm4::Stream& from, CommandBuffer::RegShadow& regs) {
+bool appendDeduped(pm4::Stream& to, const pm4::Stream& from, CommandBuffer::RegShadow& regs, size_t* drawAt = nullptr) {
     bool forgot = false;
     using namespace a6xx;
     const pm4::Words& w = from.words();
@@ -2728,6 +2781,7 @@ bool appendDeduped(pm4::Stream& to, const pm4::Stream& from, CommandBuffer::RegS
             case pm4::kMemcpy: case pm4::kWaitMemWrites: case pm4::kWaitForMe:
                 break;
             }
+            if (drawAt != nullptr && h.opcode == CP_DRAW_INDX_OFFSET) *drawAt = start + size_t(out - begin);
             *out++ = w[i];
             if (h.count) {
                 std::memcpy(out, &w[i + 1], h.count * sizeof(uint32_t));
@@ -2823,6 +2877,10 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
         const size_t base = stream_.size();
         appendStream(stream_, open_->sysStream);
         moveClearBlits(1, base);
+        for (auto& p : open_->placed) {
+            p.at = p.sysAt == ~size_t(0) ? p.sysAt : p.sysAt + base + 1;
+            p.sysAt = ~size_t(0);
+        }
         open_->drawsAt = base + 1 + open_->sysDrawsAt;
         open_->sysStream.clear();
         open_->bodies.clear();
@@ -3187,8 +3245,12 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& pass, const D
         if (timed) drawStamp(uint32_t(2 * dt.slot), &into);
     }
     if (options.dedupRegs && open_->options.dedupRegs) {
-        bool forgot = appendDeduped(into, body, open_->gmem ? open_->bodyRegs : open_->regs);
-        if (open_->dual) forgot = appendDeduped(open_->sysStream, bodySys, open_->regs) || forgot;
+        size_t at = ~size_t(0), sysAt = ~size_t(0);
+        bool forgot = appendDeduped(into, body, open_->gmem ? open_->bodyRegs : open_->regs, &at);
+        if (open_->dual) forgot = appendDeduped(open_->sysStream, bodySys, open_->regs, &sysAt) || forgot;
+        const bool aliases = aliasesColor0();
+        if (aliases) open_->placed.clear();
+        placeDraw(program, pass, d, *vsb, writes, needs == 1u && !aliases, at, sysAt);
         if (forgot) {
             open_->staticKey.clear();
             open_->preloaded[0] = open_->preloaded[1] = 0;
@@ -3382,11 +3444,60 @@ bool CommandBuffer::append(CommandBuffer& other) {
     counts_.drawsDropped += other.counts_.drawsDropped;
     quads_.insert(quads_.end(), other.quads_.begin(), other.quads_.end());
     other.quads_.clear();
+    covered_.insert(covered_.end(), other.covered_.begin(), other.covered_.end());
+    other.covered_.clear();
     other.counts_ = Counts{};
     return true;
 }
 
+void CommandBuffer::placeDraw(const Program& program, const RenderPass& pass, const Draw& d, const Bindings& vsBindings, uint32_t writes, bool alone,
+                              size_t at, size_t sysAt) {
+    constexpr uint64_t kWorthPixels = 128 * 128;
+    constexpr size_t kChecked = 8;
+    if (!a6xx::dropCovered.load() || pass.color0 == nullptr || pass.depth != nullptr || pass.stencil != nullptr) return;
+    uint32_t area[4];
+    if (!render::drawArea(pass, d, area)) return;
+    render::Quad quad;
+    uint32_t inside[4];
+    const auto pixels = [](const uint32_t a[4]) { return uint64_t(a[2] - a[0] + 1) * (a[3] - a[1] + 1); };
+    if (alone && !open_->placed.empty() && pixels(area) >= kWorthPixels && render::opaqueQuad(program, pass, d, vsBindings, &quad) && render::quadInside(quad, area, inside) &&
+        pixels(inside) >= kWorthPixels) {
+        const auto hide = [](pm4::Stream& stream, size_t where) {
+            if (where == ~size_t(0)) return;
+            const pm4::Header h = pm4::decode(stream.words()[where]);
+            stream.put(where, pm4::type7(pm4::kNop, h.count));
+        };
+        bool used = false;
+        size_t kept = 0;
+        for (auto& p : open_->placed) {
+            if (p.quad.matrix != nullptr && !p.around) {
+                render::quadAround(p.quad, p.area, p.area);
+                p.around = true;
+            }
+            if (p.area[0] >= inside[0] && p.area[1] >= inside[1] && p.area[2] <= inside[2] && p.area[3] <= inside[3]) {
+                hide(open_->gmem ? open_->bodies : stream_, p.at);
+                if (open_->dual) hide(open_->sysStream, p.sysAt);
+                counts_.drawsDropped++;
+                counts_.pixelsDropped += pixels(p.area);
+                if (p.quad.matrix != nullptr && covered_.size() < kChecked) covered_.push_back({p.quad, {p.whole[0], p.whole[1], p.whole[2], p.whole[3]}, {inside[0], inside[1], inside[2], inside[3]}, false});
+                used = true;
+                continue;
+            }
+            open_->placed[kept++] = p;
+        }
+        open_->placed.resize(kept);
+        if (used && covered_.size() < kChecked) covered_.push_back({quad, {area[0], area[1], area[2], area[3]}, {inside[0], inside[1], inside[2], inside[3]}, true});
+    }
+    if ((writes & ~1u) != 0 || at == ~size_t(0) || (open_->dual && sysAt == ~size_t(0)) || !render::onlyColours(program, d)) return;
+    OpenPass::Placed p;
+    p.at = at, p.sysAt = sysAt;
+    for (uint32_t i = 0; i < 4; i++) p.area[i] = p.whole[i] = area[i];
+    if (!render::quadOf(program, pass, d, vsBindings, &p.quad)) p.quad = render::Quad{};
+    open_->placed.push_back(p);
+}
+
 void CommandBuffer::dropDraws() {
+    open_->placed.clear();
     if (open_->gmem) {
         open_->bodies.clear();
         open_->bodyRegs.clear();
@@ -3407,7 +3518,7 @@ void CommandBuffer::dropDraws() {
 }
 
 void CommandBuffer::checkQuads() {
-    static std::atomic<uint64_t> dropped{0}, told{0};
+    static std::atomic<uint64_t> dropped{0}, told{0}, pixels{0};
     for (const render::Quad& quad : quads_) {
         if (render::quadCovers(quad)) continue;
         if (a6xx::dropCovered.exchange(false)) {
@@ -3416,11 +3527,23 @@ void CommandBuffer::checkQuads() {
         break;
     }
     quads_.clear();
+    for (const Covered& c : covered_) {
+        uint32_t now[4];
+        const bool same = c.above ? render::quadInside(c.quad, c.area, now) && now[0] <= c.inside[0] && now[1] <= c.inside[1] && now[2] >= c.inside[2] && now[3] >= c.inside[3]
+                                  : (render::quadAround(c.quad, c.area, now), now[0] >= c.inside[0] && now[1] >= c.inside[1] && now[2] <= c.inside[2] && now[3] <= c.inside[3]);
+        if (same) continue;
+        if (a6xx::dropCovered.exchange(false)) {
+            fprintf(stderr, "hakios-metal: a quad's vertices changed between its draw and the commit: covered draws are kept from here on\n");
+        }
+        break;
+    }
+    covered_.clear();
     if (counts_.drawsDropped == 0) return;
-    const uint64_t total = dropped += counts_.drawsDropped;
+    const uint64_t total = dropped += counts_.drawsDropped, area = pixels += counts_.pixelsDropped;
     uint64_t next = told.load();
     if ((next == 0 || total >= next) && told.compare_exchange_strong(next, total + 10000)) {
-        fprintf(stderr, "hakios-metal: %llu draws left out under an opaque one that covers the target\n", static_cast<unsigned long long>(total));
+        fprintf(stderr, "hakios-metal: %llu draws left out under an opaque one, %llu million pixels of those over a part of the target\n",
+                static_cast<unsigned long long>(total), static_cast<unsigned long long>(area / 1000000));
     }
 }
 
@@ -3830,7 +3953,10 @@ void CommandBuffer::retirePass() {
     RegShadow regs = std::move(p.regs), bodyRegs = std::move(p.bodyRegs);
     std::vector<uint8_t> key = std::move(p.staticKey);
     auto fetchDescriptors = std::move(p.fetchDescriptors);
+    auto placed = std::move(p.placed);
     p = OpenPass{};
+    placed.clear();
+    p.placed = std::move(placed);
     bodies.clear();
     sys.clear();
     head.clear();

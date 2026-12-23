@@ -382,6 +382,11 @@ struct Quad {
     Viewport viewport{};
 };
 bool quadCovers(const Quad& quad);
+constexpr uint32_t kMaxBoundVertices = 6;
+bool quadOf(const Program& program, const RenderPass& pass, const Draw& draw, const Bindings& vsBindings, Quad* quad);
+bool opaqueQuad(const Program& program, const RenderPass& pass, const Draw& draw, const Bindings& vsBindings, Quad* quad);
+bool quadInside(const Quad& quad, const uint32_t area[4], uint32_t inside[4]);
+void quadAround(const Quad& quad, const uint32_t area[4], uint32_t around[4]);
 bool replacesTarget(const Program& program, const RenderPass& pass, const Draw& draw, const Bindings& vsBindings, Quad* quad);
 bool onlyColours(const Program& program, const Draw& draw);
 uint64_t tuneKeyOf(const RenderPass& pass);
