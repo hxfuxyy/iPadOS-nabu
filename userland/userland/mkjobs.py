@@ -40,20 +40,10 @@ import os
 import plistlib
 import sys
 
-DENY = ('watchdog', 'CommCenter', 'wifi', 'WiFi', 'bluetooth', 'BTServer', 'locationd', 'softwareupdate',
-        'datamigrator', 'backupd', 'thermalmonitord', 'keybagd', 'nfcd', 'biometrickitd', 'pearld',
-        'obliterat', 'storage_mounter', 'com.apple.fud', 'sepd', 'seputil', 'camerad', 'cameraispd', 'ReportCrash',
-        'osanalytics', 'lockdown', 'audio', 'jetsamproperties',
-        'purplebuddy', 'restore', 'usb', 'accessoryd',
-        'mobileassetd', 'bird',
-        'homed', 'routined', 'duetexpertd', 'com.apple.dmd', 'syncdefaultsd', 'photoanalysisd', 'avconferenced')
-
-_fw_base = os.path.basename((os.environ.get('DARWIN_FW') or os.environ.get('IOS') or '').rstrip('/'))
-if _fw_base.startswith(('darwin26', 'darwin27', 'ipados27', 'ios27')):
-    DENY = ('watchdog', 'CommCenter', 'wifi', 'WiFi', 'BTServer', 'softwareupdate', 'backupd',
-            'nfcd', 'biometrickitd', 'pearld', 'obliterat', 'storage_mounter', 'com.apple.fud', 'sepd', 'seputil',
-            'camerad', 'cameraispd', 'restore', 'jetsamproperties', 'usb', 'syncdefaultsd', 'osanalytics',
-            'PerfPowerServices')
+DENY = ('watchdog', 'CommCenter', 'wifi', 'WiFi', 'BTServer', 'softwareupdate', 'backupd',
+        'nfcd', 'biometrickitd', 'pearld', 'obliterat', 'storage_mounter', 'com.apple.fud', 'sepd', 'seputil',
+        'camerad', 'cameraispd', 'restore', 'jetsamproperties', 'usb', 'syncdefaultsd', 'osanalytics',
+        'PerfPowerServices', 'accessoryupdaterd')
 
 DENY = tuple(word for word in DENY if word not in os.environ.get('ALLOW', '').split())
 
