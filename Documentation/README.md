@@ -2,12 +2,13 @@
 
 ## Using HakiOS
 
-- [Booting HakiOS on Nabu](booting-nabu.md): install, boot, and how the boot chain works
+- [Installation guide](../guide/English/install.md)
+- [How HakiOS starts](booting-nabu.md): storage, boot slots, boot menu, logs
 - [Building from source](building.md)
-- [Build workflows](build-workflows.md): GitHub Actions and release assets
+- [Build workflows](build-workflows.md): what GitHub Actions runs
 - [UEFI inputs](../arch/arm64/boot/uefi/README.md)
 - [Android installer](../tools/android/hakios-installer/README.md)
-- [Default wallpaper](ipados27-wallpaper.md)
+- [Default wallpaper](wallpaper.md)
 
 ## Developing
 

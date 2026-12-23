@@ -10,7 +10,7 @@ fence allocator and publishes the service and its user client.
 
 ## Firmware
 
-Stage these private files from `firmware/nabu/fw/` into `/fw/` in the small image (they are never published):
+These files from `firmware/nabu/fw/` go into `/fw/` in the small image:
 
 - `a640_gmu.bin`: GMU firmware;
 - `a630_sqe.fw`: command processor microcode (version ≥ `0x190`, or patched low nibble `0xa` with patch ≥ 1);

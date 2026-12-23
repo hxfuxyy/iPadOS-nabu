@@ -1,0 +1,13 @@
+HakiOS is made of parts under different licences. NOTICE.md says which file has which.
+
+- The kernel, loader and user space (arch/, components/, crypto/, darwin/, drivers/, fs/,
+  include/, init/, kernel/, lib/, security/, userland/): Apple Public Source License 2.0,
+  LICENSES/other/APSL-2.0, unless a file or its folder says otherwise.
+- The Metal driver (components/metal/plugin/): see components/metal/plugin/LICENSE.
+- Tools, tests, board descriptions and documentation (tools/, workbench/, devices/,
+  scripts/, Documentation/, guide/, get-hakios.sh, build.config.*): MIT,
+  LICENSES/preferred/MIT.
+- firmware/nabu/ belongs to Xiaomi, Qualcomm, Novatek and other vendors. No licence to it
+  is granted here.
+
+No Apple software is part of this repository.

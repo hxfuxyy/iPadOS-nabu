@@ -381,6 +381,44 @@ diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
  
  	exception_info_t info = {
  		/*
+diff --git a/osfmk/kern/host.c b/osfmk/kern/host.c
+--- a/osfmk/kern/host.c
++++ b/osfmk/kern/host.c
+@@ -829,13 +829,27 @@ vm_stats(void *info, unsigned int *count)
+ 	natural_t throttled_count = vm_page_throttled_count;
+ 
+ 	if (*count > HOST_VM_INFO64_COUNT) {
+-		vm_log_error("host_statistics64() count is larger than expected "
+-		    "(actual:%u > HOST_VM_INFO64_COUNT:%u). This is most likely a bug in "
+-		    "%s [%d] and is likely to result in memory corruption. The buffer count "
+-		    "must be passed in units of integer_t's. HOST_VM_INFO64_COUNT may be "
+-		    "used as shorthand.\n",
+-		    *count, HOST_VM_INFO64_COUNT,
+-		    task_best_name(current_task()), task_pid(current_task()));
++		bool log_warning = true;
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++		extern bool hakios_display_dark(void);
++		static uint64_t last_warning;
++		if (hakios_display_dark()) {
++			uint64_t now = mach_absolute_time(), gap;
++			uint64_t previous = os_atomic_load(&last_warning, relaxed);
++			nanoseconds_to_absolutetime(60ULL * NSEC_PER_SEC, &gap);
++			log_warning = (previous == 0 || (now >= previous && now - previous >= gap)) &&
++			    os_atomic_cmpxchg(&last_warning, previous, now, relaxed);
++		}
++#endif
++		if (log_warning) {
++			vm_log_error("host_statistics64() count is larger than expected "
++			    "(actual:%u > HOST_VM_INFO64_COUNT:%u). This is most likely a bug in "
++			    "%s [%d] and is likely to result in memory corruption. The buffer count "
++			    "must be passed in units of integer_t's. HOST_VM_INFO64_COUNT may be "
++			    "used as shorthand.\n",
++			    *count, HOST_VM_INFO64_COUNT,
++			    task_best_name(current_task()), task_pid(current_task()));
++		}
+ 		DTRACE_VM2(vm_stats_bad_count,
+ 		    uint, *count,
+ 		    uint, HOST_VM_INFO64_COUNT);
 diff --git a/osfmk/kern/ipc_tt.c b/osfmk/kern/ipc_tt.c
 --- a/osfmk/kern/ipc_tt.c
 +++ b/osfmk/kern/ipc_tt.c
@@ -650,41 +688,3 @@ diff --git a/osfmk/kern/work_interval.h b/osfmk/kern/work_interval.h
  extern kern_return_t
  kern_work_interval_set_workload_id(mach_port_name_t port_name,
      struct kern_work_interval_workload_id_args *workload_id_args);
-diff --git a/osfmk/kern/host.c b/osfmk/kern/host.c
---- a/osfmk/kern/host.c
-+++ b/osfmk/kern/host.c
-@@ -829,13 +829,27 @@
- 	natural_t throttled_count = vm_page_throttled_count;
- 
- 	if (*count > HOST_VM_INFO64_COUNT) {
--		vm_log_error("host_statistics64() count is larger than expected "
--		    "(actual:%u > HOST_VM_INFO64_COUNT:%u). This is most likely a bug in "
--		    "%s [%d] and is likely to result in memory corruption. The buffer count "
--		    "must be passed in units of integer_t's. HOST_VM_INFO64_COUNT may be "
--		    "used as shorthand.\n",
--		    *count, HOST_VM_INFO64_COUNT,
--		    task_best_name(current_task()), task_pid(current_task()));
-+		bool log_warning = true;
-+#if defined(ARM64_BOARD_CONFIG_BCM2837)
-+		extern bool hakios_display_dark(void);
-+		static uint64_t last_warning;
-+		if (hakios_display_dark()) {
-+			uint64_t now = mach_absolute_time(), gap;
-+			uint64_t previous = os_atomic_load(&last_warning, relaxed);
-+			nanoseconds_to_absolutetime(60ULL * NSEC_PER_SEC, &gap);
-+			log_warning = (previous == 0 || (now >= previous && now - previous >= gap)) &&
-+			    os_atomic_cmpxchg(&last_warning, previous, now, relaxed);
-+		}
-+#endif
-+		if (log_warning) {
-+			vm_log_error("host_statistics64() count is larger than expected "
-+			    "(actual:%u > HOST_VM_INFO64_COUNT:%u). This is most likely a bug in "
-+			    "%s [%d] and is likely to result in memory corruption. The buffer count "
-+			    "must be passed in units of integer_t's. HOST_VM_INFO64_COUNT may be "
-+			    "used as shorthand.\n",
-+			    *count, HOST_VM_INFO64_COUNT,
-+			    task_best_name(current_task()), task_pid(current_task()));
-+		}
- 		DTRACE_VM2(vm_stats_bad_count,
- 		    uint, *count,
- 		    uint, HOST_VM_INFO64_COUNT);

@@ -136,11 +136,11 @@ grant Magisk's root request when opening the app. No device access is needed to 
 
 ## Make a package
 
-With `IOS` pointing at the directory containing `system27-ipad-metal.apfs`, run:
+With `IOS` pointing at the directory containing `system18-ipad-metal.apfs`, run:
 
 ```sh
 mkdir -p hakios-package
-python3 - "$IOS/system27-ipad-metal.apfs" <<'PY'
+python3 - "$IOS/system18-ipad-metal.apfs" <<'PY'
 import json
 import os
 import sys
@@ -152,9 +152,9 @@ Path('hakios-package/hakios.json').write_text(json.dumps({
 }) + '\n', encoding='utf-8')
 PY
 # Start with a new ZIP so an old image cannot remain as an extra member.
-rm -f hakios-package/hakios27.zip
-zip -0 -j hakios-package/hakios27.zip \
-    hakios-package/hakios.json "$IOS/system27-ipad-metal.apfs"
+rm -f hakios-package/hakios18.zip
+zip -0 -j hakios-package/hakios18.zip \
+    hakios-package/hakios.json "$IOS/system18-ipad-metal.apfs"
 ```
 
 ZIP deflate compression is also supported (omit `-0`). Alternatively gzip the

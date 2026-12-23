@@ -38,8 +38,9 @@ Something went wrong? See [**`🔧 Troubleshooting`**](guide/English/troubleshoo
 
 - [Building from source](guide/English/building.md)
 - [Technical documentation](Documentation/README.md)
+- [Contributing](CONTRIBUTING.md)
 - [iPadOS 27.2 branch](https://github.com/hxfuxyy/iPadOS-nabu/tree/27.2)
-- [Licences](NOTICE.md)
+- [Licence](LICENSE) and [third-party notices](NOTICE.md)
 
 </details>
 

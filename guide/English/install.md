@@ -22,6 +22,8 @@
 | ✅ Tested | ✅ Tested | ✅ Tested |
 | [**`Open the guide`**](install-next-to-android.md) | [**`Open the guide`**](install-own-partitions.md) | [**`Open the guide`**](install-instead-of-android.md) |
 
+All three were installed and started on a real tablet with the script, which does the same steps as these guides. For methods 2 and 3, updating, starting without a PC and going back to Android were checked there too.
+
 > [!NOTE]
 > The commands are for Linux. On Windows, start with [**`🪟 Windows 10 and 11`**](windows.md).
 

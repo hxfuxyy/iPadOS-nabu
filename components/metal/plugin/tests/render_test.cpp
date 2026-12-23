@@ -3618,6 +3618,7 @@ TEST(a_draw_tests_and_writes_depth_through_its_attachment) {
     CHECK_EQ(off.reg(REG_A6XX_RB_DEPTH_PLANE_CNTL), uint32_t(A6XX_LATE_Z));
     RenderPass depthOnly = pass;
     depthOnly.load = LoadAction::kLoad;
+    depthOnly.depthStore = StoreAction::kStore;
     auto c = r.queue->commandBuffer();
     CHECK(c->clear(depthOnly));
     c->commit();
