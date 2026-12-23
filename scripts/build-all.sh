@@ -137,6 +137,7 @@ if [ "$DO_APFS" -eq 1 ]; then
 	python3 "$REPO/darwin/tools/fips26.py" "$IOS/dyld-strip" \
 		9061F63CF690C59C047E0C9D6CF9BE6482C0813C4C27DFF4D713A10C958925D9 \
 		DE80753B2554E8C0007F08E271CC31EF65A776052E6E2A09B63BF3AA99AF52C5
+	python3 "$REPO/darwin/tools/cachefix.py" "$IOS/dyld-strip" 0x1858d0b10 0x193b83afc
 	BUILD=22G100 PRODUCT=iPad12,1 bash "$REPO/darwin/userland/inj26.sh"
 	bash "$REPO/darwin/userland/metal.sh"
 	bash "$REPO/darwin/userland/root26-darwin.sh"
