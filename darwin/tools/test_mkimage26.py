@@ -71,7 +71,10 @@ class SelectionTests(unittest.TestCase):
             f'{base}/ctc_latn.bundle/model.espresso.weights': 10_670_976,
             f'{base}/ctc_latn.bundle/coremldata.bin': 395,
         }
-        skipped = {'System/Library/PrivateFrameworks/TextRecognition.framework/a.bundle/model.espresso.weights': 1024}
+        skipped = {
+            'System/Library/PrivateFrameworks/FRC.framework/Networks/flow.H12.espresso.hwx': 1024,
+            'System/Library/PrivateFrameworks/TextRecognition.framework/a.bundle/model.espresso.weights': 1024,
+        }
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / 'rootfs'
             for rel, size in (kept | skipped).items():
