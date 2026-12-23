@@ -84,6 +84,9 @@ else
 fi
 die() { ui_die "$*"; }
 log() { ui_info "$*"; }
+first_start=("First start:  2-3 minutes, about one of them black or frozen."
+	"              Do not turn the tablet off."
+	"Still slow?   bash scripts/logs.sh --check")
 next_boots() {
 	if compgen -G "$directory/.hakios/partition-backups/*/flashed-slot" >/dev/null; then
 		printf 'Next boots:   turn the tablet on: HakiOS starts by itself'
@@ -282,7 +285,7 @@ if ((install_only)); then
 	ui_step_no=$((ui_step_total - 1))
 	ui_step "Installing on the tablet"
 	install_on_tablet
-	ui_summary "HakiOS is starting on the tablet" "$(next_boots)" "Logs          $logs"
+	ui_summary "HakiOS is starting on the tablet" "${first_start[@]}" "$(next_boots)" "Logs          $logs"
 	exit 0
 fi
 mkdir -p out .hakios/stages "$IOS"
@@ -303,7 +306,7 @@ export UEFI_INPUTS=$directory/firmware/nabu/uefi-overlay
 export TOOLCHAIN=cctools
 if [[ -f firmware/nabu/modem/image/modem.mdt ]]; then export NABU_MODEM_FW=1; fi
 source_tree() {
-	git ls-tree -r HEAD | grep -vE $'\t(get-hakios\.sh|scripts/hakios-(ui|install|prerequisites|firmware|partition|restore)\.sh|darwin/tools/fetch-ipsw\.sh|tools/nabu-gpt\.py|README\.md|NOTICE\.md|guide/|Documentation/|\.github/)'
+	git ls-tree -r HEAD | grep -vE $'\t(get-hakios\.sh|scripts/hakios-(ui|install|prerequisites|firmware|partition|restore)\.sh|scripts/logs\.sh|darwin/tools/fetch-ipsw\.sh|tools/nabu-gpt\.py|README\.md|NOTICE\.md|guide/|Documentation/|\.github/)'
 }
 key=$( { source_tree; printf '%s\n' "$jb"; find firmware/nabu -type f ! -path '*/uefi/SILICIUM_UEFI.fd' ! -path '*/uefi/BootShim.bin' -print0 | sort -z | xargs -0 -r sha256sum; } | sha256sum)
 key=$( { printf '%s\n' "$key"; sha256sum firmware/nabu/uefi/{SILICIUM_UEFI.fd,BootShim.bin}; } | sha256sum)
@@ -392,7 +395,7 @@ for f in out/*.img out/*.apfs out/*.xnup out/*.apk; do
 done
 lines+=("" "Total time    $(ui_time $((SECONDS - ui_started)))    warnings: $ui_warnings" "Logs          $logs")
 if ((installed)); then
-	lines+=("" "The tablet is starting HakiOS for the first time." "$(next_boots)")
+	lines+=("" "${first_start[@]}" "$(next_boots)")
 else
 	lines+=("" "Install:      run bash $directory/get-hakios.sh again: the build is reused")
 fi
