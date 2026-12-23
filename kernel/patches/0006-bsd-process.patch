@@ -1030,10 +1030,18 @@ diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
  
  	KERNEL_DEBUG_CONSTANT(BSDDBG_CODE(DBG_BSD_PROC, BSD_PROC_EXITREASON_CREATE) | DBG_FUNC_NONE,
  	    proc_getpid(p), reason_namespace,
-@@ -1647,6 +1661,26 @@ exit_with_reason(proc_t p, int rv, int *retval, boolean_t thread_can_terminate,
+@@ -1647,6 +1661,34 @@ exit_with_reason(proc_t p, int rv, int *retval, boolean_t thread_can_terminate,
  	int error = 0;
  	bool proc_exiting = false;
  
++	/* hakios: how an installed app ends is said too: one that leaves at its start says nothing itself */
++	char exe[256] = "";
++	int exe_length = sizeof(exe);
++	if (p->p_textvp != NULLVP) {
++		(void)vn_getpath(p->p_textvp, exe, &exe_length);
++	}
++	bool installed_app = strnstr(exe, "/Bundle/Application/", sizeof(exe)) != NULL;
++
 +	/* hakios: an exit by a signal with a reason (a guard exception, code signing...) says which */
 +	if (WIFSIGNALED(rv) && exit_reason != OS_REASON_NULL && exit_reason->osr_namespace != 0) {
 +		extern void loader_log_line(const char *line);
@@ -1043,7 +1051,7 @@ diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
 +		    proc_best_name(p), proc_getpid(p), WTERMSIG(rv), exit_reason->osr_namespace, exit_reason->osr_code,
 +		    (void *)VM_KERNEL_UNSLIDE(__builtin_return_address(0)));
 +		loader_log_line(line);
-+	} else if (strcmp(proc_best_name(p), "SpringBoard") == 0 ||
++	} else if (installed_app || strcmp(proc_best_name(p), "SpringBoard") == 0 ||
 +	    strcmp(proc_best_name(p), "backboardd") == 0) {
 +		extern void loader_log_line(const char *line);
 +		char line[200];
