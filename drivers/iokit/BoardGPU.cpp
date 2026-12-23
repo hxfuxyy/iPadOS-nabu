@@ -12,6 +12,8 @@
 #include <mach/vm_param.h>
 extern "C" void flush_dcache64(addr64_t addr, unsigned count, int phys);
 #include <sys/systm.h>
+#include <sys/proc.h>
+#include <sys/vnode.h>
 
 #include "MiniIOSurface.h"
 #include <vm/vm_kern_xnu.h>
@@ -250,10 +252,12 @@ static bool gGPUCached;                         /* boot-arg gpu_cached=1 */
  * 40-55 ms ones, widgets) has the window server's frames wait behind all of them. Every program but backboardd and
  * SpringBoard then submits only once every other such program's submission is done, the window server's last one is done
  * too while it draws, and at most one of theirs has gone since the window server's last, or N milliseconds have gone by:
- * at most one of them is ahead of the window server's next. (0: off.)
+ * at most one of them is ahead of the window server's next. (0: off.) An app (not its extensions) only waits for its
+ * own submission kGPUAppAhead before this one: a game's frame is several of them.
  */
 static uint32_t gGPUFairMs = 16;
 static constexpr uint32_t kGPUBgBurst = 2;
+static constexpr uint32_t kGPUAppAhead = 4;
 static constexpr uint32_t kGPUPosterGapMs = 66;
 static uint64_t gGPUPosterLast;
 #define GPU_UI_ACTIVE_MS        100
@@ -288,8 +292,8 @@ static struct {
 	uint32_t shownWaits;
 	uint32_t olderPending[3];
 	uint32_t uiSubmits, uiBehindBg, bgSubmits, bgHeld, uiOlder[3], posterSubmits, posterHeld;
-	uint32_t bgAdmissionHeld, bgAdmissionTimeout;
-	uint64_t bgHolding, posterHolding;
+	uint32_t bgAdmissionHeld, bgAdmissionTimeout, appSubmits, appHeld;
+	uint64_t appHolding, bgHolding, posterHolding;
 } gGPUStat;
 
 /* Wait for the 3D core to be done with submission `fence`; with the lock held, which is let go of while waiting. */
@@ -852,6 +856,28 @@ struct gpu_kept {
 #define GPU_TRIM_BATCH          32
 static TUNABLE(uint32_t, gGPUKeep, "gpu_keep", 1);      /* boot-arg gpu_keep=0 (a test): none kept; gpu_keep=2: kept ones cleared when given again */
 
+static bool
+gpuAppBinary(void)
+{
+	char path[MAXPATHLEN];
+	int length = sizeof(path);
+	vnode_t vp = proc_getexecutablevnode(current_proc());
+	bool app = false;
+
+	if (vp == NULLVP) {
+		return false;
+	}
+	if (vn_getpath(vp, path, &length) == 0) {
+		char * slash = strrchr(path, '/');
+
+		if (slash != NULL && slash - path > 4) {
+			app = strncmp(slash - 4, ".app", 4) == 0 && strnstr(path, "/System/Library/", sizeof(path)) == NULL;
+		}
+	}
+	vnode_put(vp);
+	return app;
+}
+
 class HakiosGPUUserClient : public IOUserClient
 {
 	OSDeclareDefaultStructors(HakiosGPUUserClient);
@@ -867,6 +893,9 @@ class HakiosGPUUserClient : public IOUserClient
 	bool                    fYields;
 	bool                    fPoster;
 	bool                    fIcon;
+	bool                    fApp;
+	uint32_t                fAppFence[kGPUAppAhead];
+	uint32_t                fAppNext;
 	uint32_t                fTag;
 	struct gpu_left *       fLeft;
 	uint32_t                fLeftCount;
@@ -987,6 +1016,7 @@ HakiosGPUUserClient::start(IOService * provider)
 		fYields = strcmp(name, "backboardd") != 0 && strcmp(name, "SpringBoard") != 0;
 		fPoster = strnstr(name, "Poster", sizeof(name)) != NULL;
 		fIcon = strcmp(name, "iconservicesagent") == 0;
+		fApp = fYields && gpuAppBinary();
 		IOLockLock(gGPULock);
 		fTag = GPU_TAGS - 1;
 		for (uint32_t i = 1; i < GPU_TAGS - 1; i++) {
@@ -2167,7 +2197,17 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 			gGPUStat.posterHolding += mach_absolute_time() - held;
 		}
 	}
-	if (gGPUFairMs != 0 && fYields && !fIcon) {
+	if (gGPUFairMs != 0 && fApp) {
+		const uint32_t behind = fAppFence[fAppNext];
+
+		if (behind != 0 && !gGPUReported && !hakios_gpu_done(behind)) {
+			uint64_t held = mach_absolute_time();
+
+			(void)gpuWait(behind, 500);
+			gGPUStat.appHeld++;
+			gGPUStat.appHolding += mach_absolute_time() - held;
+		}
+	} else if (gGPUFairMs != 0 && fYields && !fIcon) {
 		uint64_t held = mach_absolute_time(), budget, active, now;
 		bool waited = false;
 
@@ -2208,7 +2248,7 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 	}
 
 	for (uint32_t waited = 0;; waited++) {
-		if (gGPUFairMs != 0 && fYields && !gpuBackgroundAdmission()) {
+		if (gGPUFairMs != 0 && fYields && !fApp && !gpuBackgroundAdmission()) {
 			IOLockUnlock(gGPULock);
 			ret = kIOReturnTimeout;
 			goto out;
@@ -2359,7 +2399,11 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 			request->fence = hakios_gpu_submit_as(addresses, words, count, fTag);
 		}
 	}
-	if (request->fence != 0 && fYields) {
+	if (request->fence != 0 && fApp) {
+		fAppFence[fAppNext] = request->fence;
+		fAppNext = (fAppNext + 1) % kGPUAppAhead;
+		gGPUStat.appSubmits++;
+	} else if (request->fence != 0 && fYields) {
 		if (!fIcon) {
 			gGPUBgLast = request->fence;
 			gGPUBgSinceUi++;
@@ -2457,6 +2501,12 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 			    gGPUStat.uiSubmits, gGPUStat.uiOlder[0], gGPUStat.uiOlder[1], gGPUStat.uiOlder[2], gGPUStat.uiBehindBg,
 			    gGPUStat.bgSubmits, gGPUStat.bgHeld, gGPUFairMs, kGPUBgBurst,
 			    gGPUStat.bgHeld ? held / NSEC_PER_USEC / gGPUStat.bgHeld : 0);
+			if (gGPUStat.appSubmits != 0) {
+				absolutetime_to_nanoseconds(gGPUStat.appHolding, &held);
+				hakios_tl("HakiosGPU: apps: %u submissions, %u held for their own %u before, %llu us each\n",
+				    gGPUStat.appSubmits, gGPUStat.appHeld, kGPUAppAhead,
+				    gGPUStat.appHeld ? held / NSEC_PER_USEC / gGPUStat.appHeld : 0);
+			}
 			if (gGPUStat.bgAdmissionHeld || gGPUStat.bgAdmissionTimeout) {
 				hakios_tl("HakiosGPU: background admission: %u held for prior fence, %u timed out\n",
 				    gGPUStat.bgAdmissionHeld, gGPUStat.bgAdmissionTimeout);
