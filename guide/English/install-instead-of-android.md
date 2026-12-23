@@ -14,7 +14,7 @@
 
 ## What you need
 
-- The tablet: unlocked bootloader, Magisk root, USB debugging on
+- The tablet: unlocked bootloader, root through Magisk or KernelSU, USB debugging on
 - A Linux PC with `adb`, `fastboot` and about 50 GB free, or [Windows 10/11](windows.md)
 - The recovery image [`V4-MODDED-TWRP-WINDOWS.img`](https://github.com/ArKT-7/twrp_device_xiaomi_nabu/releases/tag/mod-win) in `~/Downloads`
 
@@ -50,7 +50,7 @@ adb shell getprop ro.product.device
 adb shell "su -c id"
 ```
 
-The first answer has to be `nabu`, the second has to start with `uid=0(root)`. If Magisk asks, allow root.
+The first answer has to be `nabu`, the second has to start with `uid=0(root)`. If Magisk asks, allow root. In KernelSU, allow it for **Shell** in the app.
 
 ## 3. Back up the partitions
 

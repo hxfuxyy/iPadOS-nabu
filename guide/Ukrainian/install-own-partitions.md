@@ -14,7 +14,7 @@
 
 ## Що потрібно
 
-- Планшет: розблокований бутлоадер, root через Magisk, увімкнене налагодження USB
+- Планшет: розблокований бутлоадер, root через Magisk або KernelSU, увімкнене налагодження USB
 - ПК з Linux, `adb` і `fastboot`, приблизно 50 ГБ вільного місця, або [Windows 10/11](windows.md)
 - Образ recovery [`V4-MODDED-TWRP-WINDOWS.img`](https://github.com/ArKT-7/twrp_device_xiaomi_nabu/releases/tag/mod-win) у теці `~/Downloads`
 

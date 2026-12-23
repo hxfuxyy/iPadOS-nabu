@@ -14,7 +14,7 @@
 
 ## Что нужно
 
-- Планшет: разблокированный загрузчик, root через Magisk, включённая отладка по USB
+- Планшет: разблокированный загрузчик, root через Magisk или KernelSU, включённая отладка по USB
 - ПК с Linux, `adb` и `fastboot`, около 50 ГБ свободного места, или [Windows 10/11](windows.md)
 - Образ recovery [`V4-MODDED-TWRP-WINDOWS.img`](https://github.com/ArKT-7/twrp_device_xiaomi_nabu/releases/tag/mod-win) в папке `~/Downloads`
 
@@ -50,7 +50,7 @@ adb shell getprop ro.product.device
 adb shell "su -c id"
 ```
 
-Первый ответ должен быть `nabu`, второй должен начинаться с `uid=0(root)`. Если Magisk спросит, разрешите root.
+Первый ответ должен быть `nabu`, второй должен начинаться с `uid=0(root)`. Если Magisk спросит, разрешите root. В KernelSU разрешите его для **Shell** в приложении.
 
 ## 3. Сохраните копию разделов
 
