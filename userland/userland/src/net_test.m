@@ -90,6 +90,13 @@ extern CFPropertyListRef SCDynamicStoreCopyValue(SCDynamicStoreRef store, CFStri
 extern Boolean SCDynamicStoreSetNotificationKeys(SCDynamicStoreRef store, CFArrayRef keys, CFArrayRef patterns);
 extern CFRunLoopSourceRef SCDynamicStoreCreateRunLoopSource(CFAllocatorRef allocator, SCDynamicStoreRef store, CFIndex order);
 
+typedef const struct __SCPreferences *SCPreferencesRef;
+extern SCPreferencesRef SCPreferencesCreate(CFAllocatorRef allocator, CFStringRef name, CFStringRef id);
+extern CFPropertyListRef SCPreferencesGetValue(SCPreferencesRef settings, CFStringRef key);
+extern Boolean SCPreferencesSetValue(SCPreferencesRef settings, CFStringRef key, CFPropertyListRef value);
+extern Boolean SCPreferencesCommitChanges(SCPreferencesRef settings);
+extern Boolean SCPreferencesApplyChanges(SCPreferencesRef settings);
+
 static double
 seconds(void)
 {
@@ -402,6 +409,50 @@ reach(const char *name)
 }
 
 /*
+ * An iPad's network settings have a set with a "Wi-Fi" service in it. Without one configd configures nothing on en0,
+ * wifid drops a network after a minute (no service with an address is en0's) and Settings shows it as still joining.
+ */
+static bool
+wifi_settings(void)
+{
+	SCPreferencesRef settings = SCPreferencesCreate(NULL, CFSTR("net_test"), NULL);
+	bool written = false;
+
+	if (settings == NULL) {
+		return false;
+	}
+	if (SCPreferencesGetValue(settings, CFSTR("CurrentSet")) != NULL) {
+		CFRelease(settings);
+		return true;
+	}
+	NSString *service = NSUUID.UUID.UUIDString, *set = NSUUID.UUID.UUIDString;
+	NSDictionary *services = @{ service: @{
+		@"UserDefinedName": @"Wi-Fi",
+		@"Interface": @{ @"DeviceName": @"en0", @"Hardware": @"AirPort", @"Type": @"Ethernet", @"UserDefinedName": @"Wi-Fi" },
+		@"IPv4": @{ @"ConfigMethod": @"DHCP" },
+		@"IPv6": @{ @"ConfigMethod": @"Automatic" },
+		@"DNS": @{},
+		@"Proxies": @{ @"FTPPassive": @1 },
+	} };
+	NSDictionary *sets = @{ set: @{
+		@"UserDefinedName": @"Automatic",
+		@"Network": @{
+			@"Global": @{ @"IPv4": @{ @"ServiceOrder": @[ service ] } },
+			@"Interface": @{},
+			@"Service": @{ service: @{ @"__LINK__": [@"/NetworkServices/" stringByAppendingString:service] } },
+		},
+	} };
+	if (SCPreferencesSetValue(settings, CFSTR("NetworkServices"), (__bridge CFDictionaryRef)services) &&
+	    SCPreferencesSetValue(settings, CFSTR("Sets"), (__bridge CFDictionaryRef)sets) &&
+	    SCPreferencesSetValue(settings, CFSTR("CurrentSet"), (__bridge CFStringRef)[@"/Sets/" stringByAppendingString:set])) {
+		written = SCPreferencesCommitChanges(settings) && SCPreferencesApplyChanges(settings);
+	}
+	printf("net_test: wifi: a Wi-Fi service for en0 in the network settings: %s\n", written ? "written" : "refused");
+	CFRelease(settings);
+	return written;
+}
+
+/*
  * With wifi=1 among the kernel's arguments: wait for en0, and for configd's own network service for
  * it ("Wi-Fi", made of the radio's IOKit objects, iokit/Kernel/BoardWLAN.cpp). That service runs
  * DHCP by itself, and it has to be the one that does: wifid takes the interface for usable only
@@ -415,7 +466,7 @@ wifi(void)
 	char arguments[1024] = "";
 	size_t size = sizeof(arguments) - 1;
 	double start = seconds();
-	bool disabled = false, there = false;
+	bool disabled = false, there = false, asked = false;
 
 	if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) != 0) {
 		return;
@@ -450,6 +501,10 @@ wifi(void)
 		if (configd_has_it) {
 			printf("net_test: wifi: configd has a network service for en0 after %.1f s: it configures it itself\n", seconds() - start);
 			return;
+		}
+		if (!asked && seconds() - start > 5) {
+			asked = true;
+			(void)wifi_settings();
 		}
 		if (seconds() - start > 30) {
 			break;
