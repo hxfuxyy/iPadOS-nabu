@@ -43,7 +43,7 @@ adb shell getprop ro.product.device
 adb shell "su -c id"
 ```
 
-Перша відповідь має бути `nabu`, друга має починатися з `uid=0(root)`. Якщо Magisk спитає, дозвольте root.
+Перша відповідь має бути `nabu`, друга має починатися з `uid=0(root)`. Якщо Magisk спитає, дозвольте root. У KernelSU дозвольте його для **Shell** у застосунку.
 
 ## 3. Скопіюйте iPadOS на планшет
 
