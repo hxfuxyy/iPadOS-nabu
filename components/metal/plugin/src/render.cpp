@@ -3659,7 +3659,7 @@ void CommandBuffer::closePass() {
             return;
         }
         if (!splitDraws) std::memcpy(ib.contents(), w.data(), firstWords * sizeof(uint32_t));
-        auto relocate = [&](const render::GmemPlan& layout, const Piece& body, size_t count, size_t fetchBegin, size_t fetchEnd) {
+        auto relocate = [&](const render::GmemPlan& layout, const Piece& body, size_t from, size_t count, size_t fetchBegin, size_t fetchEnd) {
             for (size_t i = fetchBegin; i < fetchEnd; i++) {
                 const auto& fetch = open_->fetchDescriptors[i];
                 render::gmemFetchAddress(reinterpret_cast<uint32_t*>(fetch.words), layout, fetch.attachment);
@@ -3667,7 +3667,7 @@ void CommandBuffer::closePass() {
             if (std::equal(std::begin(layout.base), std::end(layout.base), std::begin(open_->plan.base))) return;
             auto* words = reinterpret_cast<uint32_t*>(body.contents());
             for (size_t i = 0; i < count;) {
-                const auto packet = pm4::decode(words[i]);
+                const auto packet = pm4::decode(w[from + i]);
                 if (packet.kind == pm4::Header::kRegisters) {
                     for (uint32_t a = 0; a < kMaxColorOutputs; a++) {
                         if (layout.base[a] == open_->plan.base[a]) continue;
@@ -3679,7 +3679,7 @@ void CommandBuffer::closePass() {
                 i += 1 + packet.count;
             }
         };
-        if (!splitDraws && retiled) relocate(plan, ib, w.size(), 0, fetchEnd);
+        if (!splitDraws && retiled) relocate(plan, ib, 0, w.size(), 0, fetchEnd);
         bool conditional;
         uint32_t tileCount = plan.tiles();
         if (split) {
@@ -3702,7 +3702,7 @@ void CommandBuffer::closePass() {
                 if (cuts[k + 1] == cuts[k]) continue;
                 const render::GmemPlan& layout = k == 1 ? plan : prefix;
                 const uint32_t count = uint32_t(cuts[k + 1] - cuts[k]);
-                relocate(layout, segmentIb[k], count, fetchCuts[k], fetchCuts[k + 1]);
+                relocate(layout, segmentIb[k], cuts[k], count, fetchCuts[k], fetchCuts[k + 1]);
                 uint64_t segment = open_->table;
                 if (!first) {
                     memset(segmentTable[k].contents() + render::kTableTimestampsAt, 0, render::kTableZeroedBytes);
