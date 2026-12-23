@@ -113,6 +113,8 @@ def mode_bits(text):
     return mode
 
 def wanted_file(path, size):
+    if path.endswith('.hwx'):
+        return False
     if path.startswith(BLACKPEARL_PACKAGES) or path.startswith(HANDWRITING):
         return True
     lproj = re.search(r'/([^/]+)\.lproj/', path)
