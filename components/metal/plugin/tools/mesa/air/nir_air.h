@@ -608,6 +608,15 @@ nir_shader *air_to_nir(void *mem_ctx, const void *bitcode, size_t size,
 /* The function constants the module declares, with .bits zero: a caller
  * fills in the values it will specialize with. Returns how many there are.
  */
+enum air_argument_kind { AIR_ARGUMENT_BUFFER, AIR_ARGUMENT_THREADGROUP, AIR_ARGUMENT_TEXTURE, AIR_ARGUMENT_SAMPLER, AIR_ARGUMENT_MEMBER };
+struct air_argument {
+   enum air_argument_kind kind;
+   char name[96], type[96];
+   unsigned depth, index, count, size, align, offset;
+   bool reads, writes;
+};
+unsigned air_module_arguments(void *mem_ctx, const void *bitcode, size_t size, struct air_argument **out);
+
 unsigned air_module_function_constants(void *mem_ctx, const void *bitcode, size_t size,
                                        struct air_constant_value **out);
 

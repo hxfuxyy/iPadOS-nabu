@@ -74,6 +74,13 @@ void hakios_metal_close(hakios_metal_device *device);
 uint64_t hakios_metal_gpu_id(hakios_metal_device *device);
 /* whether kernels can be compiled in this build (MESA=1); without it hakios_metal_kernel_compile* refuse by name */
 int hakios_metal_has_compiler(void);
+typedef struct hakios_metal_argument {
+    int kind; /* 0 buffer, 1 threadgroup memory, 2 texture, 3 sampler, 4 a member of the structure before it */
+    int depth, reads, writes;
+    unsigned index, count, size, align, offset;
+    char name[96], type[96];
+} hakios_metal_argument;
+unsigned hakios_metal_arguments(const void *bitcode, size_t size, hakios_metal_argument *out, unsigned max);
 void hakios_metal_stage_stats(uint64_t *hits, uint64_t *misses, uint64_t *miss_us);
 uint64_t hakios_metal_stage_shared_cache_hits(void);
 

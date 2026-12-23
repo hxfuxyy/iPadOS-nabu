@@ -3434,6 +3434,8 @@ hm_data_type_bytes(MTLDataType t)
  * bool 0 or 1, fc_attachment_count 2 where the pass has two targets, fc_framebuffer_fetch 1 where it reads one -- and
  * that is the whole of the evidence. Every offset is checked against the size; a buffer that does not hold together
  * gives no constants, and says so. */
+static id hm_render_reflection(MTLRenderPipelineDescriptor *descriptor);
+static id hm_compute_reflection(id function);
 static unsigned hm_function_constants_declared(id function, hakios_metal_constant *out, unsigned max);
 static void hm_note_constants(const void *program, NSString *constants);
 static BOOL hm_tracing(void);
@@ -3625,11 +3627,13 @@ hm_function_constants_declared(id function, hakios_metal_constant *out, unsigned
 - (id)newComputePipelineStateWithFunction:(id)function options:(MTLPipelineOption)options
 			       reflection:(MTLComputePipelineReflection **)reflection error:(NSError **)error
 {
+	id state = [self newComputePipelineStateWithFunction:function error:error];
+
 	(void)options;
 	if (reflection != NULL) {
-		*reflection = nil;
+		*reflection = state != nil ? hm_compute_reflection(function) : nil;
 	}
-	return [self newComputePipelineStateWithFunction:function error:error];
+	return state;
 }
 
 - (void)newComputePipelineStateWithFunction:(id)function completionHandler:(MTLNewComputePipelineStateCompletionHandler)handler
@@ -3659,11 +3663,13 @@ hm_function_constants_declared(id function, hakios_metal_constant *out, unsigned
 - (id)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)descriptor options:(MTLPipelineOption)options
 				 reflection:(MTLComputePipelineReflection **)reflection error:(NSError **)error
 {
+	id state = [self hakiosPipelineForFunction:[descriptor computeFunction] descriptor:descriptor error:error];
+
 	(void)options;
 	if (reflection != NULL) {
-		*reflection = nil;
+		*reflection = state != nil ? hm_compute_reflection([descriptor computeFunction]) : nil;
 	}
-	return [self hakiosPipelineForFunction:[descriptor computeFunction] descriptor:descriptor error:error];
+	return state;
 }
 
 - (id)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)descriptor error:(NSError **)error
@@ -4069,15 +4075,16 @@ static char hm_render_compile_key;
 	}
 }
 
-/* reflection comes out of Metal's compiler, which this device has not got; nil, as for compute */
 - (id)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor options:(MTLPipelineOption)options
 				reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection error:(NSError **)error
 {
+	id state = [self newRenderPipelineStateWithDescriptor:descriptor error:error];
+
 	(void)options;
 	if (reflection != NULL) {
-		*reflection = nil;
+		*reflection = state != nil ? hm_render_reflection(descriptor) : nil;
 	}
-	return [self newRenderPipelineStateWithDescriptor:descriptor error:error];
+	return state;
 }
 
 static dispatch_queue_t
@@ -4125,11 +4132,13 @@ hm_render_compile_queue(void)
 				}
 			}
 			NSError *error = nil;
-			id state = [self newRenderPipelineStateWithDescriptor:snapshot options:options reflection:NULL error:&error];
+			MTLRenderPipelineReflection *reflection = nil;
+			id state = [self newRenderPipelineStateWithDescriptor:snapshot options:options
+								   reflection:options != MTLPipelineOptionNone ? &reflection : NULL error:&error];
 
 			if (handler != NULL) {
 				dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-					@autoreleasepool { handler(state, nil, error); }
+					@autoreleasepool { handler(state, reflection, error); }
 				});
 			}
 			[state release];
@@ -11083,3 +11092,5 @@ HM_REFUSES_OUT_LOUD
 }
 
 @end
+
+#include "hm_reflection.h"

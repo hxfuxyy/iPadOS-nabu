@@ -92,6 +92,13 @@ struct KnownBuffer {
 };
 std::unique_ptr<CompiledStage> compileStage(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants = {},
                                            uint32_t iboBase = 0, const KnownBuffer* known = nullptr);
+struct StageArgument {
+    enum Kind : uint8_t { kBuffer, kThreadgroup, kTexture, kSampler, kMember } kind = kBuffer;
+    std::string name, type;
+    uint32_t depth = 0, index = 0, count = 0, size = 0, align = 0, offset = 0;
+    bool reads = false, writes = false;
+};
+std::vector<StageArgument> stageArguments(const void* bitcode, size_t size);
 bool knownBufferControlBytes(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t binding, size_t length,
                              std::vector<uint8_t>* mask, std::string* why);
 std::string stageCacheFileName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, const KnownBuffer* known);

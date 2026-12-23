@@ -410,6 +410,19 @@ void hakios_metal_stage_stats(uint64_t *hits, uint64_t *misses, uint64_t *miss_u
 uint64_t hakios_metal_stage_shared_cache_hits(void) { return stageSharedCacheHits(); }
 int hakios_metal_has_compiler(void) { return hasCompiler() ? 1 : 0; }
 
+unsigned hakios_metal_arguments(const void* bitcode, size_t size, hakios_metal_argument* out, unsigned max) {
+    const std::vector<StageArgument> list = stageArguments(bitcode, size);
+    for (unsigned i = 0; i < list.size() && i < max; i++) {
+        const StageArgument& a = list[i];
+        out[i] = hakios_metal_argument{};
+        out[i].kind = a.kind, out[i].depth = int(a.depth), out[i].reads = a.reads, out[i].writes = a.writes;
+        out[i].index = a.index, out[i].count = a.count, out[i].size = a.size, out[i].align = a.align, out[i].offset = a.offset;
+        snprintf(out[i].name, sizeof out[i].name, "%s", a.name.c_str());
+        snprintf(out[i].type, sizeof out[i].type, "%s", a.type.c_str());
+    }
+    return unsigned(list.size());
+}
+
 hakios_metal_library* hakios_metal_library_open(const void* data, size_t size) {
     auto* l = new hakios_metal_library;
     l->bytes.assign(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + size);

@@ -1135,6 +1135,91 @@ air_module_function_constants(void *mem_ctx, const void *bitcode, size_t size,
    return num;
 }
 
+static struct air_argument *
+add_argument(void *mem_ctx, struct air_argument **list, unsigned *num, enum air_argument_kind kind, const char *type,
+             const char *name, unsigned depth)
+{
+   *list = reralloc(mem_ctx, *list, struct air_argument, *num + 1);
+   struct air_argument *a = &(*list)[(*num)++];
+   *a = (struct air_argument) { .kind = kind, .depth = depth };
+   snprintf(a->name, sizeof a->name, "%s", name ? name : "");
+   snprintf(a->type, sizeof a->type, "%s", type ? type : "");
+   return a;
+}
+
+static void
+add_members(void *mem_ctx, struct air_argument **list, unsigned *num, const struct air_md *node, unsigned depth)
+{
+   const struct air_md *nested = NULL;
+
+   for (unsigned i = 0; node && depth < 8 && i < node->num_ops;) {
+      const char *key = md_str(node, i);
+      if (key) {
+         if (!strcmp(key, "air.struct_type_info") && i + 1 < node->num_ops && node->ops[i + 1] &&
+             node->ops[i + 1]->kind == AIR_MD_NODE)
+            nested = node->ops[i + 1];
+         i += 2;
+         continue;
+      }
+      uint64_t offset, size, count;
+      if (!md_int(node, i, &offset) || !md_int(node, i + 1, &size) || !md_int(node, i + 2, &count) || !md_str(node, i + 3))
+         return;
+      struct air_argument *a = add_argument(mem_ctx, list, num, AIR_ARGUMENT_MEMBER, md_str(node, i + 3),
+                                            md_str(node, i + 4), depth);
+      a->offset = offset;
+      a->size = size;
+      a->count = count;
+      add_members(mem_ctx, list, num, nested, depth + 1);
+      nested = NULL;
+      i += 5;
+   }
+}
+
+unsigned
+air_module_arguments(void *mem_ctx, const void *bitcode, size_t size, struct air_argument **out)
+{
+   static const char *const stages[] = { "air.vertex", "air.fragment", "air.kernel" };
+   static const struct { const char *key; enum air_argument_kind kind; } kinds[] = {
+      { "air.buffer", AIR_ARGUMENT_BUFFER }, { "air.indirect_buffer", AIR_ARGUMENT_BUFFER },
+      { "air.texture", AIR_ARGUMENT_TEXTURE }, { "air.sampler", AIR_ARGUMENT_SAMPLER },
+   };
+   void *ctx = ralloc_context(mem_ctx);
+   const char *err;
+   struct air_module *m = air_module_read(ctx, bitcode, size, &err);
+   unsigned num = 0;
+   *out = NULL;
+
+   for (unsigned s = 0; m && s < ARRAY_SIZE(stages); s++) {
+      const struct air_named_md *n = named_md(m, stages[s]);
+      const struct air_md *entry = n && n->num_ops ? n->ops[0] : NULL;
+      const struct air_md *inputs = entry && entry->num_ops > 2 && entry->ops[2] &&
+                                    entry->ops[2]->kind == AIR_MD_NODE ? entry->ops[2] : NULL;
+      for (unsigned i = 0; i < (inputs ? inputs->num_ops : 0); i++) {
+         const struct air_md *node = inputs->ops[i];
+         const char *kind = node && node->kind == AIR_MD_NODE ? md_str(node, 1) : NULL;
+         for (unsigned k = 0; kind && k < ARRAY_SIZE(kinds); k++) {
+            if (strcmp(kind, kinds[k].key))
+               continue;
+            struct air_argument *a = add_argument(mem_ctx, out, &num, kinds[k].kind, md_key_str(node, "air.arg_type_name"),
+                                                  md_key_str(node, "air.arg_name"), 0);
+            uint64_t v;
+            const int at = md_key(node, "air.location_index");
+            a->index = at >= 0 && md_int(node, at + 1, &v) ? v : 0;
+            a->count = at >= 0 && md_int(node, at + 2, &v) ? v : 1;
+            a->size = md_key_int(node, "air.arg_type_size", &v) ? v : 0;
+            a->align = md_key_int(node, "air.arg_type_align_size", &v) ? v : 0;
+            if (md_key_int(node, "air.address_space", &v) && v == 3)
+               a->kind = AIR_ARGUMENT_THREADGROUP;
+            a->writes = md_key(node, "air.write") >= 0 || md_key(node, "air.read_write") >= 0;
+            a->reads = !a->writes || md_key(node, "air.read_write") >= 0;
+            add_members(mem_ctx, out, &num, md_key_node(node, "air.struct_type_info"), 1);
+         }
+      }
+   }
+   ralloc_free(ctx);
+   return num;
+}
+
 /* -- the interface ------------------------------------------------------ */
 
 /* AIR's names for what NIR calls system values */
