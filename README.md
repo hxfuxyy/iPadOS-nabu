@@ -43,6 +43,6 @@ Something went wrong? See [**`🔧 Troubleshooting`**](guide/English/troubleshoo
 
 ## Credits
 
-Made by the [contributors](https://github.com/hxfuxyy/iPadOS-nabu/graphs/contributors) on top of Apple's open-source XNU and [Project Silicium](https://github.com/Project-Silicium/Mu-Silicium).
+Built on Apple's open-source XNU and [Project Silicium](https://github.com/Project-Silicium/Mu-Silicium).
 
 <sub>An independent project, not affiliated with Apple or Xiaomi. No Apple software is distributed here: your own PC downloads iPadOS from Apple. The firmware in `firmware/nabu` belongs to its vendors.</sub>
