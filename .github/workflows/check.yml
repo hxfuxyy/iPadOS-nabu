@@ -21,7 +21,7 @@ jobs:
         run: |
           for attempt in 1 2 3; do
             if sudo timeout 240 apt-get update -q &&
-               sudo timeout 240 apt-get install -y -q shellcheck clang lld llvm zlib1g-dev libssl-dev; then
+               sudo timeout 240 apt-get install -y -q shellcheck clang clang-20 lld llvm zlib1g-dev libssl-dev; then
               exit 0
             fi
             echo "attempt $attempt failed; waiting"
@@ -37,4 +37,4 @@ jobs:
       - name: The kernel sources assemble and export back unchanged
         run: kernel/verify.sh
       - name: The kernel files HakiOS adds compile (syntax, types and formats only)
-        run: kernel/syntax-check.sh
+        run: PATH=/usr/lib/llvm-20/bin:$PATH kernel/syntax-check.sh
