@@ -562,6 +562,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	dt_prop(&w, "mac-address-wifi0", unit.wifi_address, sizeof(unit.wifi_address));
 	dt_prop(&w, "mac-address-bluetooth0", unit.bluetooth_address, sizeof(unit.bluetooth_address));
 	dt_prop(&w, "boot-manifest-hash", unit.manifest_hash, sizeof(unit.manifest_hash));
+	dt_prop_str(&w, "crypto-hash-method", "sha2-384");
 	dt_prop(&w, "software-behavior", no_behavior, sizeof(no_behavior));
 	dt_prop_str(&w, "firmware-version", "iBoot-8422.100.650");
 	dt_prop_u32(&w, "certificate-production-status", 1);
@@ -589,6 +590,8 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		uint64_t second[2] = { rd_pa, rd_size };
 		dt_prop(&w, "RAMDisk1", second, sizeof(second));
 	}
+	dt_end(&w);
+	dt_begin(&w, "manifest-properties");
 	dt_end(&w);
 	if (more_cores && plat->timeout_scale != 0) {
 		dt_begin(&w, "machine-timeouts");
