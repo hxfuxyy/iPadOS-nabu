@@ -12,6 +12,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends clang-23 && \
     rm -rf /var/lib/apt/lists/*
 RUN curl -fL --retry 3 https://ftpmirror.gnu.org/gnu/make/make-4.4.1.tar.gz -o /tmp/make.tar.gz && \
+    echo 'dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3  /tmp/make.tar.gz' | sha256sum -c --quiet - && \
     tar -xzf /tmp/make.tar.gz -C /tmp && \
     cd /tmp/make-4.4.1 && ./configure --prefix=/usr/local --disable-nls && \
     make -j"$(nproc)" && make install && rm -rf /tmp/make.tar.gz /tmp/make-4.4.1
