@@ -134,6 +134,17 @@ class GPTTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "multiple of 4096"):
             gpt.plan(self.table, "replace", 123, 0)
 
+    def test_stock_accepts_swapped_vbmeta_slot_types(self):
+        entries = bytearray(self.table.entries)
+        a, b = (index * 128 for index in gpt.SLOT_ENTRIES)
+        entries[a:a + 16], entries[b:b + 16] = entries[b:b + 16], entries[a:a + 16]
+        slot_a = gpt.GPT(self.table.last, self.table.last_usable, self.table.guid, bytes(entries))
+        self.assertEqual(slot_a.layout(), "stock")
+        entries[a] ^= 1
+        broken = gpt.GPT(self.table.last, self.table.last_usable, self.table.guid, bytes(entries))
+        with self.assertRaisesRegex(ValueError, "stock nabu layout"):
+            broken.layout()
+
     def test_plan_and_readback(self):
         for mode, system_number in (("dual", 32), ("replace", 31)):
             with self.subTest(mode=mode):
