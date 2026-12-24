@@ -54,6 +54,8 @@ $DYN -DHAKIOS_TWEAKS_EXEC_INJECT -DHAKIOS_POSTER_SWITCHER=1 -dynamiclib -install
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-storage.dylib -o "$O/libhakios-storage.dylib" "$RN/../components/storage/storage_sizes.c"
 $DYN -fobjc-arc -fblocks -dynamiclib -install_name /hakios/lib/libhakios-passcode.dylib -framework Foundation -lobjc \
 	-o "$O/libhakios-passcode.dylib" "$RN/../components/passcode/passcode.m"
+$DYN -fobjc-arc -fblocks -dynamiclib -install_name /hakios/lib/libhakios-faceunlock.dylib -framework Foundation -framework UIKit \
+	-framework QuartzCore -framework CoreGraphics -framework AVFoundation -lobjc -o "$O/libhakios-faceunlock.dylib" "$RN/../components/faceunlock/faceunlock.m"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-camapp.dylib -lobjc -o "$O/libhakios-camapp.dylib" "$RN/../components/camera/src/inject_camera_app.c"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-mescal.dylib -framework Foundation -lobjc -fobjc-arc -o "$O/libhakios-mescal.dylib" "$RN/../components/apple-id/src/inject_mescal.m"
 $DYN -O2 -fblocks -dynamiclib -install_name /hakios/lib/libhakios-kc.dylib -framework CoreFoundation \

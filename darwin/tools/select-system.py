@@ -33,6 +33,7 @@ The whole root is 7.9 GB and the kernel on the phone has about 4 GB of RAM for e
     for all languages: they are how CoreFoundation knows which languages a bundle has, and
     without them every string comes out as its key.
 """
+import os
 import re
 import stat
 import sys
@@ -112,9 +113,15 @@ def mode_bits(text):
             mode &= ~(0o400 >> i)
     return mode
 
+# Vision's models of faces, for unlocking with the front camera (components/faceunlock); the weights its IPSW leaves out come from FACE_MODELS
+FACE_MODELS = re.compile(r'System/Library/Frameworks/Vision\.framework/(anodv[45]|face|landmarksflow)[^/]*$') \
+    if os.environ.get('FACE_MODELS') else None
+
 def wanted_file(path, size):
     if path.endswith('.hwx'):
         return False
+    if FACE_MODELS and FACE_MODELS.match(path):
+        return True
     if path.startswith(BLACKPEARL_PACKAGES) or path.startswith(HANDWRITING):
         return True
     lproj = re.search(r'/([^/]+)\.lproj/', path)

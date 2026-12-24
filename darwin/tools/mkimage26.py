@@ -29,6 +29,7 @@ System/Library/xpc/launchd.plist; without it /System/Library/LaunchDaemons leads
 as on 16.5 (enough for the restore-mode boot of the first probes, not for a normal one).
 """
 import importlib.util
+import json
 import os
 import plistlib
 import re
@@ -500,6 +501,30 @@ def nabu_modem_firmware():
         except (OSError, ValueError) as error:
             raise SystemExit(f'mkimage26: WCN3990 firmware: {error}') from error
 
+def face_models():
+    """unlocking with the front camera: the CPU weights Vision's face networks name and the IPSW leaves out, from FACE_MODELS"""
+    models = os.environ.get('FACE_MODELS')
+    if not models:
+        return
+    vision = os.path.join(WORK, 'System/Library/Frameworks/Vision.framework')
+    added = 0
+    for net in sorted(os.listdir(vision)):
+        if not (net.endswith('.espresso.net') and re.match('(anod|face|landmark)', net)):
+            continue
+        with open(os.path.join(vision, net)) as f:
+            weights = json.load(f).get('storage') or ''
+        if not weights or os.path.exists(os.path.join(vision, weights)):
+            continue
+        stem = weights.split('.espresso.')[0]
+        source = next((p for p in (os.path.join(models, stem + s) for s in ('.espresso.weights_nonane', '.espresso.weights'))
+                       if os.path.isfile(p)), None)
+        if source is None:
+            raise SystemExit(f'mkimage26: face unlock needs {weights}: components/faceunlock/fetch-models.sh')
+        shutil.copyfile(source, os.path.join(vision, weights))
+        os.chmod(os.path.join(vision, weights), 0o644)
+        added += 1
+    print(f'mkimage26: face unlock, {added} models added to Vision.framework')
+
 def angels_placed():
     """
     The names of the jobs that are launch angels (System/Library/LaunchAngels of the IPSW), which go back to that
@@ -614,6 +639,7 @@ def main():
     if not minimal:
         package_prefix()
         modem_firmware()
+        face_models()
     nabu_modem_firmware()
     for name in sorted(os.listdir(CACHE)):
         if name.endswith(('.symbols', '.atlas')):
