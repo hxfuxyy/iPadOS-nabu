@@ -12,7 +12,7 @@
 ## What you need
 
 - The tablet: unlocked bootloader, root through Magisk or KernelSU, USB debugging on
-- A Linux PC with `adb`, `fastboot` and about 50 GB free, or [Windows 10/11](windows.md)
+- A Linux PC with `adb`, `fastboot` and about 50 GB free, [Windows 10/11](windows.md), or [macOS](macos.md)
 
 ## 1. Build the files
 

@@ -25,7 +25,7 @@
 The first three were installed and started on a real tablet with the script, which does the same steps as these guides. For methods 2 and 3, updating, starting without a PC and going back to Android were checked there too.
 
 > [!NOTE]
-> The commands are for Linux. On Windows, start with [**`🪟 Windows 10 and 11`**](windows.md).
+> The commands are for Linux. On Windows, start with [**`🪟 Windows 10 and 11`**](windows.md). On macOS, start with [**`🍎 macOS`**](macos.md).
 
 > [!TIP]
 > Not sure? Start with the first one. It leaves Android as it is and is easy to remove. The fourth gives the same result, but you finish on the tablet and start iPadOS from there without a PC.
