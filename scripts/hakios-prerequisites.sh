@@ -7,7 +7,7 @@ prereq_packages_list() {
 			;;
 		debian)
 			pkg_manager=(apt-get install -y)
-			pkg_list=(build-essential clang-19 llvm-19 lld-19 python3 python3-venv python3-pip meson ninja-build p7zip-full adb fastboot libssl-dev git curl unzip zip zstd nasm acpica-tools device-tree-compiler cmake flex bison gawk autoconf automake texinfo libuuid1 uuid-dev zlib1g-dev cpio)
+			pkg_list=(build-essential clang-19 llvm-19 lld-19 python3 python3-venv python3-pip meson ninja-build p7zip-full adb fastboot libssl-dev git curl unzip zip zstd nasm acpica-tools device-tree-compiler cmake flex bison gawk autoconf automake texinfo libuuid1 uuid-dev zlib1g-dev cpio libncurses-dev file)
 			;;
 		fedora)
 			pkg_manager=(dnf install -y)
@@ -44,18 +44,23 @@ prereq_install_packages() {
 
 prereq_missing_tools() {
 	local tool missing=()
-	for tool in git curl python3 meson ninja 7z adb fastboot openssl make cc cmake nasm; do
+	for tool in git curl python3 meson ninja 7z adb fastboot openssl make cc cmake nasm file; do
 		command -v "$tool" >/dev/null || missing+=("$tool")
 	done
 	((${#missing[@]} == 0)) || printf '%s\n' "${missing[@]}"
 }
 
 prereq_environment() {
-	local llvm_dir version
+	local llvm_dir version v
 	python3 -c 'import sys; assert sys.version_info >= (3,11)' 2>/dev/null || die "Python 3.11+ is required"
 	printf '#include <openssl/ssl.h>\n' | cc -E -x c - >/dev/null 2>&1 || die "OpenSSL development headers are required"
-	llvm_dir=$(dirname "$(command -v clang-19 || command -v clang)")
-	if [[ -x /usr/lib/llvm-19/bin/clang ]]; then llvm_dir=/usr/lib/llvm-19/bin; fi
+	llvm_dir=$(dirname "$(command -v clang-23 || command -v clang-22 || command -v clang-21 || command -v clang-20 || command -v clang-19 || command -v clang)")
+	for v in 23 22 21 20 19; do
+		if [[ -x /usr/lib/llvm-$v/bin/clang ]]; then
+			llvm_dir=/usr/lib/llvm-$v/bin
+			break
+		fi
+	done
 	version=$("$llvm_dir/clang" --version | sed -n '1s/.*version \([0-9]*\).*/\1/p')
 	[[ $version =~ ^[0-9]+$ && $version -ge 19 ]] || die "clang 19+ is required (found ${version:-none})"
 	export XNU_CLANG_DIR=$llvm_dir
