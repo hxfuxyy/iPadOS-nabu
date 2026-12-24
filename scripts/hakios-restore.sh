@@ -1,4 +1,22 @@
 #!/bin/bash
+if [ "$(uname -s)" = Darwin ]; then
+	for _brew_prefix in /opt/homebrew /usr/local; do
+		[ -d "$_brew_prefix/opt/coreutils/libexec/gnubin" ] && PATH="$_brew_prefix/opt/coreutils/libexec/gnubin:$PATH"
+		[ -d "$_brew_prefix/opt/gnu-sed/libexec/gnubin" ] && PATH="$_brew_prefix/opt/gnu-sed/libexec/gnubin:$PATH"
+		[ -d "$_brew_prefix/bin" ] && PATH="$_brew_prefix/bin:$PATH"
+	done
+	export PATH
+	if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then
+		for _brew_bash in /opt/homebrew/bin/bash /usr/local/bin/bash; do
+			if [ -x "$_brew_bash" ]; then
+				_self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+				exec "$_brew_bash" "$_self" "$@"
+			fi
+		done
+		printf 'macOS needs Homebrew bash and GNU tools first:\n  brew install bash coreutils gnu-sed diffutils flock\n' >&2
+		exit 1
+	fi
+fi
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
