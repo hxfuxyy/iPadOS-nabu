@@ -75,7 +75,11 @@ class GPT:
             base[pos + 16:pos + 32] = bytes(16)
             if index in SLOT_ENTRIES:
                 base[pos + 48:pos + 56] = bytes(8)
-        require(sha256(base).hexdigest() == PROTECTED, "entries 1–30 differ from the stock nabu layout")
+        swapped = bytearray(base)
+        a, b = (index * ENTRY.size for index in SLOT_ENTRIES)
+        swapped[a:a + 16], swapped[b:b + 16] = swapped[b:b + 16], swapped[a:a + 16]
+        require(PROTECTED in (sha256(base).hexdigest(), sha256(swapped).hexdigest()),
+                "entries 1–30 differ from the stock nabu layout")
         tail = self.partitions()[30:]
         pattern = [(p.number, p.name) for p in tail]
         stock = [(31, "userdata")]
