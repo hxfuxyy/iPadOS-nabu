@@ -15,7 +15,7 @@
 ## What you need
 
 - The tablet: unlocked bootloader, root through Magisk or KernelSU, USB debugging on
-- A Linux PC with `adb`, `fastboot` and about 50 GB free, or [Windows 10/11](windows.md)
+- A Linux PC with `adb`, `fastboot` and about 50 GB free, [Windows 10/11](windows.md), or [macOS](macos.md)
 - The recovery image [`V4-MODDED-TWRP-WINDOWS.img`](https://github.com/ArKT-7/twrp_device_xiaomi_nabu/releases/tag/mod-win) in `~/Downloads`
 
 ## 1. Build the files
