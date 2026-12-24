@@ -425,6 +425,7 @@ done
 echo "/hakios/lib/libhakios-poster.dylib PosterBoard" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-wallpaper.dylib CollectionsPoster" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-backlight.dylib SpringBoard" >> $T/etc/inject.conf
+echo "/hakios/lib/libhakios-storage.dylib spaceattributiond" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-fullscreen.dylib SpringBoard" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-animations.dylib SpringBoard" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-brightness.dylib SpringBoard backboardd Preferences" >> $T/etc/inject.conf
