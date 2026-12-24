@@ -3,6 +3,7 @@
 #define AT_FDCWD (-100L)
 #define O_RDWR 2L
 #define UFS_IOCTL_QUERY 0x5388UL
+#define UPIU_QUERY_OPCODE_READ_ATTR 3u
 #define UPIU_QUERY_OPCODE_WRITE_ATTR 4u
 #define QUERY_ATTR_IDN_BOOT_LU_EN 0u
 
@@ -38,16 +39,41 @@ sys_exit(int code)
 	}
 }
 
+static long
+query(long fd, uint32_t opcode, uint8_t *value)
+{
+	struct ufs_ioctl_query_data req;
+	long rc;
+
+	for (unsigned i = 0; i < sizeof(req); i++) {
+		((volatile uint8_t *)&req)[i] = 0;
+	}
+	req.opcode = opcode;
+	req.idn = QUERY_ATTR_IDN_BOOT_LU_EN;
+	req.buf_size = (uint16_t)sizeof(req.buffer);
+	req.buffer[0] = *value;
+	rc = sys_call4(29L, fd, (long)UFS_IOCTL_QUERY, (long)&req, 0);
+	*value = req.buffer[0];
+	return rc;
+}
+
 void __attribute__((used))
 bootlun_main(long argc, char **argv)
 {
-	struct ufs_ioctl_query_data req;
 	const char *sg_path;
 	const char *lun_arg;
-	uint8_t lun;
+	uint8_t lun, now = 0;
 	long fd;
 	long rc;
 
+	if (argc == 2) {
+		fd = sys_call4(56L, AT_FDCWD, (long)argv[1], O_RDWR, 0);
+		if (fd < 0) {
+			sys_exit(20);
+		}
+		rc = query(fd, UPIU_QUERY_OPCODE_READ_ATTR, &now);
+		sys_exit(rc < 0 ? 30 : 10 + (now & 3));
+	}
 	if (argc != 3) {
 		sys_exit(1);
 	}
@@ -61,21 +87,19 @@ bootlun_main(long argc, char **argv)
 	}
 	lun = (uint8_t)(lun_arg[0] - '0');
 
-	for (unsigned i = 0; i < sizeof(req); i++) {
-		((uint8_t *)&req)[i] = 0;
-	}
-	req.opcode = UPIU_QUERY_OPCODE_WRITE_ATTR;
-	req.idn = QUERY_ATTR_IDN_BOOT_LU_EN;
-	req.buf_size = (uint16_t)sizeof(req.buffer);
-	req.buffer[0] = lun;
-
 	fd = sys_call4(56L, AT_FDCWD, (long)sg_path, O_RDWR, 0);
 	if (fd < 0) {
 		sys_exit(2);
 	}
-	rc = sys_call4(29L, fd, (long)UFS_IOCTL_QUERY, (long)&req, 0);
+	now = lun;
+	rc = query(fd, UPIU_QUERY_OPCODE_WRITE_ATTR, &now);
+	if (rc < 0) {
+		sys_exit(3);
+	}
+	now = 0;
+	rc = query(fd, UPIU_QUERY_OPCODE_READ_ATTR, &now);
 	sys_call4(57L, fd, 0, 0, 0);
-	sys_exit(rc < 0 ? 3 : 0);
+	sys_exit(rc < 0 ? 4 : now == lun ? 0 : 5);
 }
 
 __asm__(

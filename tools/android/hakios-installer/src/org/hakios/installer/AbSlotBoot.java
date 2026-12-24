@@ -31,10 +31,7 @@ final class AbSlotBoot {
         String blkName = lunDev.substring(lunDev.lastIndexOf('/') + 1);
         return "sg=$(ls /sys/block/" + blkName + "/device/scsi_generic 2>/dev/null | head -n 1); "
                 + "[ -n \"$sg\" ] && [ -c \"/dev/$sg\" ] || { echo 'UFS sg node not found for " + blkName + "' >&2; exit 1; }; "
-                + "\"" + helperPath + "\" \"/dev/$sg\" " + bootLun + "; "
-                + "cur=$(cat /sys/devices/platform/soc/1d84000.ufshc/attributes/boot_lun_enabled 2>/dev/null || true); "
-                + "case \"$cur\" in *0" + bootLun + "|" + bootLun + ") ;; "
-                + "*) echo \"UFS boot_lun_enabled verification failed: $cur\" >&2; exit 1 ;; esac";
+                + "\"" + helperPath + "\" \"/dev/$sg\" " + bootLun + " || { echo \"UFS boot LUN was not switched: $?\" >&2; exit 1; }";
     }
 
     static boolean hasAndroidBootMagic(byte[] header) {
@@ -161,6 +158,9 @@ final class AbSlotBoot {
         long oldTgt = rd64(priEntries, tgtOff);
         if (((oldAct >>> 54) & 1L) != 1L || ((oldAct >>> 55) & 1L) != 0L) {
             throw new IllegalStateException("active Android slot is not marked successful+bootable");
+        }
+        if (((oldTgt >>> 50) & 1L) == 1L && (((oldTgt >>> 54) & 1L) == 1L || ((oldTgt >>> 51) & 7L) > 1L)) {
+            throw new IllegalStateException("the other slot is already the next one to start: an Android update waits for a restart");
         }
 
         long newAct = packAttributes(oldAct, 2, 0, 7, 1, 0);

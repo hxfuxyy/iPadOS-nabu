@@ -84,6 +84,39 @@ install_dsu() {
 	ui_run "Starting HakiOS" "$logs/dsu-boot.log" "" fastboot -s "$serial" boot out/hakios-wipe.img
 	ui_check ok "First boot" "started from out/hakios-wipe.img"
 }
+app_release=https://github.com/hxfuxyy/iPadOS-nabu/releases/latest/download/hakios-installer.apk
+app_remote=/sdcard/Download/hakios.zip
+make_package() {
+	local system=(out/system*-ipad.apfs)
+	[[ ${#system[@]} == 1 && -f ${system[0]} ]] || die "one system image is needed in out/"
+	ui_run "Boot image" "$logs/package-boot.log" "" python3 darwin/tools/mk-hakios-img.py --identity "$(cat build/nabu-identity)" \
+		--kernel "$XNU_SRC/BUILD/obj/mach.development.bcm2837" --root "$IOS/root26-dsu.apfs" --boot-arg venus=2 -o .hakios/hakios-boot.img
+	ui_run "Package" "$logs/package.log" "" python3 tools/mk-package.py --system "${system[0]}" --boot .hakios/hakios-boot.img \
+		--version "$(sed -n 's/^ui_step "Downloading iPadOS \([0-9.]*\) from Apple"$/\1/p' get-hakios.sh)" -o out/hakios.zip
+	ui_check ok "Package" "out/hakios.zip, $(ui_bytes "$(stat -c %s out/hakios.zip)")"
+}
+app_push_progress() {
+	local have
+	have=$("${adb_cmd[@]}" shell stat -c %s "$app_remote" 2>/dev/null | tr -d '\r')
+	[[ $have =~ ^[0-9]+$ && $app_size -gt 0 ]] && printf '%d' $((have * 100 / app_size)) || printf -- '-1'
+}
+install_app() {
+	local apk=out/hakios-installer.apk free
+	select_device
+	ui_check ok "Tablet" "$serial"
+	make_package
+	app_size=$(stat -c %s out/hakios.zip)
+	free=$(dsu_free_bytes) || die "cannot read free space on the tablet"
+	((free > app_size + 1073741824)) || die "not enough space on the tablet: free at least $(ui_bytes $((app_size + 1073741824 - free))) more in Android"
+	if [[ ! -f $apk ]]; then
+		ui_run "Installer app" "$logs/app-download.log" "" curl -fL --retry 3 "$app_release" -o "$apk.part"
+		mv "$apk.part" "$apk"
+	fi
+	ui_run "Installing the app" "$logs/app-install.log" "" "${adb_cmd[@]}" install -r "$apk"
+	ui_run "Copying the package" "$logs/app-push.log" app_push_progress "${adb_cmd[@]}" push out/hakios.zip "$app_remote"
+	"${adb_cmd[@]}" shell am start -n org.hakios.installer/.MainActivity >/dev/null 2>&1 || true
+	ui_check ok "Copied" "Downloads/hakios.zip on the tablet"
+}
 tablet_state() {
 	local id
 	id=$(adb devices 2>/dev/null | awk '$2 == "device" {print $1}' | head -n1)
@@ -165,15 +198,19 @@ install_on_tablet() {
 			ui_choose "How should HakiOS be installed?" 1 \
 				"Next to Android (DSU): Android and its data stay, a normal reboot returns to Android" \
 				"Dual boot on its own partitions: Android stays, its data is wiped once, needs TWRP/OrangeFox" \
-				"Instead of Android: all storage for iPadOS, Android is removed, needs TWRP/OrangeFox"
+				"Instead of Android: all storage for iPadOS, Android is removed, needs TWRP/OrangeFox" \
+				"With the app on the tablet: like the first one, but you finish on the tablet and start iPadOS without a PC"
 			case $ui_choice in
 				2) method=dual ;;
 				3) method=replace ;;
+				4) method=app ;;
 			esac
 		fi
 	fi
 	if [[ $method == dsu ]]; then
 		install_dsu
+	elif [[ $method == app ]]; then
+		install_app
 	else
 		local required
 		for required in adb fastboot flock python3 sha256sum timeout; do

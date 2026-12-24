@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="page">#F6F6F7</color>
+    <color name="ink">#1A1A1C</color>
+    <bool name="light">true</bool>
+    <color name="icon">#0A0D1C</color>
+</resources>
