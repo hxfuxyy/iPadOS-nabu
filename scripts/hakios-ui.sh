@@ -158,7 +158,7 @@ ui_run() {
 		elif [[ -n $progress ]]; then
 			pct=$("$progress" "$log" 2>/dev/null || echo -1)
 		fi
-		tail_line=$(tail -c 2048 "$log" 2>/dev/null | tr '\r\b' '\n\n' | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' | tr -d '\000-\011\013-\037\177' | grep -v '^[[:space:]]*$' | tail -n 1)
+		tail_line=$(tail -c 2048 "$log" 2>/dev/null | tr '\r\b' '\n\n' | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' | tr -d '\000-\011\013-\037\177' | grep -v '^[[:space:]]*$' | tail -n 1 || true)
 		tail_line=$(ui_pad "$tail_line" $((cols - width - 42 > 10 ? cols - width - 42 : 10)))
 		printf '\r\e[2K  %s%s%s %-18.18s ' "$c_g2" "${frames[frame % 10]}" "$c_reset" "$title"
 		ui_bar "$pct" "$width"
@@ -237,7 +237,7 @@ ui_ask_yes() {
 
 ui_log_percent() {
 	local value
-	value=$(tail -c 4096 "$1" 2>/dev/null | tr '\r' '\n' | grep -oE '[0-9]{1,3}(\.[0-9])?%' | tail -n 1 | cut -d. -f1 | tr -d '%')
+	value=$(tail -c 4096 "$1" 2>/dev/null | tr '\r' '\n' | grep -oE '[0-9]{1,3}(\.[0-9])?%' | tail -n 1 | cut -d. -f1 | tr -d '%' || true)
 	[[ -n $value ]] && printf '%s' "$value" || printf -- '-1'
 }
 
