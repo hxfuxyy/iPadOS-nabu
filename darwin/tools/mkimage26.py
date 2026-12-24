@@ -92,11 +92,14 @@ METAL_LEFT_OUT = ('System/Library/PrivateFrameworks/GESS.framework/', 'System/Li
                   'System/Library/PrivateFrameworks/GPUToolsReplay.framework/')
 METAL = False
 
+# functions compiled for Apple's own GPUs, beside the .metallib they were made from
+APPLE_GPU = re.compile(r'\.framework/g\d\d[a-z](_[a-z]\d)?/')
+
 def pruned(rel):
     if rel.startswith('Applications/'):
         app = rel.split('/')[1]
         return app.endswith('PosterApp.app') or app[:-len('.app')] in PRUNED_APPS
-    if rel.startswith(PRUNED_PATHS):
+    if rel.startswith(PRUNED_PATHS) or APPLE_GPU.search(rel):
         return True
     if rel.startswith(PRUNED_METALLIB_DIRS) and rel.endswith('.metallib'):
         return True
