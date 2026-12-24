@@ -1,5 +1,11 @@
 package org.hakios.installer;
 
+import java.util.zip.GZIPOutputStream;
+import java.util.zip.GZIPInputStream;
+import java.util.Arrays;
+import java.nio.ByteOrder;
+import java.nio.ByteBuffer;
+import java.io.ByteArrayOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -58,7 +64,69 @@ public final class InstallerChecks {
         check(stdout.text().contains("stdout-complete"), "collect stdout too");
         checkAbSlotBoot();
         checkDsuUpdate();
-        System.out.println("PASS: storage selection, retry bounds, error codes, phase progress, CR/LF records, full output, broken pipe, A/B one-shot boot and DSU in-place update");
+        checkBootImage();
+        System.out.println("PASS: storage selection, retry bounds, error codes, phase progress, CR/LF records, full output, broken pipe, A/B one-shot boot, DSU in-place update and boot image arguments");
+    }
+
+    private static void entry(ByteArrayOutputStream out, String name, byte[] data) throws IOException {
+        ByteBuffer head = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN);
+        head.put(name.getBytes(StandardCharsets.US_ASCII)).position(16);
+        head.putInt(data.length);
+        out.write(head.array());
+        out.write(data);
+        out.write(new byte[-data.length & 15]);
+    }
+
+    private static byte[] unpack(byte[] image) throws IOException {
+        int size = ByteBuffer.wrap(image).order(ByteOrder.LITTLE_ENDIAN).getInt(8);
+        try (GZIPInputStream in = new GZIPInputStream(new ByteArrayInputStream(image, 2048, size - 5))) { return in.readAllBytes(); }
+    }
+
+    private static void checkBootImage() throws Exception {
+        String id = "ab".repeat(32);
+        check(BootImage.arguments("a=1 dsudata=auto epoch=5 dsudata_id=old hfs_wipe_damaged=1 z", id, false, 9)
+                .equals("a=1 epoch=9 z dsudata=1 dsudata_id=" + id), "arguments of an installation replace the old ones");
+        check(BootImage.arguments("x", id, true, 0).endsWith(" hfs_wipe_damaged=1"), "first start formats the data volume");
+        expectThrows(() -> BootImage.arguments("x", "short", false, 0), "identity must be a SHA-256");
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        byte[] kernel = new byte[1000];
+        for (int i = 0; i < kernel.length; i++) kernel[i] = (byte) (i * 7);
+        entry(body, "kernel", kernel);
+        entry(body, "cmdline", "dsudata=auto epoch=1 venus=2\0".getBytes(StandardCharsets.US_ASCII));
+        entry(body, "usb-autoboot", new byte[]{'1', 0});
+        body.write(new byte[24]);
+        ByteBuffer blob = ByteBuffer.allocate((64 + 256 + 8 + body.size() + 15) & ~15).order(ByteOrder.LITTLE_ENDIAN);
+        blob.putLong(16, 256);
+        blob.position(320);
+        blob.putInt(0x50554E58).putInt(body.size()).put(body.toByteArray());
+        ByteArrayOutputStream packed = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(packed)) { gzip.write(blob.array()); }
+        packed.write("DTB!!".getBytes(StandardCharsets.US_ASCII));
+        ByteBuffer image = ByteBuffer.allocate(2048 + ((packed.size() + 2047) & ~2047) + 2048).order(ByteOrder.LITTLE_ENDIAN);
+        image.put("ANDROID!".getBytes(StandardCharsets.US_ASCII)).putInt(packed.size());
+        image.putInt(16, 3).putInt(36, 2048).putInt(40, 1);
+        image.position(2048);
+        image.put(packed.toByteArray());
+        image.position(image.capacity() - 2048);
+        image.put(new byte[]{1, 2, 3});
+        byte[] made = BootImage.forInstallation(image.array(), id, true, 77);
+        check(BootImage.readArguments(made).equals("epoch=77 venus=2 dsudata=1 dsudata_id=" + id + " hfs_wipe_damaged=1"), "arguments in the new image");
+        byte[] before = blob.array(), after = unpack(made);
+        check(Arrays.equals(Arrays.copyOf(before, 320 + 8 + 24 + 1008), withSize(after, before)), "firmware and kernel unchanged");
+        check(new String(after, StandardCharsets.US_ASCII).contains("usb-autoboot"), "entries after the arguments are kept");
+        int size = ByteBuffer.wrap(made).order(ByteOrder.LITTLE_ENDIAN).getInt(8);
+        check(new String(made, 2048 + size - 5, 5, StandardCharsets.US_ASCII).equals("DTB!!") && made[made.length - 2048] == 1, "device tree and ramdisk kept");
+        byte[] damaged = image.array().clone();
+        damaged[2048 + packed.size() / 2] ^= 1;
+        boolean refused = false;
+        try { BootImage.forInstallation(damaged, id, false, 1); } catch (IOException expected) { refused = true; }
+        check(refused, "a damaged image is refused");
+    }
+
+    private static byte[] withSize(byte[] after, byte[] before) {
+        byte[] result = Arrays.copyOf(after, 320 + 8 + 24 + 1008);
+        System.arraycopy(before, 324, result, 324, 4);
+        return result;
     }
 
     private static void checkAbSlotBoot() {
@@ -119,7 +187,7 @@ public final class InstallerChecks {
         String bootLunCmd = AbSlotBoot.setBootLunCommand("/data/app/lib/arm64/libhakios_bootlun.so", "/dev/block/sdc2", 2);
         check(bootLunCmd.contains("/sys/block/sdc/device/scsi_generic")
                 && bootLunCmd.contains("\"/data/app/lib/arm64/libhakios_bootlun.so\" \"/dev/$sg\" 2")
-                && bootLunCmd.contains("boot_lun_enabled"), "UFS boot LUN switch command");
+                && bootLunCmd.contains("was not switched"), "UFS boot LUN switch command");
     }
 
     private static void writeEntry(byte[] table, int idx, int entSize, String name, long attrs) {

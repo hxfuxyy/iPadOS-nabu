@@ -6,7 +6,7 @@ raw=https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu
 directory=${HAKIOS_DIR:-}
 ref=18.6.2
 serial=${ANDROID_SERIAL:-}
-container=0 install=0 install_only=0 clean=0 dry=0 jb=1 yes=0 apk=0
+container=0 install=0 install_only=0 clean=0 dry=0 jb=1 yes=0 apk=0 package=0
 userdata_gib=
 method='' recovery='' boot_mode='' partition_backup='' gpt_primary='' gpt_backup='' system_bytes=''
 from_recovery=0
@@ -21,7 +21,9 @@ Usage: get-hakios.sh [options]
   --install          install on the tablet without asking
   --no-install       only build, do not offer to install
   --install-only     install what out/ already holds, without building
-  --method METHOD    dsu (next to Android), dual (own partitions) or replace (instead of Android)
+  --method METHOD    dsu (next to Android), dual (own partitions), replace (instead of Android)
+                     or app (next to Android, installed by HakiOS Installer on the tablet)
+  --package          make out/hakios.zip for HakiOS Installer; nothing is written to the tablet
   --recovery PATH    TWRP/OrangeFox image for nabu, RAM-booted for dual/replace
   --boot MODE        ram (default) or flash (put HakiOS on the inactive boot slot)
   --backup DIR       where the original partition backup is kept for dual/replace
@@ -57,6 +59,7 @@ while (($#)); do
 		--system-bytes) system_bytes=${2:?}; shift ;;
 		--userdata) userdata_gib=${2:?}; chose=1; shift ;;
 		--apk) apk=1 chose=1 ;;
+		--package) package=1 install=-1 chose=1 ;;
 		--clean) clean=1 ;;
 		--dry-run) dry=1 chose=1 ;;
 		--no-jb) jb=0 chose=1 ;;
@@ -87,6 +90,8 @@ log() { ui_info "$*"; }
 first_start=("First start:  2-3 minutes, about one of them black or frozen."
 	"              Do not turn the tablet off."
 	"Still slow?   bash scripts/logs.sh --check")
+app_steps=("On the tablet: open HakiOS Installer and allow root"
+	"              choose hakios.zip, press Install, then Start iPadOS")
 next_boots() {
 	if compgen -G "$directory/.hakios/partition-backups/*/flashed-slot" >/dev/null; then
 		printf 'Next boots:   turn the tablet on: HakiOS starts by itself'
@@ -117,13 +122,13 @@ directory=$(realpath -m "$directory")
 arch=$(uname -m)
 logs=$directory/.hakios/logs
 
-case $method in ''|dsu|dual|replace) ;; *) die "choose --method dsu, dual, or replace" ;; esac
+case $method in ''|dsu|dual|replace|app) ;; *) die "choose --method dsu, dual, replace, or app" ;; esac
 case $boot_mode in ''|ram|flash) ;; *) die "choose --boot ram or flash" ;; esac
 for option in recovery partition_backup gpt_primary gpt_backup; do
 	if [[ -n ${!option} ]]; then printf -v "$option" '%s' "$(realpath -m -- "${!option}")"; fi
 done
 ((!from_recovery || install_only)) || die "--from-recovery requires --install-only"
-[[ $method != dsu ]] || ((!from_recovery)) || die "--from-recovery requires --method dual or replace"
+[[ $method != dsu && $method != app ]] || ((!from_recovery)) || die "--from-recovery requires --method dual or replace"
 
 ui_banner
 if [[ $method == dual || $method == replace ]] && ((dry || from_recovery)); then
@@ -285,7 +290,11 @@ if ((install_only)); then
 	ui_step_no=$((ui_step_total - 1))
 	ui_step "Installing on the tablet"
 	install_on_tablet
-	ui_summary "HakiOS is starting on the tablet" "${first_start[@]}" "$(next_boots)" "Logs          $logs"
+	if [[ $method == app ]]; then
+		ui_summary "Finish on the tablet" "${app_steps[@]}" "Logs          $logs"
+	else
+		ui_summary "HakiOS is starting on the tablet" "${first_start[@]}" "$(next_boots)" "Logs          $logs"
+	fi
 	exit 0
 fi
 mkdir -p out .hakios/stages "$IOS"
@@ -374,6 +383,8 @@ if ((apk)); then
 	cp tools/android/hakios-installer/out/hakios-installer.apk out/
 fi
 
+((!package)) || make_package
+
 ui_step "Installing on the tablet"
 installed=0
 if ((install > 0)); then
@@ -387,14 +398,16 @@ elif ((install == 0)) && ui_can_ask && ((!yes)); then
 else
 	ui_check info "Install" "skipped"
 fi
-(cd out && shopt -s nullglob; sha256sum ./*.apfs ./*.img ./*.xnup ./*.apk > SHA256SUMS.txt)
+(cd out && shopt -s nullglob; sha256sum ./*.apfs ./*.img ./*.xnup ./*.apk ./*.zip > SHA256SUMS.txt)
 
 lines=()
-for f in out/*.img out/*.apfs out/*.xnup out/*.apk; do
+for f in out/*.img out/*.apfs out/*.xnup out/*.zip out/*.apk; do
 	[[ -f $f ]] && lines+=("$(printf '%-28s %10s' "$(basename "$f")" "$(ui_bytes "$(stat -c %s "$f")")")")
 done
 lines+=("" "Total time    $(ui_time $((SECONDS - ui_started)))    warnings: $ui_warnings" "Logs          $logs")
-if ((installed)); then
+if ((installed)) && [[ $method == app ]] || ((package)); then
+	lines+=("" "${app_steps[@]}")
+elif ((installed)); then
 	lines+=("" "${first_start[@]}" "$(next_boots)")
 else
 	lines+=("" "Install:      run bash $directory/get-hakios.sh again: the build is reused")
