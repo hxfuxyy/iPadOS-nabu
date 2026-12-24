@@ -9,7 +9,7 @@
 > curl -fsSL https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu/27.2/get-hakios.sh | bash
 > ```
 
-On Windows, start with [**`🪟 Windows 10 and 11`**](windows.md).
+On Windows, start with [**`🪟 Windows 10 and 11`**](windows.md). On macOS, start with [**`🍎 macOS`**](macos.md).
 
 You need Linux on an x86_64 PC, about 50 GB of free space and 8 GB of memory or more. It takes from 25 minutes to an hour or more.
 
