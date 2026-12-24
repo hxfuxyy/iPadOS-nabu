@@ -131,6 +131,13 @@ next_boots() {
 		printf 'Next boots:   fastboot boot %s/out/hakios.img' "$directory"
 	fi
 }
+install_summary() {
+	if [[ $method == app ]]; then
+		ui_summary "Finish on the tablet" "${app_steps[@]}" "Logs          $logs"
+	else
+		ui_summary "HakiOS is starting on the tablet" "${first_start[@]}" "$(next_boots)" "Logs          $logs"
+	fi
+}
 same_repo() {
 	local url
 	url=$(git -C "$1" remote get-url origin 2>/dev/null) || return 1
@@ -297,10 +304,11 @@ if [[ $host_os == Darwin ]] && ((install_only)); then
 	ui_step_no=$((ui_step_total - 1))
 	ui_step "Installing on the tablet"
 	install_on_tablet
-	ui_summary "HakiOS is starting on the tablet" "${first_start[@]}" "$(next_boots)" "Logs          $logs"
+	install_summary
 	exit 0
 fi
 if ((container)); then
+	((!apk)) || die "--apk builds outside a container only: tools/android/hakios-installer/build.sh"
 	ui_step "Building inside a container"
 	if [[ $host_os == Darwin ]]; then
 		engine=$(command -v docker || command -v podman) || die "install Docker Desktop or Podman"
@@ -380,6 +388,7 @@ if ((container)); then
 			' _ --dir /work/repo --ref "$ref" --no-install --yes "${args[@]}"
 		(cd out && sha256sum -c --quiet SHA256SUMS.txt) || die "built outputs failed SHA256SUMS.txt check"
 		export IOS=$directory/.hakios/ios XNU_SRC=$directory/.hakios/xnu
+		((!package)) || make_package
 		installed=0
 		if ((install > 0)); then
 			ui_step "Installing on the tablet"
@@ -393,7 +402,7 @@ if ((container)); then
 			fi
 		fi
 		if ((installed)); then
-			ui_summary "HakiOS is starting on the tablet" "${first_start[@]}" "$(next_boots)" "Logs          $logs"
+			install_summary
 		else
 			ui_summary "iPadOS 18 for Xiaomi Pad 5 is ready" "Output        $directory/out" "Install       bash $directory/get-hakios.sh --install-only" "Logs          $logs"
 		fi
@@ -416,8 +425,9 @@ if ((container)); then
 	"$engine" run --rm "${tty_flag[@]}" "${user_namespace[@]}" --user "$(id -u):$(id -g)" -e HOME=/workspace/.hakios-home -e HAKIOS_CONTAINER=1 \
 		-v "$directory:/workspace:Z" -w /workspace hakios-local \
 		bash get-hakios.sh --dir /workspace --ref "$ref" --yes "${args[@]}"
+	export IOS=$directory/.hakios/ios XNU_SRC=$directory/.hakios/xnu
+	((!package)) || make_package
 	if ((install > 0)); then
-		export IOS=$directory/.hakios/ios XNU_SRC=$directory/.hakios/xnu
 		ui_step "Installing on the tablet"
 		install_on_tablet
 	fi
@@ -467,11 +477,7 @@ if ((install_only)); then
 	ui_step_no=$((ui_step_total - 1))
 	ui_step "Installing on the tablet"
 	install_on_tablet
-	if [[ $method == app ]]; then
-		ui_summary "Finish on the tablet" "${app_steps[@]}" "Logs          $logs"
-	else
-		ui_summary "HakiOS is starting on the tablet" "${first_start[@]}" "$(next_boots)" "Logs          $logs"
-	fi
+	install_summary
 	exit 0
 fi
 mkdir -p out .hakios/stages "$IOS"
