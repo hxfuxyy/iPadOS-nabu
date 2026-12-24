@@ -30,6 +30,9 @@
  *   th_trip=N th_clear=N th_critical=N   in tenths of a degree (default the board's trip-tenths, else 700, 620, 950)
  *   th_period_ms=N     how often it looks (default 1000)
  *
+ * iPadOS's Low Power Mode (sysctl kern.hakios.low_power, components/power/sb_lowpower.c) holds the processors and the
+ * GPU back halfway whatever the temperature. The backlight is left alone.
+ *
  * sysctl hw.thermal: hottest (tenths of a degree), step and most (how far held back, of how far it can
  * be), trip, clear, critical (root may change them while it runs: tuning without a new kernel).
  *
@@ -87,7 +90,7 @@ static bool osm;
 static bool governed[TH_DOMAINS];
 static uint32_t osm_index[TH_DOMAINS][EPSS_TABLE_ROWS]; /* usable rows -> hardware rows (skip intermediate turbo) */
 static volatile int32_t hottest = TH_NONE;
-static volatile uint32_t step, most;
+static volatile uint32_t step, most, low_power;
 
 #define HAKIOS_MMIO_SYNC
 #include "mmio.h"
@@ -266,7 +269,7 @@ thermal_poll_interval_ms(int32_t t)
 	int32_t cool = policy.clear < DARK_COOL_TENTHS ? policy.clear : DARK_COOL_TENTHS;
 	int32_t cold = cool < DARK_COLD_TENTHS ? cool : DARK_COLD_TENTHS;
 
-	if (period_ms != PERIOD_MS || t <= 0 || hakios_thermal_step(NULL) != 0 || !hakios_display_dark()) {
+	if (period_ms != PERIOD_MS || t <= 0 || step != 0 || !hakios_display_dark()) {
 		return period_ms;
 	}
 	if (t < cold) {
@@ -294,7 +297,7 @@ th_thread(__unused void *argument, __unused wait_result_t result)
 
 		hottest = t;
 		if (mode >= 2) {
-			uint32_t current = hakios_thermal_step(NULL);
+			uint32_t current = step;
 
 			next = th_next_step(current, most, t, &policy);
 			if (next != current) {
@@ -328,7 +331,9 @@ hakios_thermal_step(uint32_t *of)
 	if (of != NULL) {
 		*of = most;
 	}
-	return __atomic_load_n(&step, __ATOMIC_RELAXED);
+	uint32_t held = __atomic_load_n(&step, __ATOMIC_RELAXED);
+
+	return low_power != 0 && most != 0 ? MAX(held, most / 2 + 1) : held;
 }
 
 /* ---- sysctl hw.thermal ---------------------------------------------------------------------------- */
@@ -344,6 +349,27 @@ SYSCTL_INT(_hw_thermal, OID_AUTO, trip, CTLFLAG_RW | CTLFLAG_LOCKED, &policy.tri
 SYSCTL_INT(_hw_thermal, OID_AUTO, clear, CTLFLAG_RW | CTLFLAG_LOCKED, &policy.clear, 0, "given back at, tenths of a degree");
 SYSCTL_INT(_hw_thermal, OID_AUTO, critical, CTLFLAG_RW | CTLFLAG_LOCKED, &policy.critical, 0,
     "all the way at once, tenths of a degree");
+
+SYSCTL_DECL(_kern_hakios);
+static int
+sysctl_low_power SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int value = (int)low_power, changed = 0;
+	int error = sysctl_io_number(req, value, sizeof(value), &value, &changed);
+
+	if (error != 0 || !changed) {
+		return error;
+	}
+	if (value != 0 && value != 1) {
+		return EINVAL;
+	}
+	low_power = (uint32_t)value;
+	say("thermal: Low Power Mode %s: held back at least %u of %u\n", value ? "on" : "off", value && most ? most / 2 + 1 : 0, most);
+	return 0;
+}
+SYSCTL_PROC(_kern_hakios, OID_AUTO, low_power, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0,
+    sysctl_low_power, "I", "iPadOS's Low Power Mode");
 
 /* ---- start and end ------------------------------------------------------------------------------- */
 
@@ -442,7 +468,7 @@ hakios_thermal_init(void)
 void
 hakios_thermal_quiesce(void)
 {
-	if (mode < 2 || hakios_thermal_step(NULL) == 0) {
+	if (mode < 2 || step == 0) {
 		return;
 	}
 	for (unsigned d = 0; d < TH_DOMAINS; d++) {
