@@ -6,7 +6,7 @@ raw=https://raw.githubusercontent.com/hxfuxyy/iPadOS-nabu
 directory=${HAKIOS_DIR:-}
 ref=18.6.2
 serial=${ANDROID_SERIAL:-}
-container=0 install=0 install_only=0 clean=0 dry=0 jb=1 yes=0 apk=0 package=0
+container=0 install=0 install_only=0 clean=0 dry=0 jb=1 yes=0 apk=0 package=0 face=-1
 userdata_gib=
 method='' recovery='' boot_mode='' partition_backup='' gpt_primary='' gpt_backup='' system_bytes=''
 from_recovery=0
@@ -34,6 +34,7 @@ Usage: get-hakios.sh [options]
   --userdata GIB     HakiOS data size on the tablet (asked when not given; default 24)
   --apk              also build the Android installer app
   --container        build inside Podman or Docker
+  --face-unlock      unlocking with the front camera (downloads 4.7 GB more from Apple, once)
   --clean            rebuild every stage
   --no-jb            leave out the jailbreak bootstrap
   --yes              install missing system packages without asking
@@ -63,6 +64,7 @@ while (($#)); do
 		--clean) clean=1 ;;
 		--dry-run) dry=1 chose=1 ;;
 		--no-jb) jb=0 chose=1 ;;
+		--face-unlock) face=1 ;;
 		--yes) yes=1 ;;
 		-h|--help) usage; exit 0 ;;
 		*) printf 'unknown option %s\n' "$1" >&2; usage >&2; exit 1 ;;
@@ -223,6 +225,7 @@ mkdir -p "$logs"
 ui_check ok "Revision" "$(git log -1 --format='%h %s' | cut -c1-70)"
 args=()
 ((jb)) || args+=(--no-jb)
+((face < 1)) || args+=(--face-unlock)
 ((clean)) && args+=(--clean)
 ((yes)) && args+=(--yes)
 [[ -z $serial ]] || args+=(--serial "$serial")
@@ -304,6 +307,8 @@ elif ((!chose)) && ui_can_ask; then
 	if ui_ask_yes "Include the jailbreak (Sileo, TrollStore)?"; then jb=1; else jb=0; fi
 fi
 printf '%s\n' "$jb" > .hakios/jb
+((face >= 0)) || face=$(cat .hakios/face-unlock 2>/dev/null || echo 0)
+printf '%s\n' "$face" > .hakios/face-unlock
 export JB=$jb HAKIOS_LOCAL_BUILD=1
 ((clean)) && rm -rf -- .hakios/stages && mkdir -p .hakios/stages
 
@@ -317,7 +322,7 @@ if [[ -f firmware/nabu/modem/image/modem.mdt ]]; then export NABU_MODEM_FW=1; fi
 source_tree() {
 	git ls-tree -r HEAD | grep -vE $'\t(get-hakios\.sh|scripts/hakios-(ui|install|prerequisites|firmware|partition|restore)\.sh|scripts/logs\.sh|darwin/tools/fetch-ipsw\.sh|tools/nabu-gpt\.py|README\.md|NOTICE\.md|guide/|Documentation/|\.github/)'
 }
-key=$( { source_tree; printf '%s\n' "$jb"; find firmware/nabu -type f ! -path '*/uefi/SILICIUM_UEFI.fd' ! -path '*/uefi/BootShim.bin' -print0 | sort -z | xargs -0 -r sha256sum; } | sha256sum)
+key=$( { source_tree; printf '%s\n' "$jb"; ((!face)) || echo face-unlock; find firmware/nabu -type f ! -path '*/uefi/SILICIUM_UEFI.fd' ! -path '*/uefi/BootShim.bin' -print0 | sort -z | xargs -0 -r sha256sum; } | sha256sum)
 key=$( { printf '%s\n' "$key"; sha256sum firmware/nabu/uefi/{SILICIUM_UEFI.fd,BootShim.bin}; } | sha256sum)
 
 stage_lines() {
@@ -366,6 +371,12 @@ if ((jb)); then
 	ui_check ok "Jailbreak" "Procursus bootstrap, Sileo, TrollStore"
 fi
 key=$( { printf '%s\n' "$key"; sha256sum "$IPSW_PATH"; } | sha256sum)
+
+if ((face)); then
+	ui_run "Face models (Apple CDN)" "$logs/face-models.log" "" bash components/faceunlock/fetch-models.sh "$directory/.hakios/face-models"
+	export FACE_MODELS=$directory/.hakios/face-models
+	ui_check ok "Front camera unlock" "4 models, checksums match"
+fi
 
 ui_step "Building the kernel"
 stage kernel "XNU kernel" 9000 --kernel "$XNU_SRC/BUILD/obj/mach.development.bcm2837"

@@ -2453,6 +2453,7 @@ hm_shown(const char *name)
 	if (strcmp(name, "backboardd") == 0 ||
 	    strcmp(name, "PosterBoard") == 0 ||
 	    strcmp(name, "MediaRemoteUI") == 0 ||
+	    strcmp(name, "faceunlockd") == 0 ||
 	    strcmp(name, "AegirPoster") == 0 ||
 	    strcmp(name, "KaleidoscopePoster") == 0 ||
 	    strcmp(name, "com.apple.DocumentManager.Service") == 0 ||

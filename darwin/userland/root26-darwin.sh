@@ -72,6 +72,13 @@ cp "$OBJ/hakios-pull" "$T/bin/hakios-pull"
 cp "$OBJ/hakios-mtp" "$T/bin/hakios-mtp"
 cp "$OBJ/hakios-logd" "$T/bin/hakios-logd"
 cp "$OBJ/hakios-usbmount" "$T/bin/hakios-usbmount"
+if [ -n "${FACE_MODELS:-}" ]; then
+	$DYN -fobjc-arc -fblocks -I"$US/src" -framework Foundation -framework CoreGraphics -framework CoreVideo -framework Vision \
+		-o "$OBJ/faceunlockd" "$RN/../components/faceunlock/faceunlockd.m"
+	"$PACSTRIP" macho "$OBJ/faceunlockd" "$OBJ/faceunlockd.strip" > /dev/null && mv "$OBJ/faceunlockd.strip" "$OBJ/faceunlockd"
+	"$LDID" -S"$RN/../components/faceunlock/faceunlockd.entitlements" "$OBJ/faceunlockd"
+	install -m 755 "$OBJ/faceunlockd" "$T/bin/faceunlockd"
+fi
 cp "$OBJ/hakios-hotspotd" "$T/bin/hakios-hotspotd"
 cp "$OBJ/child" "$T/bin/child"
 cp "$OBJ/net_test" "$T/bin/net_test"
@@ -234,6 +241,7 @@ J=$IOS/jobs26
 rm -rf "$J"
 mkdir -p "$J"
 cp "$US/launchd/demo.plist" "$J/"
+[ -z "${FACE_MODELS:-}" ] || cp "$RN/../components/faceunlock/com.hakios.faceunlockd.plist" "$J/"
 cp "$IOS_REPO/components/tweaks/tools/jb-boot.sh" "$T/etc/jb-boot.sh"
 cp "$IOS_REPO/components/tweaks/tools/jb-apt-setup.sh" "$T/etc/jb-apt-setup.sh"
 cp "$IOS_REPO/components/tweaks/tools/apt.conf" "$T/etc/jb-apt.conf"
@@ -429,6 +437,7 @@ echo "/hakios/lib/libhakios-wallpaper.dylib CollectionsPoster" >> $T/etc/inject.
 echo "/hakios/lib/libhakios-backlight.dylib SpringBoard" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-storage.dylib spaceattributiond" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-passcode.dylib SpringBoard Preferences" >> $T/etc/inject.conf
+[ -z "${FACE_MODELS:-}" ] || echo "/hakios/lib/libhakios-faceunlock.dylib SpringBoard Preferences" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-fullscreen.dylib SpringBoard" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-animations.dylib SpringBoard" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-brightness.dylib SpringBoard backboardd Preferences" >> $T/etc/inject.conf
