@@ -2571,6 +2571,28 @@ hm_poster_set_drawable_size(id layer, SEL selector, struct hm_cgsize size)
 	hm_original_set_drawable_size(layer, selector, size);
 }
 
+/* Once the poster has been still for a moment it is asked for one more frame, at twice the size each way. */
+#define HM_POSTER_STILL_NS (400 * NSEC_PER_MSEC)
+static unsigned hm_poster_moving_divisor;
+static unsigned hm_poster_frames;
+static bool hm_poster_sharpen;
+
+static void
+hm_poster_look_again(id layer, bool sharp)
+{
+	const unsigned frame = ++hm_poster_frames;
+
+	if (sharp || hm_poster_moving_divisor < 4) {
+		return;
+	}
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, HM_POSTER_STILL_NS), dispatch_get_main_queue(), ^{
+		if (frame == hm_poster_frames && hm_poster_half && !hm_poster_half_kept) {
+			hm_poster_sharpen = true;
+			((void (*)(id, SEL))objc_msgSend)(layer, sel_registerName("setNeedsDisplay"));
+		}
+	});
+}
+
 static id
 hm_poster_next_drawable(id layer, SEL selector)
 {
@@ -2582,13 +2604,25 @@ hm_poster_next_drawable(id layer, SEL selector)
 		}
 	}
 	if (hm_poster_half) {
+		const SEL set = sel_registerName("setDrawableSize:");
 		struct hm_cgsize size = hm_original_drawable_size(layer, sel_registerName("drawableSize"));
+		const unsigned before = hm_poster_divisor;
+		const bool sharp = hm_poster_sharpen;
+
+		hm_poster_sharpen = false;
+		hm_poster_divisor = sharp ? hm_poster_moving_divisor / 2 : hm_poster_moving_divisor;
 		if (hm_poster_half_wanted(size)) {
-			hm_poster_set_drawable_size(layer, sel_registerName("setDrawableSize:"), size);
+			hm_poster_set_drawable_size(layer, set, size);
+		} else if (hm_poster_divisor != before && hm_poster_full.width > 0.0) {
+			hm_poster_set_drawable_size(layer, set, hm_poster_full);
+		}
+		if (sharp) {
+			HM_ONCE("Mercury: still: one frame at 1/%u each side\n", hm_poster_divisor);
 		}
 		if (hm_poster_half_refusals < 0) {
 			hm_poster_half_refusals = hm_refusals;
 		}
+		hm_poster_look_again(layer, sharp);
 	}
 	return hm_original_next_drawable(layer, selector);
 }
@@ -2612,6 +2646,7 @@ hm_halve_poster_drawables(unsigned divisor)
 			return;
 		}
 		hm_poster_divisor = divisor > 1 ? divisor : 2;
+		hm_poster_moving_divisor = hm_poster_divisor;
 		hm_original_drawable_size = (struct hm_cgsize (*)(id, SEL))method_getImplementation(get);
 		hm_original_set_drawable_size = (void (*)(id, SEL, struct hm_cgsize))method_getImplementation(set);
 		hm_original_next_drawable = (id (*)(id, SEL))method_getImplementation(next);
