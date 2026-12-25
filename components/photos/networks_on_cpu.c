@@ -38,5 +38,6 @@ set_engine(void *context __attribute__((unused)))
 __attribute__((constructor)) static void
 networks_start(void)
 {
-	dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), NULL, set_engine);
+	/* Foundation is not up yet in a constructor */
+	dispatch_async_f(dispatch_get_main_queue(), NULL, set_engine);
 }
