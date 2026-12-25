@@ -346,6 +346,10 @@ osm_tables(void)
 	busy[0] = 10;
 	busy[7] = 10;
 	gov_look(busy);
+	CHECK(gov[0].row < (gov[0].top * GOV_UI_FLOOR_NUM) / GOV_UI_FLOOR_DEN, "frames without a touch follow the load");
+	hakios_touch_activity();
+	ui_last = mach_absolute_time();
+	gov_look(busy);
 	CHECK(gov[0].row == (gov[0].top * GOV_UI_FLOOR_NUM) / GOV_UI_FLOOR_DEN &&
 	    gov[2].row == (gov[2].top * GOV_UI_FLOOR_NUM) / GOV_UI_FLOOR_DEN, "light ui load holds elevated ui floor");
 	busy[0] = GOV_UI_UP_BUSY;
@@ -410,6 +414,8 @@ nabu_ui_gov(void)
 		gov_look(busy);
 	}
 	CHECK(epss.wanted[0] == 0 && epss.wanted[1] == 0 && epss.wanted[2] == 0, "idle drops even with ui_active");
+	hakios_touch_activity();
+	ui_last = mach_absolute_time();
 	busy[0] = 5;
 	busy[4] = 5;
 	busy[7] = 5;

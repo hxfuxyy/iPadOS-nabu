@@ -184,16 +184,17 @@ dcvs_policy(void)
 	const uint64_t ticks_2ms = 2000ull * 192 / 10;
 	const uint64_t ticks_5ms = 5000ull * 192 / 10;
 
-	CHECK(adreno_dcvs_next_level(4, 6, speeds, 16000000ull, ticks_6ms, ticks_6ms, &down, &reset) == 6 && reset && down == 0);
-	CHECK(adreno_dcvs_next_level(4, 6, speeds, 16000000ull, ticks_2ms, ticks_2ms, &down, &reset) == 4 && !reset);
-	CHECK(adreno_dcvs_next_level(4, 6, speeds, 16000000ull, ticks_2ms * 7, ticks_2ms, &down, &reset) == 6 && reset && down == 0);
-	CHECK(adreno_dcvs_next_level(4, 6, speeds, 8000000ull, ticks_2ms * 3, ticks_2ms, &down, &reset) == 4 && !reset);
-	CHECK(adreno_dcvs_next_level(6, 6, speeds, 100000000ull, ticks_2ms, ticks_2ms, &down, &reset) == 6 && reset && down == 1);
-	CHECK(adreno_dcvs_next_level(6, 6, speeds, 100000000ull, ticks_2ms, ticks_2ms, &down, &reset) == 6 && reset && down == 2);
-	CHECK(adreno_dcvs_next_level(6, 6, speeds, 100000000ull, ticks_2ms, ticks_2ms, &down, &reset) == 5 && reset && down == 0);
-	CHECK(adreno_dcvs_next_level(5, 6, speeds, 100000000ull, ticks_2ms, ticks_5ms, &down, &reset) == 6 && reset && down == 0);
+	CHECK(adreno_dcvs_next_level(4, 6, speeds, 16000000ull, ticks_6ms, ticks_6ms, ADRENO_DCVS_FRAME_NS, &down, &reset) == 6 && reset && down == 0);
+	CHECK(adreno_dcvs_next_level(4, 6, speeds, 16000000ull, ticks_2ms, ticks_2ms, ADRENO_DCVS_FRAME_NS, &down, &reset) == 4 && !reset);
+	CHECK(adreno_dcvs_next_level(4, 6, speeds, 16000000ull, ticks_2ms * 7, ticks_2ms, ADRENO_DCVS_FRAME_NS, &down, &reset) == 6 && reset && down == 0);
+	CHECK(adreno_dcvs_next_level(4, 6, speeds, 8000000ull, ticks_2ms * 3, ticks_2ms, ADRENO_DCVS_FRAME_NS, &down, &reset) == 4 && !reset);
+	CHECK(adreno_dcvs_next_level(6, 6, speeds, 100000000ull, ticks_2ms, ticks_2ms, ADRENO_DCVS_FRAME_NS, &down, &reset) == 6 && reset && down == 1);
+	CHECK(adreno_dcvs_next_level(6, 6, speeds, 100000000ull, ticks_2ms, ticks_2ms, ADRENO_DCVS_FRAME_NS, &down, &reset) == 6 && reset && down == 2);
+	CHECK(adreno_dcvs_next_level(6, 6, speeds, 100000000ull, ticks_2ms, ticks_2ms, ADRENO_DCVS_FRAME_NS, &down, &reset) == 5 && reset && down == 0);
+	CHECK(adreno_dcvs_next_level(5, 6, speeds, 100000000ull, ticks_2ms, ticks_5ms, ADRENO_DCVS_FRAME_NS, &down, &reset) == 6 && reset && down == 0);
+	CHECK(adreno_dcvs_next_level(1, 6, speeds, 100000000ull, ticks_5ms, ticks_5ms, ADRENO_DCVS_CALM_FRAME_NS, &down, &reset) == 1 && reset);
 	down = 2;
-	CHECK(adreno_dcvs_next_level(6, 4, speeds, 10000000ull, 0, 0, &down, &reset) == 4 && reset && down == 0);
+	CHECK(adreno_dcvs_next_level(6, 4, speeds, 10000000ull, 0, 0, ADRENO_DCVS_FRAME_NS, &down, &reset) == 4 && reset && down == 0);
 }
 int
 main(int argc, char **argv)

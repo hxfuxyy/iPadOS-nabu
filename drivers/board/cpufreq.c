@@ -447,6 +447,7 @@ llcc_quiesce(void)
 #define PARK_UI_MS              250
 #define PARK_CALM               60
 #define PARK_CALM_TIMES         4
+#define TOUCH_RECENT_MS         3000
 extern void sched_perfcontrol_update_recommended_cores(uint32_t recommended_cores);
 extern bool ml_cpu_idle_time(int cpu_id, uint64_t *idle);
 #ifdef HAKIOS_MMIO_TEST
@@ -466,6 +467,19 @@ static uint64_t
 cpufreq_touch_last(void)
 {
 	return __atomic_load_n(&touch_ui_last, __ATOMIC_RELAXED);
+}
+
+/* a hand on the screen: frames that come by themselves (a clock, a film, the wallpaper) do not hold the clocks up */
+bool
+hakios_touch_recent(void)
+{
+	static uint64_t window;
+	uint64_t last = cpufreq_touch_last(), now = mach_absolute_time();
+
+	if (window == 0) {
+		nanoseconds_to_absolutetime((uint64_t)TOUCH_RECENT_MS * NSEC_PER_MSEC, &window);
+	}
+	return last != 0 && (now < last || now - last < window);
 }
 
 void
@@ -665,7 +679,7 @@ gov_look(const uint32_t *busy)
 		nanoseconds_to_absolutetime(PARK_UI_MS * NSEC_PER_MSEC, &ui_window);
 		nanoseconds_to_absolutetime((uint64_t)GOV_STILL_MS * NSEC_PER_MSEC, &still_window);
 	}
-	ui_active = !dark && park_ui_active(mach_absolute_time(), ui_window);
+	ui_active = !dark && hakios_touch_recent() && park_ui_active(mach_absolute_time(), ui_window);
 	still = !dark && screen_still(mach_absolute_time(), still_window);
 
 	if (dark != sleeping) {
@@ -761,7 +775,7 @@ park_thread(void *arg __unused, wait_result_t wr __unused)
 	const ml_topology_info_t *topology = ml_get_topology_info();
 	uint64_t idle_before[MAX_CPUS] = { 0 }, then = mach_absolute_time(), said = then, ten, ui_window;
 	uint32_t big = 0, all = 0, calm = 0, busy_looks = 0;
-	bool parked;
+	bool parked, relaxed = false;
 
 	for (unsigned int i = 0; i < topology->num_cpus && i < MAX_CPUS && i < 32; i++) {
 		all |= 1u << i;
@@ -841,6 +855,19 @@ park_thread(void *arg __unused, wait_result_t wr __unused)
 			gov_look(busy_of);
 		}
 		if (!parking) {
+		} else if (!hakios_touch_recent()) {
+			if (parked) {
+				sched_perfcontrol_update_recommended_cores(all);
+				parked = false;
+				park_stat.unparked++;
+			}
+			relaxed = true;
+			busy_looks = calm = 0;
+		} else if (relaxed) {
+			relaxed = false;
+			sched_perfcontrol_update_recommended_cores(big);
+			parked = true;
+			park_stat.parks++;
 		} else if (parked) {
 			busy_looks = least >= PARK_BUSY ? busy_looks + 1 : 0;
 			if (busy_looks >= (park_ui_active(now, ui_window) ? PARK_BUSY_UI_TIMES : PARK_BUSY_TIMES)) {
