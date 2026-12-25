@@ -5877,6 +5877,30 @@ qc_read_vbus(const char *step, const struct smb5_status *status)
 	return mv;
 }
 
+static void
+charger_type_again(struct smb5_status *status)
+{
+	uint8_t before = status->apsd[1];
+	bool restarted = false;
+
+	if (!write_register(usbin_ch.write, USBIN_CMD_APSD, USBIN_APSD_RERUN)) {
+		return;
+	}
+	for (unsigned i = 0; i < 25; i++) {
+		delay_for_interval(100u, NSEC_PER_MSEC);
+		if (!bq_sink_ready() || !read_smb5_status(status)) {
+			return;
+		}
+		if (!(status->apsd[0] & SMB5_APSD_DONE)) {
+			restarted = true;
+		} else if (restarted || i >= 14) {
+			break;
+		}
+	}
+	hakios_say("smb5: charger type looked at again without USB on the lines: 0x%02x, was 0x%02x\n",
+	    (unsigned)status->apsd[1], (unsigned)before);
+}
+
 static bool
 qc_authenticate(struct smb5_status *status)
 {
@@ -6339,7 +6363,7 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 	bool otg_boost_active = false, host_engaged = false;
 	bool handoff_failed = false, otg_fail_logged = false;
 	unsigned source_ready_polls = 0;
-	bool data_attach_sent = false, qc_holds_usb0 = false;
+	bool data_attach_sent = false, qc_holds_usb0 = false, type_checked = false;
 	bool otg_fault_latched = false;
 	const unsigned poll_ms = monitor_host || monitor_pd || pd_active_capable() ? USB_POLL_MS : SMB5_POLL_MS;
 	unsigned charge_wait_ms = 0, fault_ticks = 0;
@@ -6691,7 +6715,7 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 			}
 			have_charge = charge_failed = logged_sdp = false;
 			aicl_reruns = aicl_low_polls = 0;
-			forced_5v = qc_tried = qc_high = false;
+			forced_5v = qc_tried = qc_high = type_checked = false;
 			memset(&qc_retry, 0, sizeof(qc_retry));
 			next_sink_block_log_us = 0;
 			prior_sink_ready = false;
@@ -6752,7 +6776,23 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 					bool proprietary = !pd_state.have_caps &&
 					    !pd_caps_pending(pd_active_capable(), pd_state.have_caps, pd_state.caps_attempts);
 					bool qc_source = smb5_qc_eligible(charge.apsd[0], charge.apsd[1]);
-					if (qc_holds_usb0 && !qc_high && !bq_cp_in_flight() &&
+					bool look_again = false;
+					if (proprietary && !type_checked && sink_ready && !otg_active && !bq_cp_in_flight() &&
+					    !bq_stop_pending() && smb5_type_doubtful(charge.apsd[0], charge.apsd[1]) &&
+					    usbin_ch.write != 0 && usb_handoff != NULL && usb_handoff->loader_usb.value != 0) {
+						if (!qc_holds_usb0 && (charge.apsd[1] & SMB5_APSD_FLOAT) && hakios_mtp_host_present()) {
+							type_checked = true;
+						} else {
+							qc_holds_usb0 = true;
+							look_again = !usbhost_acquire_usb0();
+							if (!look_again) {
+								type_checked = true;
+								charger_type_again(&charge);
+								qc_source = smb5_qc_eligible(charge.apsd[0], charge.apsd[1]);
+							}
+						}
+					}
+					if (!look_again && qc_holds_usb0 && !qc_high && !bq_cp_in_flight() &&
 					    (charge.apsd[0] & SMB5_APSD_DONE) && !qc_source) {
 						qc_holds_usb0 = false;
 						if (!monitor_host) {

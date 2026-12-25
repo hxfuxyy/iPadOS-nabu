@@ -641,6 +641,9 @@ test_qc_fixed_plan(void)
 		.jeita_cfg = SMB5_JEITA_REQUIRED,
 	};
 	assert(smb5_qc_eligible(regs.apsd_status, regs.apsd_result));
+	assert(smb5_type_doubtful(0x01, SMB5_APSD_OCP) && smb5_type_doubtful(0x21, SMB5_APSD_FLOAT));
+	assert(!smb5_type_doubtful(0x00, SMB5_APSD_OCP) && !smb5_type_doubtful(0x01, SMB5_APSD_SDP));
+	assert(!smb5_type_doubtful(0x01, SMB5_APSD_DCP) && !smb5_type_doubtful(0x01, SMB5_APSD_OCP | SMB5_APSD_QC3));
 	assert(smb5_qc_ready(0x10, 0x08, 1, 0, 0, SMB5_JEITA_REQUIRED));
 	assert(smb5_qc_ready(0x11, 0x08, 1, 0, 0, SMB5_JEITA_REQUIRED));
 	assert(!smb5_qc_ready(0x15, 0x08, 1, 0, 0, SMB5_JEITA_REQUIRED));
