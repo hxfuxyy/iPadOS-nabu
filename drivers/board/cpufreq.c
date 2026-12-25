@@ -448,6 +448,9 @@ llcc_quiesce(void)
 #define PARK_CALM               60
 #define PARK_CALM_TIMES         4
 #define TOUCH_RECENT_MS         3000
+#define DDR_BUSY                50
+#define DDR_GPU_MHZ             500
+#define DDR_CALM_MS             1000
 extern void sched_perfcontrol_update_recommended_cores(uint32_t recommended_cores);
 extern bool ml_cpu_idle_time(int cpu_id, uint64_t *idle);
 #ifdef HAKIOS_MMIO_TEST
@@ -769,6 +772,34 @@ gov_quiesce(void)
 	gov_on = false;
 }
 
+#ifdef HAKIOS_MMIO_TEST
+extern void hakios_ddr_set_calm(bool calm) __attribute__((weak));
+extern uint32_t hakios_adreno_requested_mhz(void) __attribute__((weak));
+#else
+extern void hakios_ddr_set_calm(bool calm);
+extern uint32_t hakios_adreno_requested_mhz(void);
+#endif
+
+/* the memory at its fastest while something works, and at its rest a second after the last of it */
+static void
+ddr_look_at_load(uint32_t most, uint64_t now)
+{
+	static uint64_t busy_at, window;
+
+	if (window == 0) {
+		nanoseconds_to_absolutetime((uint64_t)DDR_CALM_MS * NSEC_PER_MSEC, &window);
+	}
+#ifdef HAKIOS_MMIO_TEST
+	if (hakios_ddr_set_calm == NULL || hakios_adreno_requested_mhz == NULL) {
+		return;
+	}
+#endif
+	if (hakios_touch_recent() || most >= DDR_BUSY || hakios_adreno_requested_mhz() >= DDR_GPU_MHZ) {
+		busy_at = now;
+	}
+	hakios_ddr_set_calm(now - busy_at >= window);
+}
+
 static void
 park_thread(void *arg __unused, wait_result_t wr __unused)
 {
@@ -851,6 +882,11 @@ park_thread(void *arg __unused, wait_result_t wr __unused)
 		}
 		then = now;
 		park_stat.looks++;
+		uint32_t most = 0;
+		for (unsigned int i = 0; i < 32; i++) {
+			most = MAX(most, (big >> i) & 1 ? busy_of[i] : 0);
+		}
+		ddr_look_at_load(most, now);
 		if (gov_on) {
 			gov_look(busy_of);
 		}
