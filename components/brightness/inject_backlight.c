@@ -2,6 +2,7 @@
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <os/log.h>
@@ -155,6 +156,84 @@ mode_name_init(void)
 	}
 }
 
+/*
+ * SpringBoard looks at the telephone once a second, finds no modem, and counts that as somebody using the device: the
+ * screen came back a second after it dimmed and never locked. Touches, calls and films have reasons of their own.
+ */
+typedef void (*reason_fn)(id, SEL, CFStringRef);
+static reason_fn original_reset, original_update;
+
+static bool
+telephone(CFStringRef reason)
+{
+	return reason != NULL && CFGetTypeID(reason) == CFStringGetTypeID() && CFEqual(reason, CFSTR("TelephonyManager:UpdateSB"));
+}
+
+static void
+reset_for_reason(id self, SEL selector, CFStringRef reason)
+{
+	if (!telephone(reason)) {
+		original_reset(self, selector, reason);
+	}
+}
+
+static void
+update_for_reason(id self, SEL selector, CFStringRef reason)
+{
+	if (!telephone(reason)) {
+		original_update(self, selector, reason);
+	}
+}
+
+static void
+idle_timer_init(void)
+{
+	Class coordinator = objc_getClass("SBIdleTimerGlobalCoordinator");
+	Method reset = coordinator ? class_getInstanceMethod(coordinator, sel_registerName("resetIdleTimerForReason:")) : NULL;
+	Method update = coordinator ? class_getInstanceMethod(coordinator, sel_registerName("_updateIdleTimerForReason:")) : NULL;
+
+	if (reset != NULL) {
+		original_reset = (reason_fn)method_setImplementation(reset, (IMP)reset_for_reason);
+	}
+	if (update != NULL) {
+		original_update = (reason_fn)method_setImplementation(update, (IMP)update_for_reason);
+	}
+	say(reset != NULL && update != NULL ? "hakios: SpringBoard: the missing telephone does not hold the screen on\n" :
+	    "hakios: SpringBoard: SBIdleTimerGlobalCoordinator is not as known: the screen may not lock itself\n");
+}
+
+/* a data volume made by an older image has Auto-Lock at Never without anybody having chosen it: two minutes, once */
+static void
+auto_lock_once(void *context __attribute__((unused)))
+{
+	const CFStringRef domain = CFSTR("com.apple.springboard"), given = CFSTR("HakiosAutoLock"), setting = CFSTR("maxInactivity");
+	const int two_minutes = 120;
+	int seconds = 0;
+
+	if (CFPreferencesGetAppBooleanValue(given, domain, NULL)) {
+		return;
+	}
+	dlopen("/System/Library/PrivateFrameworks/ManagedConfiguration.framework/ManagedConfiguration", RTLD_NOW);
+	Class connections = objc_getClass("MCProfileConnection");
+	SEL read = sel_registerName("effectiveValueForSetting:"), write = sel_registerName("setValue:forSetting:");
+	id connection = connections ? ((id (*)(Class, SEL))objc_msgSend)(connections, sel_registerName("sharedConnection")) : NULL;
+
+	if (connection == NULL || !class_getInstanceMethod(connections, read) || !class_getInstanceMethod(connections, write)) {
+		say("hakios: SpringBoard: Auto-Lock could not be read\n");
+		return;
+	}
+	CFNumberRef value = (CFNumberRef)((id (*)(id, SEL, CFStringRef))objc_msgSend)(connection, read, setting);
+	if (value != NULL && CFNumberGetValue(value, kCFNumberIntType, &seconds) && seconds == INT_MAX) {
+		CFNumberRef wanted = CFNumberCreate(NULL, kCFNumberIntType, &two_minutes);
+
+		((void (*)(id, SEL, CFNumberRef, CFStringRef))objc_msgSend)(connection, write, wanted, setting);
+		CFRelease(wanted);
+		say("hakios: SpringBoard: Auto-Lock from Never to two minutes\n");
+	}
+	CFPreferencesSetAppValue(given, kCFBooleanTrue, domain);
+	CFPreferencesAppSynchronize(domain);
+}
+
 __attribute__((constructor)) static void
 backlight_init(void)
 {
@@ -165,6 +244,8 @@ backlight_init(void)
 	char types[32] = "?", done_types[32] = "?", line[256];
 
 	mode_name_init();
+	idle_timer_init();
+	dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), NULL, auto_lock_once);
 	complete_sel = sel_registerName("didCompleteTransitionToDisplayMode:withError:");
 	done = interface ? class_getInstanceMethod(interface, complete_sel) : NULL;
 	if (m == NULL || done == NULL) {
