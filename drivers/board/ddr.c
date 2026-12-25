@@ -146,6 +146,7 @@ static bool ddr_restore_pending;
 static bool ddr_sleep_floor;
 static bool ddr_sleep_tcs_ok;
 static bool ddr_audio_tcs;
+static bool ddr_calm;
 
 /* (bsd/dev/board/input.c: the RPMh command slots are the touch driver's and the Wi-Fi's too) */
 extern void hakios_rpmh_lock(void);
@@ -278,11 +279,36 @@ hakios_ddr_set_screen_off(bool off)
 			off ? BCM_COMMIT : BCM_VOTE(ddr_active_vote, ddr_active_vote),
 			off ? BCM_COMMIT : BCM_VOTE(ddr_active_vote, ddr_active_vote)
 		};
+		ddr_calm = false;
 		bool done = ddr_rpmh_write(address, data, 2);
 
 		ddr_restore_pending = off || !done;
 		__atomic_store_n(&ddr_sleep_floor, off && done, __ATOMIC_RELEASE);
 		tell("sleep_key: DDR vote %u: %s\n", off ? 0u : ddr_active_vote, done ? "done" : "FAILED");
+	}
+	hakios_rpmh_unlock();
+}
+
+/*
+ * The governor of the cores (cpufreq.c) says when nobody needs the most: the vote then is the board's ddr-rest, which
+ * still gives the display and the cores all but the last fifth of the bandwidth.
+ */
+void
+hakios_ddr_set_calm(bool calm)
+{
+	const uint32_t rest = hakios_board()->rpmh.ddr_rest;
+
+	if (!ddr_voted || rest == 0 || rest >= ddr_active_vote || calm == __atomic_load_n(&ddr_calm, __ATOMIC_RELAXED)) {
+		return;
+	}
+	hakios_rpmh_lock();
+	if (ddr_voted && !ddr_restore_pending) {
+		const uint32_t vote = calm ? rest : ddr_active_vote;
+		const uint32_t address[] = { ddr_mc0, ddr_sh0 }, data[] = { BCM_VOTE(vote, vote), BCM_VOTE(vote, vote) };
+
+		if (ddr_rpmh_write(address, data, 2)) {
+			__atomic_store_n(&ddr_calm, calm, __ATOMIC_RELAXED);
+		}
 	}
 	hakios_rpmh_unlock();
 }
