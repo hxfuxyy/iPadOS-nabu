@@ -646,6 +646,21 @@ test_qc_fixed_plan(void)
 	assert(!smb5_qc_ready(0x15, 0x08, 1, 0, 0, SMB5_JEITA_REQUIRED));
 	assert(!smb5_qc_ready(0x11, 0x0a, 1, 0, 0, SMB5_JEITA_REQUIRED));
 	assert(!smb5_qc_eligible(regs.apsd_status, SMB5_APSD_SDP | SMB5_APSD_QC3));
+	assert(smb5_qc_voltage_held(SMB5_QC_STATUS_CONT, 8300));
+	assert(smb5_qc_voltage_held(SMB5_QC_STATUS_9V, 8100));
+	assert(!smb5_qc_voltage_held(SMB5_QC_STATUS_CONT, 5000));
+	assert(!smb5_qc_voltage_held(SMB5_QC_STATUS_CONT, 9800));
+	assert(!smb5_qc_voltage_held(SMB5_QC_STATUS_5V, 8300));
+	assert(!smb5_qc_voltage_held(SMB5_QC_STATUS_CONT | SMB5_QC_STATUS_12V, 9000));
+	struct smb5_qc_retry retry = { 0 };
+	assert(smb5_qc_may_try(&retry, 0));
+	smb5_qc_retry_later(&retry, 0, false);
+	assert(retry.failures == 0 && !smb5_qc_may_try(&retry, SMB5_QC_RETRY_US - 1) && smb5_qc_may_try(&retry, SMB5_QC_RETRY_US));
+	for (unsigned i = 1; i <= SMB5_QC_ATTEMPTS; i++) {
+		smb5_qc_retry_later(&retry, 0, true);
+		assert(retry.next_us == SMB5_QC_RETRY_US * i);
+	}
+	assert(!smb5_qc_may_try(&retry, UINT64_MAX));
 	assert(!smb5_qc_voltage_confirmed(SMB5_QC_STATUS_5V, 0));
 	assert(!smb5_qc_voltage_confirmed(SMB5_QC_STATUS_9V, 0));
 	assert(!smb5_qc_voltage_confirmed(SMB5_QC_STATUS_9V, 5000));

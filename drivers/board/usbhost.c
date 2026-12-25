@@ -5730,6 +5730,8 @@ write_smb5_reg(void *context __unused, enum smb5_reg_target target, uint8_t reg,
 }
 
 static bool qc_high, qc_tried;
+static unsigned qc_icl_ma = SMB5_QC2_9V_ICL_MA;
+static struct smb5_qc_retry qc_retry;
 
 static void
 apply_fastcharge_plan(const struct smb5_status *status, uint8_t typec_sink,
@@ -5783,6 +5785,9 @@ apply_fastcharge_plan(const struct smb5_status *status, uint8_t typec_sink,
 
 	int temp_c = hakios_battery_temperature();
 	struct usbhost_fastcharge_plan plan = smb5_qc_fixed_plan(&regs, temp_c, qc_high);
+	if (plan.hvdcp_enable) {
+		plan.icl_ma = qc_icl_ma;
+	}
 	struct smb5_apply_result res = smb5_apply_plan(&smb5_owners, &regs, plan,
 	    write_smb5_reg, NULL);
 	if (res.plan.permit_write && smb5_qc_eligible(regs.apsd_status, regs.apsd_result)) {
@@ -6013,7 +6018,7 @@ qc_negotiate(struct smb5_status *status)
 	if (qc_high) {
 		unsigned mv = qc_measured_vbus(NULL);
 		if (eligible && (status->apsd[0] & SMB5_APSD_QC_AUTH_DONE) &&
-		    smb5_qc_voltage_confirmed(qc, mv)) {
+		    smb5_qc_voltage_held(qc, mv)) {
 			bool collapsed = (status->usbin & SMB5_USBIN_COLLAPSE) ||
 			    status->aicl * SMB5_CURRENT_STEP_MA <= SMB5_AICL_STUCK_MA;
 			if (!collapsed) {
@@ -6031,7 +6036,11 @@ qc_negotiate(struct smb5_status *status)
 		}
 		hakios_say("smb5: QC falling back to 5 V, VBUS=%u mV rt=0x%02x AICL=%u mA\n",
 		    mv, (unsigned)status->usbin, status->aicl * SMB5_CURRENT_STEP_MA);
+		smb5_qc_retry_later(&qc_retry, now_us(), eligible);
 		return qc_return_5v(status);
+	}
+	if (qc_tried && eligible && smb5_qc_may_try(&qc_retry, now_us())) {
+		qc_tried = false;
 	}
 	if (qc_tried || !eligible || (status->usbin & SMB5_USBIN_COLLAPSE) || !misc_ch.write) {
 		return true;
@@ -6048,19 +6057,36 @@ qc_negotiate(struct smb5_status *status)
 	if (qc_high) {
 		qc_high = smb5_icl_mode(true) && write_register(usbin_ch.write, USBIN_AICL_CONT, SMB5_AICL_CONT_8000) &&
 		    write_register(misc_ch.write, MISC_AICL_CMD, MISC_RESTART_AICL);
+		qc_icl_ma = 0;
 		for (unsigned ma = 1000u; qc_high && ma <= SMB5_QC2_9V_ICL_MA; ma += 500u) {
 			qc_high = write_register(usbin_ch.write, USBIN_ICL_CFG, ma / SMB5_CURRENT_STEP_MA) &&
 			    write_register(misc_ch.write, MISC_AICL_CMD, MISC_RESTART_AICL);
 			delay_for_interval(300u, NSEC_PER_MSEC);
 			qc_high = qc_high && bq_sink_ready() && read_smb5_status(status) &&
 			    smb5_qc_ready(status->usbin, status->error, status->command, status->pause,
-			    status->temp, status->jeita) &&
-			    smb5_qc_voltage_confirmed(status->apsd[2], qc_read_vbus("after ICL step", status));
+			    status->temp, status->jeita);
+			if (!qc_high) {
+				break;
+			}
+			if (smb5_qc_voltage_held(status->apsd[2], qc_read_vbus("after ICL step", status))) {
+				qc_icl_ma = ma;
+				continue;
+			}
+			qc_high = qc_icl_ma != 0 &&
+			    write_register(usbin_ch.write, USBIN_ICL_CFG, qc_icl_ma / SMB5_CURRENT_STEP_MA) &&
+			    write_register(misc_ch.write, MISC_AICL_CMD, MISC_RESTART_AICL);
+			delay_for_interval(300u, NSEC_PER_MSEC);
+			qc_high = qc_high && bq_sink_ready() && read_smb5_status(status) &&
+			    smb5_qc_voltage_held(status->apsd[2], qc_read_vbus("back one step", status));
+			break;
 		}
 	}
 	hakios_say("smb5: QC negotiation %s VBUS=%u mV AICL=%u mA\n",
 	    qc_high ? "confirmed 9 V" : "falling back to 5 V", qc_measured_vbus(NULL),
 	    status->aicl * SMB5_CURRENT_STEP_MA);
+	if (!qc_high) {
+		smb5_qc_retry_later(&qc_retry, now_us(), true);
+	}
 	return qc_high || qc_return_5v(status);
 }
 
@@ -6666,6 +6692,7 @@ usb_monitor(void *arg __unused, wait_result_t result __unused)
 			have_charge = charge_failed = logged_sdp = false;
 			aicl_reruns = aicl_low_polls = 0;
 			forced_5v = qc_tried = qc_high = false;
+			memset(&qc_retry, 0, sizeof(qc_retry));
 			next_sink_block_log_us = 0;
 			prior_sink_ready = false;
 			charge_wait_ms = 0;

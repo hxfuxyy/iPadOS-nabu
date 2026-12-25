@@ -78,6 +78,10 @@
 #define SMB5_HVDCP_FORCE_5V          (1u << 3)
 #define SMB5_HVDCP_FORCE_9V          (1u << 4)
 #define SMB5_QC2_9V_ICL_MA           2000u
+#define SMB5_QC_HELD_MIN_MV          7800u
+#define SMB5_QC_HELD_MAX_MV          9700u
+#define SMB5_QC_ATTEMPTS             4u
+#define SMB5_QC_RETRY_US             30000000ULL
 #define SMB5_PD_9V_ICL_MAX_MA        2200u
 
 #define SMB5_DCP_ICL_MAX_MA     2000u
@@ -330,6 +334,38 @@ smb5_qc_voltage_confirmed(uint8_t qc_status, unsigned measured_mv)
 		return measured_mv >= 8800u && measured_mv <= 9400u;
 	}
 	return (qc_status & (SMB5_QC_STATUS_5V | SMB5_QC_STATUS_9V)) == SMB5_QC_STATUS_9V;
+}
+
+/* 9 V under load: the cable drops some of it, AICL holds the input above 8 V */
+static inline bool
+smb5_qc_voltage_held(uint8_t qc_status, unsigned measured_mv)
+{
+	if (measured_mv < SMB5_QC_HELD_MIN_MV || measured_mv > SMB5_QC_HELD_MAX_MV || (qc_status & SMB5_QC_STATUS_12V)) {
+		return false;
+	}
+	return (qc_status & SMB5_QC_STATUS_CONT) ||
+	    (qc_status & (SMB5_QC_STATUS_5V | SMB5_QC_STATUS_9V)) == SMB5_QC_STATUS_9V;
+}
+
+struct smb5_qc_retry {
+	unsigned failures;
+	uint64_t next_us;
+};
+
+static inline bool
+smb5_qc_may_try(const struct smb5_qc_retry *retry, uint64_t now_us)
+{
+	return retry->failures < SMB5_QC_ATTEMPTS && now_us >= retry->next_us;
+}
+
+/* a charger that cannot hold 9 V counts, a battery that is too warm or too cold does not */
+static inline void
+smb5_qc_retry_later(struct smb5_qc_retry *retry, uint64_t now_us, bool charger_failed)
+{
+	if (charger_failed) {
+		retry->failures++;
+	}
+	retry->next_us = now_us + SMB5_QC_RETRY_US * (retry->failures ? retry->failures : 1u);
 }
 
 static inline struct usbhost_fastcharge_plan
