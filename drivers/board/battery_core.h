@@ -15,6 +15,8 @@
 #ifndef HAKIOS_BATTERY_CORE_H
 #define HAKIOS_BATTERY_CORE_H
 
+#include <stdint.h>
+
 #define BAT_R_MOHM              80
 #define BAT_AGREE_TENTHS        150
 #define BAT_GAINING_MA          (-20)
@@ -101,6 +103,72 @@ bat_shown_tenths(int shown, int estimate, int gaining)
 		return shown - (-gap < BAT_STEP_TENTHS ? -gap : BAT_STEP_TENTHS);
 	}
 	return shown;
+}
+
+/*
+ * The same from the charge that went in and out. The estimate jumps between the gauge's figure and the voltage's, so
+ * it only pulls when it is BAT_TRACK_BAND off, slowly, and never against the way the charge is going.
+ */
+#define BAT_TRACK_UNIT          1000000LL
+#define BAT_TRACK_BAND          50
+#define BAT_TRACK_SETTLE_MS     120000
+#define BAT_TRACK_EMPTY_MV      3600
+#define BAT_TRACK_FULL_MV       4360
+
+struct bat_track {
+	int64_t charge;                 /* tenths of a percent, times BAT_TRACK_UNIT */
+	uint32_t plug_ms, age_ms;       /* since the charger came or went, since the first look */
+	int started, settled, external;
+};
+
+struct bat_look {
+	int gauge_percent, gauge_estimated, mv, discharge_ma, external, capacity_mah;
+	uint32_t elapsed_ms;
+};
+
+static inline int
+bat_track_tenths(struct bat_track *t, const struct bat_look *look)
+{
+	const int estimate = bat_estimate_tenths(look->gauge_percent, look->gauge_estimated, look->mv, look->discharge_ma);
+	const int ocv = bat_ocv_mv(look->mv, look->discharge_ma);
+	const uint32_t elapsed = look->elapsed_ms < 300000 ? look->elapsed_ms : 300000;
+	/* right after the plug is pulled the current is still the charger's */
+	const int64_t flow = !look->external && look->discharge_ma < 0 ? 0 : -(int64_t)look->discharge_ma;
+	int64_t move, gap, fix = 0, most;
+
+	if (!t->started || (!t->settled && !look->gauge_estimated && look->mv > 0)) {
+		t->charge = estimate * BAT_TRACK_UNIT;
+		t->settled = !look->gauge_estimated && look->mv > 0;
+		t->external = look->external;
+		t->started = 1;
+		return estimate;
+	}
+	t->age_ms += t->age_ms < BAT_TRACK_SETTLE_MS ? elapsed : 0;
+	t->settled |= t->age_ms >= BAT_TRACK_SETTLE_MS;
+	t->plug_ms = t->external != look->external ? 0 : t->plug_ms < 60000 ? t->plug_ms + elapsed : t->plug_ms;
+	t->external = look->external;
+
+	move = flow * elapsed * 2500 / (9 * look->capacity_mah);
+	gap = estimate * BAT_TRACK_UNIT - (t->charge + move);
+	if (look->mv > 0 && t->plug_ms >= 60000 && look->discharge_ma < 1500 && look->discharge_ma > -1500) {
+		most = elapsed * (gap > 3 * BAT_TRACK_BAND * BAT_TRACK_UNIT || -gap > 3 * BAT_TRACK_BAND * BAT_TRACK_UNIT ? 200LL : 50LL);
+		if (!look->external && ocv <= BAT_TRACK_EMPTY_MV && gap < 0) {
+			fix = -gap < 2 * BAT_TRACK_UNIT ? gap : -2 * BAT_TRACK_UNIT;
+		} else if (look->external && ocv >= BAT_TRACK_FULL_MV && gap > 0) {
+			fix = gap < 2 * BAT_TRACK_UNIT ? gap : 2 * BAT_TRACK_UNIT;
+		} else if (gap > BAT_TRACK_BAND * BAT_TRACK_UNIT) {
+			fix = (!look->external || move < 0) && most > -move / 2 ? -move / 2 : most;
+		} else if (-gap > BAT_TRACK_BAND * BAT_TRACK_UNIT) {
+			fix = !look->external ? -most : move <= 0 ? 0 : most > move / 2 ? -move / 2 : -most;
+		}
+	}
+	t->charge += move + fix;
+	if (t->charge < 0) {
+		t->charge = 0;
+	} else if (t->charge > 1000 * BAT_TRACK_UNIT) {
+		t->charge = 1000 * BAT_TRACK_UNIT;
+	}
+	return (int)((t->charge + BAT_TRACK_UNIT / 2) / BAT_TRACK_UNIT);
 }
 
 #endif

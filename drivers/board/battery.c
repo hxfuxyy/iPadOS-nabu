@@ -222,8 +222,29 @@ battery_tell_ios(const struct loader_battery *sample)
 	if (battery_source_dsp) {
 		return;
 	}
-	battery_shown_tenths = bat_shown_tenths(battery_shown_tenths,
-	    bat_estimate_tenths(sample->soc_percent, (sample->flags & LOADER_BATTERY_SOC_ESTIMATED) != 0, mv, sample->current_ma), gaining);
+	if (battery_uefi_design_uah > 0) {
+		static struct bat_track track;
+		static uint64_t last_look;
+		uint64_t now = mach_absolute_time(), ns = 0;
+		struct bat_look look = {
+			.gauge_percent = sample->soc_percent,
+			.gauge_estimated = (sample->flags & LOADER_BATTERY_SOC_ESTIMATED) != 0,
+			.mv = mv,
+			.discharge_ma = sample->current_ma,
+			.external = external,
+			.capacity_mah = battery_uefi_design_uah / 1000,
+		};
+
+		if (last_look != 0) {
+			absolutetime_to_nanoseconds(now - last_look, &ns);
+		}
+		last_look = now;
+		look.elapsed_ms = (uint32_t)(ns / NSEC_PER_MSEC);
+		battery_shown_tenths = bat_track_tenths(&track, &look);
+	} else {
+		battery_shown_tenths = bat_shown_tenths(battery_shown_tenths,
+		    bat_estimate_tenths(sample->soc_percent, (sample->flags & LOADER_BATTERY_SOC_ESTIMATED) != 0, mv, sample->current_ma), gaining);
+	}
 	if (battery_shown_override <= 100) {
 		battery_shown_tenths = (int)battery_shown_override * 10;
 	}
