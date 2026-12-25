@@ -25,7 +25,9 @@ print(named or (found[0] if len(found) == 1 else ""))')
 fi
 SDK=$THEOS/sdks/iPhoneOS16.5.sdk
 DYN="xnu-clang -arch arm64e -isysroot $SDK -O1 -mios-version-min=16.0"
-export IOS OBJ BOARD LDID US SDK
+# Apple Account and the App Store (components/apple-id/unixnu); 0: the STOREFRONT and SIGNIN libraries as before
+APPLE_ID=${APPLE_ID:-1}
+export IOS OBJ BOARD LDID US SDK APPLE_ID
 PACSTRIP=${PACSTRIP:-$IOS_REPO/arch/arm64/tools/pacstrip}
 if [ "$HAKIOS_STAGE" = assemble ]; then
 	[ -x "$PACSTRIP" ] || { echo "the assemble stage needs a built pacstrip (PACSTRIP)" >&2; exit 1; }

@@ -139,6 +139,7 @@ if [ "$DO_APFS" -eq 1 ]; then
 		55F9D1DDDC388A35EEED07734F6BD0310D23E34119D9815DB0CC8F61A08ABABA
 	python3 "$REPO/darwin/tools/cachefix.py" "$IOS/dyld-strip" 0 0x18f008090
 	BUILD=24B119 PRODUCT=iPad12,1 bash "$REPO/darwin/userland/inj26.sh"
+	[ "${APPLE_ID:-1}" != 1 ] || bash "$REPO/components/apple-id/unixnu/build.sh"
 	bash "$REPO/darwin/userland/metal.sh"
 	bash "$REPO/darwin/userland/root26-darwin.sh"
 	(

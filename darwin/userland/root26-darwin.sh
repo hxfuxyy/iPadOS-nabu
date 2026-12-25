@@ -29,6 +29,12 @@ if [ "$BOARD" = nabu ] && { [ ! -f "$OBJ/libhakios-bt-address.dylib" ] || [ ! -f
 	exit 1
 fi
 
+if [ "$APPLE_ID" = 1 ] && [ "$HAKIOS_STAGE" != compile ]; then
+	for f in "$OBJ/libhakios-appleauth.dylib" "$OBJ"/system-extra/usr/local/libexec/unixnu-{anisetted,sapd}; do
+		[ -f "$f" ] || { echo "root26-darwin.sh: no $f: components/apple-id/unixnu/build.sh first, or APPLE_ID=0" >&2; exit 1; }
+	done
+fi
+
 if [ "$HAKIOS_STAGE" != assemble ]; then
 	CC="xnu-clang -arch arm64 -Os -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -Wall -Wextra"
 	LD="-Wl,-e,_start -Wl,-pagezero_size,0x100000000"
@@ -316,6 +322,9 @@ cat > "$J/com.hakios.usbnet.plist" <<'EOF'
 <key>StandardErrorPath</key><string>/dev/console</string>
 </dict></plist>
 EOF
+if [ "$APPLE_ID" = 1 ]; then
+	cp "$RN/../components/apple-id/unixnu/anisetted/com.hakios.anisetted.plist" "$RN/../components/apple-id/unixnu/sapd/com.hakios.sapd.plist" "$J/"
+fi
 ENT=$(mktemp)
 python3 - "$T" <<'PY' | while read -r f; do
 import os, struct, sys
@@ -405,6 +414,10 @@ with open(sys.argv[1], 'wb') as f:
     plistlib.dump(manifest, f, fmt=plistlib.FMT_BINARY)
 PY
 printf 'd\t700\t0\t0\t/private/var/keybags\nf\t600\t0\t0\t/private/var/keybags/persona.kb\t/var/keybags/persona.kb\n' >> $T/etc/var.skel
+# HakiOS: dmd (Duet metrics) floods the console with CoreData "Failed to create file; code=2"
+# because /private/var/mobile/Library/dmd/Policies is missing on our memory-fs /private/var.
+# Pre-create it so the log stays readable (diagnostics). Harmless if dmd is idle.
+printf 'd\t755\t501\t501\t/private/var/mobile/Library/dmd\nd\t755\t501\t501\t/private/var/mobile/Library/dmd/Policies\n' >> $T/etc/var.skel
 mkdir -p $T/var/preferences/FeatureFlags/Domain
 python3 - "$T" "$IOS/rootfs/System/Library/CoreServices/SystemVersion.plist" "$BOARD" <<'PY'
 from pathlib import Path
@@ -444,7 +457,9 @@ echo "/hakios/lib/libhakios-brightness.dylib SpringBoard backboardd Preferences"
 echo "/hakios/lib/libhakios-capture.dylib cameracaptured" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-camapp.dylib Camera" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-venus-vt.dylib videocodecd mediaserverd cameracaptured mediaplaybackd replayd" >> "$T/etc/inject.conf"
-if [ -n "${STOREFRONT:-}" ]; then
+if [ "$APPLE_ID" = 1 ]; then
+	echo "/hakios/lib/libhakios-appleauth.dylib mobileactivationd akd accountsd appleaccountd Preferences ind familycircled cdpd cloudd bird cloudphotod photolibraryd dataaccessd calaccessd com.apple.sbd ProtectedCloudKeySyncing ckdiscretionaryd fileproviderd identityservicesd apsd Passwords appstored itunesstored amsaccountsd amsengagementd storekitd jetpackassetd itunescloudd amsondevicestoraged adprivacyd promotedcontentd absd passd" >> "$T/etc/inject.conf"
+elif [ -n "${STOREFRONT:-}" ]; then
 	if [ -n "${STORE_FROM_VAR:-}" ]; then
 		mkdir -p $T/var/hakios
 		cp "$OBJ/libhakios-store.dylib" $T/var/hakios/libhakios-store.dylib
@@ -461,7 +476,7 @@ if [ -n "${STOREFRONT:-}" ]; then
 		printf 'f\t644\t0\t0\t/private/var/hakios-store.conf\t/var/hakios-store.conf\n' >> $T/etc/var.skel
 	fi
 fi
-if [ "${SIGNIN:-1}" = 1 ]; then
+if [ "$APPLE_ID" != 1 ] && [ "${SIGNIN:-1}" = 1 ]; then
 	echo "/hakios/lib/libhakios-kc.dylib akd accountsd" >> $T/etc/inject.conf
 fi
 python3 - "$T/etc/inject.conf" "${DARWIN_FW:-$IOS}/rootfs" <<'PY'
@@ -540,6 +555,15 @@ cat > $T/etc/rc.jobs <<'EOF'
 /bin/ps -A
 /hakios/bin/net_test usbnet
 EOF
+fi
+# (debug only, uncommitted) HAKIOS_DEBUG_SSH=1 with HAKIOS_SSH_DIR: a dropbear on en0:22 for diagnosing, keys from that dir
+if [ "${HAKIOS_DEBUG_SSH:-0}" = 1 ] && [ -n "${HAKIOS_SSH_DIR:-}" ]; then
+	mkdir -p "$T/etc/ssh"
+	cp "$HAKIOS_SSH_DIR"/{cfg,ak,host} "$T/etc/ssh/"
+	cp "$HAKIOS_SSH_DIR/dbgsshd" "$T/bin/dbgsshd"
+	chmod 755 "$T/bin/dbgsshd"; chmod 600 "$T/etc/ssh/"*
+	{ echo '/hakios/bin/dbgsshd -D -e -f /hakios/etc/ssh/cfg &'; cat "$T/etc/rc.jobs"; } > "$T/etc/rc.jobs.ssh" && mv "$T/etc/rc.jobs.ssh" "$T/etc/rc.jobs"
+	echo "root26-darwin.sh: DEBUG SSH on (dbgsshd :22)"
 fi
 python3 "$IOS_REPO/tools/apfs/mkapfs.py" -z "${PLAIN[@]}" -o "$IOS/root26-darwin.apfs" hakios="$T" | tail -1
 ls -la "$IOS/root26-darwin.apfs"

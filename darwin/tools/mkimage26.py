@@ -525,6 +525,24 @@ def face_models():
         added += 1
     print(f'mkimage26: face unlock, {added} models added to Vision.framework')
 
+def system_extra():
+    """$OBJ/system-extra (components/apple-id/unixnu/build.sh) over the image's root, files with their modes. APPLE_ID=0: not."""
+    src = os.path.join(OBJ, 'system-extra')
+    if os.environ.get('APPLE_ID', '1') != '1' or not os.path.isdir(src):
+        return
+    files = 0
+    for d, _, names in os.walk(src):
+        rel = os.path.relpath(d, src)
+        os.makedirs(os.path.join(WORK, rel), exist_ok=True)
+        for name in names:
+            dst = os.path.join(WORK, rel, name)
+            if os.path.lexists(dst):
+                os.unlink(dst)
+            shutil.copy2(os.path.join(d, name), dst)
+            files += 1
+    print(f'mkimage26: {files} files of {src} over the image')
+
+
 def angels_placed():
     """
     The names of the jobs that are launch angels (System/Library/LaunchAngels of the IPSW), which go back to that
@@ -641,6 +659,7 @@ def main():
         modem_firmware()
         face_models()
     nabu_modem_firmware()
+    system_extra()
     for name in sorted(os.listdir(CACHE)):
         if name.endswith(('.symbols', '.atlas')):
             continue

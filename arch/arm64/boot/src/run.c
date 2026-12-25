@@ -465,6 +465,11 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	if (!unit_given) {
 		entropy((uint8_t *)&unit_seed, sizeof(unit_seed));
 	}
+	/* An Apple Account is tied to this identity: the tablet's own, the same with every image and after every update. */
+	if (str_eq(plat->name, "nabu") && nabu_unit_seed_valid) {
+		unit_seed = nabu_unit_seed;
+		unit_given = 1;
+	}
 	unit_from_seed(unit_seed, &unit);
 	int nabu_bluetooth = bluetooth_requested && str_eq(plat->name, "nabu");
 	if (nabu_bluetooth && nabu_bt_seed_valid) {

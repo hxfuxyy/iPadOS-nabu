@@ -19,6 +19,14 @@
 - `fs/apfs/libdeflate/` (the tree's `bsd/miscfs/apfs/libdeflate/`), `apfs_deflate.c`: libdeflate, MIT (Eric Biggers; Google LLC)
 - `fs/apfs/libzbitmap/`, `apfs_zbitmap.c`: libzbitmap, GPL-2.0+ OR MIT, taken under MIT (Corellium LLC)
 
+## Apple Account and the App Store
+
+`components/apple-id/unixnu/` comes from [AppleAuthStore](https://github.com/UniXNU/AppleAuthStore) at `f10880f`, itself based on
+[nx789j-hakios-ios26](https://github.com/GIT-LINCC/nx789j-hakios-ios26), under the Mozilla Public License 2.0 (`LICENSE` there; files
+with an `SPDX-License-Identifier` say their own). Its FairPlay decryption was left out. Its build fetches apple-auth (MIT), Mbed TLS
+(Apache-2.0 OR GPL-2.0-or-later) and Unicorn (GPL-2.0). The files of Apple's it runs are fetched or supplied at build time and are not
+part of this repository.
+
 ## Linux
 
 Our drivers (`bsd/dev/board/*.c`, `BoardGPU.cpp`, ...) name the Linux drivers whose register layouts and bring-up

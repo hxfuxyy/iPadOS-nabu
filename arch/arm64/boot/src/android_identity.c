@@ -3,6 +3,8 @@ static char nabu_serial[] = "NABU00HXFF";
 static const char *nabu_serial_source;
 static uint64_t nabu_bt_seed;
 static int nabu_bt_seed_valid;
+static uint64_t nabu_unit_seed;
+static int nabu_unit_seed_valid;
 
 static uint32_t
 fdt_word(const uint8_t *p)
@@ -235,6 +237,11 @@ nabu_read_serial(int preloaded)
 
 	uint32_t chip = smem_chip_serial((const void *)(uintptr_t)0x86000000, 0x00200000);
 	uint8_t bytes[] = { chip, chip >> 8, chip >> 16, chip >> 24 };
+	/* The chip's serial only: Android's is not there on every way to boot, and the identity must not change with it. */
+	if (chip) {
+		nabu_unit_seed = nabu_serial_hash(bytes, sizeof(bytes)) ^ 0x756e69742d6e6162ULL;
+		nabu_unit_seed_valid = 1;
+	}
 	if (chip || android[0]) {
 		nabu_bt_seed = (chip ? nabu_serial_hash(bytes, sizeof(bytes)) :
 		    nabu_serial_hash((const uint8_t *)android, str_len(android))) ^ 0x62742d6e61627531ULL;

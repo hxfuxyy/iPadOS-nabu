@@ -7,6 +7,7 @@
 - [Building from source](building.md)
 - [Build workflows](build-workflows.md): what GitHub Actions runs
 - [UEFI inputs](../arch/arm64/boot/uefi/README.md)
+- [Apple Account and the App Store](apple-id.md): how it works, building, testing
 - [Android installer](../tools/android/hakios-installer/README.md)
 - [Default wallpaper](ipados27-wallpaper.md)
 
