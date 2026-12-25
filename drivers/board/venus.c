@@ -397,12 +397,41 @@ venus_protect_aperture(void)
 	return false;
 }
 
+/* contiguous memory below 4 GiB cannot be had again once iPadOS has filled it: what was given back is kept */
+static vm_offset_t venus_kept_metadata, venus_kept_queue;
+
+static kern_return_t
+venus_low_alloc(vm_offset_t *kept, vm_offset_t *out, vm_size_t bytes)
+{
+	if (*kept != 0) {
+		*out = *kept;
+		*kept = 0;
+		bzero((void *)*out, bytes);
+		return KERN_SUCCESS;
+	}
+	return kmem_alloc_contig(kernel_map, out, bytes, PAGE_MASK, UINT32_MAX >> PAGE_SHIFT, 0,
+	    KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT);
+}
+
+static void
+venus_low_free(vm_offset_t *kept, vm_offset_t *from, vm_size_t bytes)
+{
+	if (*from == 0) {
+		return;
+	}
+	if (*kept == 0) {
+		*kept = *from;
+	} else {
+		kmem_free(kernel_map, *from, bytes);
+	}
+	*from = 0;
+}
+
 static bool
 venus_boot(struct venus *v, const struct venus_firmware *fw)
 {
 	vm_offset_t md = 0;
-	if (kmem_alloc_contig(kernel_map, &md, PAGE_SIZE, PAGE_MASK, UINT32_MAX >> PAGE_SHIFT, 0,
-	    KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
+	if (venus_low_alloc(&venus_kept_metadata, &md, PAGE_SIZE) != KERN_SUCCESS) {
 		hakios_say("venus: PAS metadata allocation failed\n");
 		return false;
 	}
@@ -550,8 +579,7 @@ static bool
 venus_dma(struct venus *v, bool decode)
 {
 	const unsigned flags = KMA_KOBJECT | KMA_ZERO | KMA_DATA;
-	kern_return_t status = kmem_alloc_contig(kernel_map, &v->queue_mem, VENUS_DMA_BYTES,
-	    PAGE_MASK, UINT32_MAX >> PAGE_SHIFT, 0, flags, VM_KERN_MEMORY_IOKIT);
+	kern_return_t status = venus_low_alloc(&venus_kept_queue, &v->queue_mem, VENUS_DMA_BYTES);
 	if (status != KERN_SUCCESS) {
 		hakios_say("venus: below-4-GiB HFI allocation with guards failed (%d)\n", status);
 		return false;
@@ -1339,10 +1367,7 @@ venus_stop(struct venus *v)
 			(void)venus_poll(v->cc + VIDEO_CC_MVS0_GDSC, 1u << 31, 0);
 		}
 	}
-	if (v->metadata) {
-		kmem_free(kernel_map, v->metadata, PAGE_SIZE);
-		v->metadata = 0;
-	}
+	venus_low_free(&venus_kept_metadata, &v->metadata, PAGE_SIZE);
 	if (!venus_unstream(v)) {
 		hakios_say("venus: retaining DMA allocations after SMMU teardown failed\n");
 		return false;
@@ -1371,9 +1396,7 @@ venus_stop(struct venus *v)
 	if (v->queue_alias) {
 		ml_io_unmap(v->queue_alias, VENUS_UC_SIZE);
 	}
-	if (v->queue_mem) {
-		kmem_free(kernel_map, v->queue_mem, VENUS_DMA_BYTES);
-	}
+	venus_low_free(&venus_kept_queue, &v->queue_mem, VENUS_DMA_BYTES);
 	if (v->tables) {
 		kmem_free(kernel_map, v->tables, v->table_bytes);
 	}
