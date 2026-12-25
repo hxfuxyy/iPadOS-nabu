@@ -49,6 +49,8 @@
 #define VENUS_SID_MASK   0x60
 #define VENUS_DMA_BYTES  (VENUS_UC_SIZE + 2 * PAGE_SIZE)
 #define VENUS_REF_GATES   3
+#define VIDEO_CC_MVS0_GDSC 0x874
+#define VENUS_FIRST_CLOCK  0x8f4
 
 extern boolean_t pmap_valid_address(uint64_t pa);
 extern lck_mtx_t hakios_smmu_lock;
@@ -90,7 +92,7 @@ static const struct venus_gate venus_gates[] = {
 	{ 0xb040, 0, 1, 1u << 31, 0, true },
 	{ 0x984, 0, 1, 1u << 31, 0, false },
 	{ 0x814, 1, 0, 1u << 31, 1u << 31, false },
-	{ 0x874, 3, 0, 1u << 31, 1u << 31, false },
+	{ VIDEO_CC_MVS0_GDSC, 3, 0, 1u << 31, 1u << 31, false },
 	{ 0x8f4, 0, 1, 1u << 31, 0, false },
 	{ 0x850, 0, 1, 1u << 31, 0, false },
 	{ 0x890, 0, 1, 1u << 31, 0, false },
@@ -243,6 +245,22 @@ venus_clock_rate(struct venus *v)
 	return venus_set_parent(v, 0x103);
 }
 
+/* the bridges between Venus and memory start from a reset, with the domains on and their clocks still off */
+static void
+venus_reset_bridges(struct venus *v)
+{
+	const vm_offset_t reset[] = { v->gcc + 0xb02c, v->cc + 0x850, v->gcc + 0xb024 };
+
+	for (unsigned i = 0; i < sizeof(reset) / sizeof(reset[0]); i++) {
+		venus_write(reset[i], rd(reset[i]) | 4);
+	}
+	delay_for_interval(200, NSEC_PER_USEC);
+	for (unsigned i = 0; i < sizeof(reset) / sizeof(reset[0]); i++) {
+		venus_write(reset[i], rd(reset[i]) & ~4u);
+	}
+	delay_for_interval(200, NSEC_PER_USEC);
+}
+
 static bool
 venus_power(struct venus *v)
 {
@@ -252,6 +270,9 @@ venus_power(struct venus *v)
 	for (unsigned i = 0; i < sizeof(venus_gates) / sizeof(venus_gates[0]); i++) {
 		const struct venus_gate *gate = &venus_gates[i];
 		vm_offset_t reg = (gate->gcc ? v->gcc : v->cc) + gate->offset;
+		if (gate->offset == VENUS_FIRST_CLOCK) {
+			venus_reset_bridges(v);
+		}
 		uint32_t old = rd(reg);
 		v->power_old[v->power_count++] = old;
 		venus_write(reg, (old & ~gate->clear) | gate->set);
@@ -771,6 +792,22 @@ venus_hfi_fault(struct venus *v, uint32_t irq)
 	return true;
 }
 
+/* what the firmware wrote about its own failure: a byte count and a text that may have no end */
+static void
+venus_say_failure(struct venus *v)
+{
+	const volatile char *text = (const volatile char *)(v->queue_alias + VENUS_SFR_OFFSET + 4);
+	char reason[256];
+	unsigned n = 0;
+
+	while (n < sizeof(reason) - 1 && text[n] != 0) {
+		reason[n] = text[n] >= ' ' && text[n] <= '~' ? text[n] : ' ';
+		n++;
+	}
+	reason[n] = 0;
+	hakios_say("venus: the firmware stopped: %s\n", n ? reason : "no reason given");
+}
+
 static bool venus_streaming_ready;
 static void venus_dispatch_message(const uint32_t *pkt, unsigned words);
 static void venus_mark_all_faulted(void);
@@ -804,6 +841,7 @@ venus_read_message(struct venus *v, uint32_t *packet)
 		if (packet[3] == 1) {
 			hakios_say("venus: HFI error event %#x session %#x data %#x %#x\n",
 			    packet[3], packet[2], packet[4], packet[5]);
+			venus_say_failure(v);
 			return -1;
 		}
 		if (packet[3] == 2) {
@@ -1296,6 +1334,10 @@ venus_stop(struct venus *v)
 	if (v->pas_attempted) {
 		v->pas_attempted = false;
 		hakios_say("venus: PAS 9 stopped\n");
+		if (v->power_count) {
+			venus_write(v->cc + VIDEO_CC_MVS0_GDSC, rd(v->cc + VIDEO_CC_MVS0_GDSC) | 1);
+			(void)venus_poll(v->cc + VIDEO_CC_MVS0_GDSC, 1u << 31, 0);
+		}
 	}
 	if (v->metadata) {
 		kmem_free(kernel_map, v->metadata, PAGE_SIZE);
