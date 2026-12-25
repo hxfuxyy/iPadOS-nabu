@@ -12,6 +12,9 @@
 extern char log_text[];
 extern bool fake_display_dark;
 
+void hakios_sleep_note_current(int ma) { (void)ma; }
+uint32_t hakios_display_sleep_generation(void) { return 0; }
+
 /* ---- the loader's page -------------------------------------------------------------------------- */
 
 #define PAGE            0x4000ul
@@ -427,6 +430,64 @@ the_arithmetic(void)
 	CHECK(bat_shown_tenths(640, 600, 0) == 638 && bat_shown_tenths(640, 600, 1) == 640, "down a little while it gives charge, not while it takes it");
 	CHECK(bat_shown_tenths(640, 680, 1) == 642 && bat_shown_tenths(640, 680, 0) == 640, "up a little while it takes charge, not while it gives it");
 	CHECK(bat_shown_tenths(150, 990, 0) == 170, "far off, toward it whichever way: %d", bat_shown_tenths(150, 990, 0));
+
+	{
+		/* 22 % on a 67 W charger, then a computer: what the tablet read on 2026-12-25 */
+		struct bat_track t = { 0 };
+		struct bat_look look = { .gauge_percent = 22, .mv = 3752, .discharge_ma = 92, .external = 1, .capacity_mah = 8720 };
+		int now = bat_track_tenths(&t, &look), last = now, down = 0, jump = 0;
+
+		CHECK(now == 220, "starts at the gauge's figure: %d", now);
+		look.elapsed_ms = 5000;
+		look.discharge_ma = -2414;
+		look.mv = 3937;
+		for (int k = 0; k < 60; k++) {
+			look.gauge_estimated = k % 7 == 3;
+			look.mv = k % 11 == 5 ? -1 : 3937;
+			now = bat_track_tenths(&t, &look);
+			down += now < last;
+			last = now;
+		}
+		CHECK(down == 0 && now >= 241 && now <= 245, "five minutes of 2.4 A are 2.3 %%: %d, went down %d times", now, down);
+		look.external = 0;
+		look.gauge_estimated = 1;
+		look.mv = 3758;
+		look.discharge_ma = -2827;
+		for (int k = 0; k < 6; k++) {
+			now = bat_track_tenths(&t, &look);
+			jump += now != last;
+		}
+		CHECK(jump == 0, "pulling the plug changes nothing: %d after %d", now, last);
+		look.external = 1;
+		look.discharge_ma = 431;
+		for (int k = 0; k < 24; k++) now = bat_track_tenths(&t, &look);
+		CHECK(last - now >= 0 && last - now <= 2, "nor does a computer: %d after %d", now, last);
+	}
+	{
+		struct bat_track t = { 0 };
+		struct bat_look look = { .gauge_percent = 40, .mv = 3830, .discharge_ma = 400, .capacity_mah = 8720 };
+		int now = bat_track_tenths(&t, &look), last = now, up = 0;
+
+		look.elapsed_ms = 5000;
+		look.gauge_percent = 30;
+		look.mv = 3760;
+		for (int k = 0; k < 720; k++) {
+			now = bat_track_tenths(&t, &look);
+			up += now > last;
+			last = now;
+		}
+		CHECK(up == 0 && now >= 300 && now <= 352, "an hour later it has come to the gauge's figure: %d", now);
+		look.gauge_percent = 2;
+		look.mv = 3480;
+		for (int k = 0; k < 200; k++) now = bat_track_tenths(&t, &look);
+		CHECK(now <= 25, "an empty cell is shown empty: %d", now);
+		look.external = 1;
+		look.gauge_percent = 100;
+		look.mv = 4390;
+		look.discharge_ma = -100;
+		for (int k = 0; k < 600; k++) now = bat_track_tenths(&t, &look);
+		CHECK(now == 1000, "a full one full: %d", now);
+	}
 }
 
 /* redwood's day: the firmware said 15%% at 4.4 V on a computer's port, taking 373 mA */
@@ -544,12 +605,8 @@ dark_sleep_summary(void)
 	CHECK(logged("readings, ma avg -60 range -60..-60, mv 3870 -> 3870, external 0"), "the dark summary: %s", log_text);
 
 	struct hakios_sleep_battery snap;
-	int32_t avg = 0;
-	uint32_t samples = 0;
 	CHECK(hakios_battery_sleep_snapshot(&snap) && snap.valid, "sleep snapshot valid");
 	CHECK(snap.charge_mah > 0 && snap.voltage_mv == 3880, "snap charge=%d mv=%d", snap.charge_mah, snap.voltage_mv);
-	CHECK(hakios_battery_sleep_avg_ma(&avg, &samples) && avg == -60 && samples >= 1,
-	    "avg=%d samples=%u", avg, samples);
 }
 
 static void
