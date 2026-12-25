@@ -7,13 +7,13 @@ iPadOS 18.6.2 (`22G100`) on the Xiaomi Pad 5. ✅ works · ⚠️ works in part 
 > [!WARNING]
 > The drivers were just brought over from 27.2 and 18.6.2 starts and shows its interface with them on a tablet. The rest has not been checked one by one: the marks below are the 27.2 results.
 
-**68 features: 55 ✅ works · 4 ⚠️ partial · 9 ❌ not working**
+**70 features: 56 ✅ works · 5 ⚠️ partial · 9 ❌ not working**
 
 | Category | ✅ | ⚠️ | ❌ |
 |---|:-:|:-:|:-:|
 | [Boot & Storage](#-boot--storage) | 8 | 0 | 1 |
-| [CPU, Thermal & Power](#-cpu-thermal--power) | 7 | 1 | 1 |
-| [Display & GPU](#-display--gpu) | 6 | 0 | 1 |
+| [CPU, Thermal & Power](#-cpu-thermal--power) | 7 | 2 | 1 |
+| [Display & GPU](#-display--gpu) | 7 | 0 | 1 |
 | [Touch & Controls](#-touch--controls) | 6 | 0 | 1 |
 | [Audio & Video](#-audio--video) | 4 | 1 | 1 |
 | [Cameras](#-cameras) | 4 | 0 | 0 |
@@ -42,7 +42,8 @@ iPadOS 18.6.2 (`22G100`) on the Xiaomi Pad 5. ✅ works · ⚠️ works in part 
 | Thermal management | ✅ | TSENS, 83/76/92 °C limits |
 | Battery telemetry (`PM8150B`) | ✅ | |
 | USB-PD charging | ✅ | 9 V / 2.2 A from PD chargers |
-| QC and 33 W direct charging (`LN8000`) | ❌ | QC chargers stay at 5 V / 2 A; direct charging needs a PPS charger and is untested |
+| QC charging | ⚠️ | 9 V / 2 A, back to 5 V when the charger cannot hold it; not confirmed with every charger |
+| 33 W direct charging (`LN8000`) | ❌ | Needs a PPS charger and is untested |
 | Screen-off sleep | ✅ | −43…−70 mA, 95 ms wake |
 | Low Power Mode | ✅ | Lower CPU and GPU limits, yellow battery |
 | Deep S3 suspend | ⚠️ | PSCI standby, DDR floor, paused sensors and Wi-Fi power save while dark; overnight drain not measured yet |
@@ -54,6 +55,7 @@ iPadOS 18.6.2 (`22G100`) on the Xiaomi Pad 5. ✅ works · ⚠️ works in part 
 | Brightness & auto-brightness | ✅ | `tcs3701` ALS |
 | Adreno 640 Metal (`HakiosMetal`) | ✅ | UBWC, shader cache |
 | Screenshots | ✅ | Saved to Photos |
+| Screen recording | ✅ | Add it in Control Center. H.264 on the hardware encoder, saved to Photos |
 | Auto-rotation | ✅ | All 4 orientations |
 | Night Shift | ✅ | Hardware DSPP PCC |
 | AirPlay / Sidecar | ❌ | Needs AWDL / Continuity |
