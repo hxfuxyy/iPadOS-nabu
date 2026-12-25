@@ -1031,6 +1031,33 @@ configure_file_indexer(void)
 	}
 }
 
+/* Settings of ours that a data volume made by an older image has not got, or has with other values. */
+static void
+refresh_var_files(void)
+{
+	static const struct {
+		const char *source, *path, *pending;
+		int owner;
+	} files[] = {
+		{ "/var/preferences/FeatureFlags/Domain/ReplayKit.plist", VAR_MOUNT "/preferences/FeatureFlags/Domain/ReplayKit.plist",
+		  VAR_MOUNT "/preferences/FeatureFlags/Domain/ReplayKit.plist.hakios-new", 0 },
+		{ "/var/mobile/Library/Preferences/com.apple.coremedia.plist",
+		  VAR_MOUNT "/mobile/Library/Preferences/com.apple.coremedia.plist",
+		  VAR_MOUNT "/mobile/Library/Preferences/com.apple.coremedia.plist.hakios-new", 501 },
+	};
+
+	if (var_hfs_diagnostics) {
+		return;
+	}
+	for (unsigned i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+		if (!copy_file(in_image(files[i].source), files[i].pending, 0644, files[i].owner, files[i].owner) ||
+		    rename(files[i].pending, files[i].path) != 0) {
+			printf("init: %s: %s\n", files[i].path, strerror(errno));
+			unlink(files[i].pending);
+		}
+	}
+}
+
 static void
 prepare_hakios_log_dir(void)
 {
@@ -1753,6 +1780,7 @@ main(int argc, char **argv, char **envp)
 	prepare_jb();
 	prepare_local_documents();
 	configure_file_indexer();
+	refresh_var_files();
 	prepare_hakios_log_dir();
 	configure_glass();
 	test_files();
