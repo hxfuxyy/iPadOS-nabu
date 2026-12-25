@@ -2737,7 +2737,7 @@ venus_enc_configure(struct venus *v, uint32_t session, const struct venus_decode
 		const struct venus_hfi_buf_count counts = venus_buffer_count_actual(session, type, count);
 		const struct venus_hfi_buf_size size = venus_buffer_size_actual(session, type,
 		    plan->buffer[first].size);
-		if (!venus_send(v, counts.words) || !venus_send(v, size.words)) {
+		if (!venus_send(v, counts.words) || (type == VENUS_BUFFER_OUTPUT && !venus_send(v, size.words))) {
 			return false;
 		}
 		first += count;
@@ -2907,7 +2907,8 @@ venus_enc_create(struct venus_slot *slot, struct venus_enc_params *params, int c
 	} else if (params->profile == VENUS_ENC_PROFILE_MAIN) {
 		hfi_profile = VENUS_H264_PROFILE_MAIN;
 	}
-	uint32_t hfi_rc = params->rc_mode == VENUS_ENC_RC_CBR ? VENUS_RC_CBR_CFR : VENUS_RC_VBR_CFR;
+	/* a variable bitrate looks ahead with the CVP block, which cannot reach the memory here: the firmware stops */
+	const uint32_t hfi_rc = VENUS_RC_CBR_CFR;
 	uint32_t keyint = params->keyframe_interval ? params->keyframe_interval : fps;
 
 	hakios_say("venus: enc create slot %u H.264 %ux%u @%ufps %ubps\n",
@@ -2934,14 +2935,16 @@ venus_enc_create(struct venus_slot *slot, struct venus_enc_params *params, int c
 
 	const struct venus_h264_enc_config cfg = venus_h264_enc_config(s->session_id,
 	    s->width, s->height, fps, bitrate, hfi_profile, keyint, hfi_rc);
-	const uint32_t work_mode[] = { 24, VENUS_SESSION_SET_PROPERTY, s->session_id, 1, VENUS_WORK_MODE, 1 };
+	const uint32_t work_mode[] = { 24, VENUS_SESSION_SET_PROPERTY, s->session_id, 1, VENUS_WORK_MODE, 2 };
+	const uint32_t work_route[] = { 24, VENUS_SESSION_SET_PROPERTY, s->session_id, 1, VENUS_WORK_ROUTE, 2 };
+	const uint32_t cores[] = { 24, VENUS_SESSION_SET_PROPERTY, s->session_id, 1, VENUS_VIDEOCORES_USAGE, 1 };
 	const uint32_t requirements[] = { 20, VENUS_SESSION_GET_PROPERTY, s->session_id, 1, VENUS_BUFFER_REQUIREMENTS };
-	bool ok = venus_send(&venus_hw, work_mode) && venus_send(&venus_hw, cfg.input_size) &&
+	bool ok = venus_send(&venus_hw, work_mode) && venus_send(&venus_hw, work_route) && venus_send(&venus_hw, cores) &&
+	    venus_send(&venus_hw, cfg.input_size) &&
 	    venus_send(&venus_hw, cfg.output_size) && venus_send(&venus_hw, cfg.input_format) &&
 	    venus_send(&venus_hw, cfg.input_planes) && venus_send(&venus_hw, cfg.framerate) &&
 	    venus_send(&venus_hw, cfg.profile_level) && venus_send(&venus_hw, cfg.rate_control) &&
-	    venus_send(&venus_hw, cfg.bitrate) && venus_send(&venus_hw, cfg.max_bitrate) &&
-	    venus_send(&venus_hw, cfg.intra_period) &&
+	    venus_send(&venus_hw, cfg.bitrate) && venus_send(&venus_hw, cfg.intra_period) &&
 	    venus_send(&venus_hw, cfg.idr_period) && venus_send(&venus_hw, cfg.seq_hdr) &&
 	    venus_send(&venus_hw, cfg.entropy) && venus_send(&venus_hw, requirements);
 	n = ok ? venus_receive(&venus_hw, VENUS_SESSION_PROPERTY_INFO, s->session_id, venus_hw_packet) : -1;
@@ -2954,6 +2957,11 @@ venus_enc_create(struct venus_slot *slot, struct venus_enc_params *params, int c
 	if (!venus_plan_encode(&s->plan, venus_hw_packet, (unsigned)n, s->session_id,
 	    PAGE_SIZE, s->width, s->height)) {
 		hakios_say("venus: enc buffer plan failed (%d words)\n", n);
+		for (int at = VENUS_BUFREQ_HEADER_WORDS; at + VENUS_BUFREQ_WORDS <= n; at += VENUS_BUFREQ_WORDS) {
+			hakios_say("venus: enc buffer %#x size %u hold %u min %u actual %u align %u\n", venus_hw_packet[at],
+			    venus_hw_packet[at + 1], venus_hw_packet[at + 3], venus_hw_packet[at + 4], venus_hw_packet[at + 5],
+			    venus_hw_packet[at + 7]);
+		}
 		venus_enc_teardown(slot);
 		return EIO;
 	}

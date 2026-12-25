@@ -504,7 +504,10 @@ venus_plan_encode(struct venus_decode_plan *plan, const uint32_t *p, unsigned wo
 	const uint32_t *req[VENUS_BUFFER_EXTRADATA_INPUT + 1] = { 0 };
 	for (unsigned i = VENUS_BUFREQ_HEADER_WORDS; i < words; i += VENUS_BUFREQ_WORDS) {
 		uint32_t type = venus_buffer_type(p[i]);
-		if (type == 0 || type == 9 || type > VENUS_BUFFER_EXTRADATA_INPUT) {
+		if (type == VENUS_BUFFER_RECON) {
+			continue;
+		}
+		if (type == 0 || type > VENUS_BUFFER_EXTRADATA_INPUT) {
 			if (p[i + 1] && p[i + 5]) {
 				return false;
 			}
@@ -576,8 +579,8 @@ venus_enc_empty_buffer(uint32_t session, const struct venus_decode_buffer *b, ui
     uint64_t pts, uint32_t flags, uint32_t tag)
 {
 	return (struct venus_hfi_enc_etb) { { 64, VENUS_SESSION_EMPTY_BUFFER,
-	    session, 0, (uint32_t)(pts >> 32), (uint32_t)pts, flags, 0, 0, 0,
-	    b->size, bytes, tag, b->iova, b->extra_iova, 0 } };
+	    session, 0, (uint32_t)(pts >> 32), (uint32_t)pts, flags, 0, 0,
+	    b->size, bytes, 0, tag, b->iova, b->extra_iova, 0 } };
 }
 
 static inline int
