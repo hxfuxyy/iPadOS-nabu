@@ -418,6 +418,7 @@ try:
 except (OSError, KeyError, ValueError):
     major = 26                      # (the version cannot be read: as it always was)
 flags = {'MobileTimerFlags': {'core_data': {'Enabled': major >= 27}}}
+flags['ReplayKit'] = {'recordingHEVC': {'Enabled': False}}
 for domain, features in flags.items():
     with (tree / f'var/preferences/FeatureFlags/Domain/{domain}.plist').open('wb') as f:
         plistlib.dump(features, f)
@@ -443,7 +444,7 @@ echo "/hakios/lib/libhakios-animations.dylib SpringBoard" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-brightness.dylib SpringBoard backboardd Preferences" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-capture.dylib cameracaptured" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-camapp.dylib Camera" >> $T/etc/inject.conf
-echo "/hakios/lib/libhakios-venus-vt.dylib videocodecd mediaserverd cameracaptured" >> "$T/etc/inject.conf"
+echo "/hakios/lib/libhakios-venus-vt.dylib videocodecd mediaserverd cameracaptured mediaplaybackd replayd" >> "$T/etc/inject.conf"
 if [ -n "${STOREFRONT:-}" ]; then
 	if [ -n "${STORE_FROM_VAR:-}" ]; then
 		mkdir -p $T/var/hakios
