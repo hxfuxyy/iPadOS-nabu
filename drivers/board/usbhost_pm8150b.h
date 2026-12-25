@@ -317,6 +317,14 @@ smb5_pd_fixed_plan(unsigned pd_mv, unsigned pd_ma, uint8_t temp_status, uint8_t 
 	return plan;
 }
 
+/* what the detection says when the tablet's own USB pull-up was on the data lines */
+static inline bool
+smb5_type_doubtful(uint8_t status, uint8_t result)
+{
+	return (status & SMB5_APSD_DONE) && (result & (SMB5_APSD_OCP | SMB5_APSD_FLOAT)) &&
+	    !(result & (SMB5_APSD_SDP | SMB5_APSD_CDP | SMB5_APSD_FAST_MASK));
+}
+
 static inline bool
 smb5_qc_eligible(uint8_t status, uint8_t result)
 {
