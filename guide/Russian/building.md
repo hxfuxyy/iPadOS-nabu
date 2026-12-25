@@ -33,7 +33,8 @@ sudo pacman -S --needed base-devel clang llvm lld python python-pip meson ninja 
 
 ```sh
 sudo apt update
-sudo apt install build-essential clang-19 llvm-19 lld-19 python3 python3-venv python3-pip meson ninja-build p7zip-full adb fastboot libssl-dev git curl unzip zip zstd nasm acpica-tools device-tree-compiler cmake flex bison gawk autoconf automake texinfo libuuid1 uuid-dev zlib1g-dev cpio
+curl -fsSL https://apt.llvm.org/llvm.sh | sudo bash -s -- 23
+sudo apt install build-essential clang-23 llvm-23 lld-23 python3 python3-venv python3-pip meson ninja-build p7zip-full adb fastboot libssl-dev git curl unzip zip zstd nasm acpica-tools device-tree-compiler cmake flex bison gawk autoconf automake texinfo libuuid1 uuid-dev zlib1g-dev cpio
 ```
 
 **Fedora**
@@ -80,7 +81,7 @@ export THEOS=$PWD/.hakios/theos
 export IOS=$PWD/.hakios/ios
 export XNU_SRC=$PWD/.hakios/xnu
 export TOUCH_FW=$PWD/firmware/nabu/novatek_nt36523_k82_fw01.bin
-export XNU_CLANG_DIR=$(ls -d /usr/lib/llvm-19/bin 2>/dev/null || dirname "$(command -v clang)")
+export XNU_CLANG_DIR=$(ls -d /usr/lib/llvm-23/bin 2>/dev/null || dirname "$(command -v clang)")
 export PATH=$PWD/.hakios/bin:$XNU_CLANG_DIR:$PATH
 export TOOLCHAIN=cctools HAKIOS_LOCAL_BUILD=1 JB=1
 ```
