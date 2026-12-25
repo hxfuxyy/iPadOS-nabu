@@ -51,7 +51,9 @@ enum {
 	VENUS_PROFILE_LEVEL_CURRENT = 0x1005,
 	VENUS_NAL_STREAM_FORMAT_SELECT = 0x100b,
 	VENUS_WORK_MODE = 0x1015,
+	VENUS_WORK_ROUTE = 0x1017,
 	VENUS_FRAME_RATE = 0x2001,
+	VENUS_VIDEOCORES_USAGE = 0x2002,
 	VENUS_VDEC_MULTI_STREAM = 0x1003001,
 	VENUS_VDEC_PIXEL_BITDEPTH = 0x1003007,
 	VENUS_VDEC_PIC_STRUCT = 0x1003009,
@@ -66,7 +68,6 @@ enum {
 	VENUS_VENC_IDR_PERIOD = 0x2006002,
 	VENUS_VENC_INTRA_PERIOD = 0x2006003,
 	VENUS_VENC_REQUEST_SYNC_FRAME = 0x2006004,
-	VENUS_VENC_MAX_BITRATE = 0x2006007,
 	VENUS_VENC_SYNC_FRAME_SEQUENCE_HEADER = 0x2006008,
 	VENUS_BITDEPTH_8 = 0,
 	VENUS_BUFFER_COUNT_ACTUAL = 0x201001,
@@ -114,6 +115,7 @@ enum {
 	VENUS_BUFFER_SCRATCH = 6,
 	VENUS_BUFFER_SCRATCH_1 = 7,
 	VENUS_BUFFER_SCRATCH_2 = 8,
+	VENUS_BUFFER_RECON = 9,
 	VENUS_BUFFER_EXTRADATA_OUTPUT = 0xa,
 	VENUS_BUFFER_EXTRADATA_OUTPUT2 = 0xb,
 	VENUS_BUFFER_EXTRADATA_INPUT = 0xc,
@@ -156,7 +158,7 @@ struct venus_h264_enc_config {
 	uint32_t input_size[8], output_size[8];
 	uint32_t input_format[7], input_planes[15];
 	uint32_t framerate[7], profile_level[7];
-	uint32_t rate_control[6], bitrate[7], max_bitrate[7];
+	uint32_t rate_control[6], bitrate[7];
 	uint32_t intra_period[7], idr_period[6];
 	uint32_t seq_hdr[6], entropy[7];
 };
@@ -290,9 +292,6 @@ venus_h264_enc_config(uint32_t session, uint32_t width, uint32_t height, uint32_
 	    profile == VENUS_H264_PROFILE_CONSTRAINED_BASE;
 	uint32_t entropy_mode = baseline ? VENUS_H264_ENTROPY_CAVLC : VENUS_H264_ENTROPY_CABAC;
 	uint32_t cabac_model = baseline ? 0u : VENUS_H264_CABAC_MODEL_0;
-	bool cbr = rc_mode == VENUS_RC_CBR_CFR || rc_mode == VENUS_RC_CBR_VFR;
-	uint32_t max_bitrate = cbr ? bitrate :
-	    (bitrate <= 66666666u ? bitrate + bitrate / 2u : 100000000u);
 
 	return (struct venus_h264_enc_config) {
 		.input_size = { 32, VENUS_SESSION_SET_PROPERTY, session, 1,
@@ -313,8 +312,6 @@ venus_h264_enc_config(uint32_t session, uint32_t width, uint32_t height, uint32_
 		    VENUS_VENC_RATE_CONTROL, rc_mode },
 		.bitrate = { 28, VENUS_SESSION_SET_PROPERTY, session, 1,
 		    VENUS_VENC_TARGET_BITRATE, bitrate, 0 },
-		.max_bitrate = { 28, VENUS_SESSION_SET_PROPERTY, session, 1,
-		    VENUS_VENC_MAX_BITRATE, max_bitrate, 0 },
 		.intra_period = { 28, VENUS_SESSION_SET_PROPERTY, session, 1,
 		    VENUS_VENC_INTRA_PERIOD, pframes, 0 },
 		.idr_period = { 24, VENUS_SESSION_SET_PROPERTY, session, 1,

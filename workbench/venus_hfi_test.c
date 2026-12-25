@@ -471,7 +471,6 @@ test_h264_encode_hfi_and_buffers(void)
 	const uint32_t exp_pl[] = { 28, 0x11001, 11, 1, 0x1005, 4, 0x800 };
 	const uint32_t exp_rc[] = { 24, 0x11001, 11, 1, 0x2005004, 0x1000005 };
 	const uint32_t exp_br[] = { 28, 0x11001, 11, 1, 0x2006001, 8000000, 0 };
-	const uint32_t exp_max_br[] = { 28, 0x11001, 11, 1, 0x2006007, 8000000, 0 };
 	const uint32_t exp_intra[] = { 28, 0x11001, 11, 1, 0x2006003, 59, 0 };
 	const uint32_t exp_idr[] = { 24, 0x11001, 11, 1, 0x2006002, 1 };
 	const uint32_t exp_seq[] = { 24, 0x11001, 11, 1, 0x2006008, 1 };
@@ -484,7 +483,6 @@ test_h264_encode_hfi_and_buffers(void)
 	assert(memcmp(cfg.profile_level, exp_pl, sizeof(exp_pl)) == 0);
 	assert(memcmp(cfg.rate_control, exp_rc, sizeof(exp_rc)) == 0);
 	assert(memcmp(cfg.bitrate, exp_br, sizeof(exp_br)) == 0);
-	assert(memcmp(cfg.max_bitrate, exp_max_br, sizeof(exp_max_br)) == 0);
 	assert(memcmp(cfg.intra_period, exp_intra, sizeof(exp_intra)) == 0);
 	assert(memcmp(cfg.idr_period, exp_idr, sizeof(exp_idr)) == 0);
 	assert(memcmp(cfg.seq_hdr, exp_seq, sizeof(exp_seq)) == 0);
@@ -496,7 +494,6 @@ test_h264_encode_hfi_and_buffers(void)
 	assert(memcmp(base_cfg.entropy, exp_cavlc, sizeof(exp_cavlc)) == 0);
 	assert(base_cfg.framerate[6] == (30u << 16));
 	assert(base_cfg.bitrate[5] == 4000000u);
-	assert(base_cfg.max_bitrate[5] == 6000000u);
 	assert(base_cfg.profile_level[6] == VENUS_H264_LEVEL_31);
 	assert(base_cfg.rate_control[5] == VENUS_RC_VBR_CFR);
 
@@ -540,8 +537,8 @@ test_h264_encode_hfi_and_buffers(void)
 	const struct venus_hfi_enc_etb etb = venus_enc_empty_buffer(11, &plan.buffer[0],
 	    venus_nv12_frame_bytes(1920, 1080), pts, VENUS_FLAG_EOS, 99);
 	const uint32_t exp_etb[] = {
-		64, 0x211004, 11, 0, 3, 0x87654321u, VENUS_FLAG_EOS, 0, 0, 0,
-		plan.buffer[0].size, venus_nv12_frame_bytes(1920, 1080), 99,
+		64, 0x211004, 11, 0, 3, 0x87654321u, VENUS_FLAG_EOS, 0, 0,
+		plan.buffer[0].size, venus_nv12_frame_bytes(1920, 1080), 0, 99,
 		plan.buffer[0].iova, 0, 0
 	};
 	assert(memcmp(etb.words, exp_etb, sizeof(exp_etb)) == 0);
