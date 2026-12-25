@@ -15,8 +15,6 @@
 typedef void (*transition_fn)(id, SEL, long long, double, id);
 typedef void (*complete_fn)(id, SEL, long long, id);
 
-typedef double (*timeout_fn)(id, SEL, double);
-
 typedef CFStringRef (*mode_name_fn)(long long);
 
 extern id objc_retain(id value);
@@ -26,7 +24,6 @@ static transition_fn original_transition;
 static mode_name_fn mode_name;
 static bool trace;
 static int trace_fd = -1;
-static timeout_fn original_timeout;
 static SEL complete_sel;
 static dispatch_queue_t completion_queue;
 
@@ -158,30 +155,6 @@ mode_name_init(void)
 	}
 }
 
-static double
-timeout(id self, SEL selector, double base)
-{
-	double t = original_timeout(self, selector, base);
-
-	return t > 0 ? t + 24 * 60 * 60 : t;
-}
-
-static void
-idle_timer_init(void)
-{
-	Class timer = objc_getClass("SBBacklightIdleTimer");
-	Method m = timer ? class_getInstanceMethod(timer, sel_registerName("_effectiveTimeoutForBaseTimeout:")) : NULL;
-	char types[32] = "?", line[160];
-
-	if (m == NULL || !types_of(m, types, sizeof(types)) || strcmp(types, "d@:d") != 0) {
-		snprintf(line, sizeof(line), "hakios: SpringBoard: no -[SBBacklightIdleTimer _effectiveTimeoutForBaseTimeout:] (%s); idle timer left alone\n", types);
-		say(line);
-		return;
-	}
-	original_timeout = (timeout_fn)method_setImplementation(m, (IMP)timeout);
-	say("hakios: SpringBoard: the idle timer dims and sleeps a day later\n");
-}
-
 __attribute__((constructor)) static void
 backlight_init(void)
 {
@@ -192,7 +165,6 @@ backlight_init(void)
 	char types[32] = "?", done_types[32] = "?", line[256];
 
 	mode_name_init();
-	idle_timer_init();
 	complete_sel = sel_registerName("didCompleteTransitionToDisplayMode:withError:");
 	done = interface ? class_getInstanceMethod(interface, complete_sel) : NULL;
 	if (m == NULL || done == NULL) {
