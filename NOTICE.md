@@ -35,7 +35,7 @@ The Qualcomm Bluetooth driver follows the EDL wire protocol and register definit
 From [ios-hyper](https://github.com/melvincarroz/ios-hyper) (melvincarroz), HakiOS's port to the Xiaomi 17 Pro Max, under
 APSL-2.0: `components/power/sb_lowpower.c` (Low Power Mode) and `components/passcode/passcode.m` (the screen lock's passcode,
 which follows FakePass by alexia, MIT), `components/storage/storage_sizes.c`
-(iPad Storage, found by [iDroid](https://github.com/tiann/iDroid)), `components/bluetooth/sb_bluetooth.c` and
+(iPad Storage, found by [iDroid](https://github.com/tiann/iDroid)), `components/bluetooth/sb_bluetooth.c`, `components/photos/photos_save.c` (screen recordings into Photos) and
 `components/faceunlock/` (unlocking with the front camera). `drivers/board/thermal.c` takes the sysctl `kern.hakios.low_power` from it.
 
 ## Device firmware
