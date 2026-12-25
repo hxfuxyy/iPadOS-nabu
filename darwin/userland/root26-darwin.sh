@@ -29,9 +29,14 @@ if [ "$BOARD" = nabu ] && { [ ! -f "$OBJ/libhakios-bt-address.dylib" ] || [ ! -f
 	exit 1
 fi
 
-if [ "$APPLE_ID" = 1 ] && [ "$HAKIOS_STAGE" != compile ]; then
-	for f in "$OBJ/libhakios-appleauth.dylib" "$OBJ"/system-extra/usr/local/libexec/unixnu-{anisetted,sapd}; do
-		[ -f "$f" ] || { echo "root26-darwin.sh: no $f: components/apple-id/unixnu/build.sh first, or APPLE_ID=0" >&2; exit 1; }
+if [ "$HAKIOS_STAGE" != compile ]; then
+	case $APPLE_ID in
+	1) apple_id_files=("$OBJ"/libhakios-{iauth,appleauth}.dylib "$OBJ"/apple-id/hakios-{anisetted,nacd}); apple_id_build=iauth ;;
+	unixnu) apple_id_files=("$OBJ/libhakios-appleauth.dylib" "$OBJ"/system-extra/usr/local/libexec/unixnu-{anisetted,sapd}); apple_id_build=unixnu ;;
+	*) apple_id_files=() ;;
+	esac
+	for f in "${apple_id_files[@]}"; do
+		[ -f "$f" ] || { echo "root26-darwin.sh: no $f: components/apple-id/$apple_id_build/build.sh first, or APPLE_ID=0" >&2; exit 1; }
 	done
 fi
 
@@ -323,6 +328,13 @@ cat > "$J/com.hakios.usbnet.plist" <<'EOF'
 </dict></plist>
 EOF
 if [ "$APPLE_ID" = 1 ]; then
+	cp "$RN/../components/apple-id/iauth"/com.hakios.{anisetted,nacd}.plist "$J/"
+	install -m 755 "$OBJ"/apple-id/hakios-{anisetted,nacd} "$T/bin/"
+	if [ -f "$OBJ/apple-id/AppleAccount_26A434" ]; then
+		mkdir -p "$T/share/apple-id"
+		install -m 644 "$OBJ/apple-id/AppleAccount_26A434" "$T/share/apple-id/"
+	fi
+elif [ "$APPLE_ID" = unixnu ]; then
 	cp "$RN/../components/apple-id/unixnu/anisetted/com.hakios.anisetted.plist" "$RN/../components/apple-id/unixnu/sapd/com.hakios.sapd.plist" "$J/"
 fi
 ENT=$(mktemp)
@@ -458,7 +470,11 @@ echo "/hakios/lib/libhakios-capture.dylib cameracaptured" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-camapp.dylib Camera" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-venus-vt.dylib videocodecd mediaserverd cameracaptured mediaplaybackd replayd" >> "$T/etc/inject.conf"
 if [ "$APPLE_ID" = 1 ]; then
-	echo "/hakios/lib/libhakios-appleauth.dylib mobileactivationd akd accountsd appleaccountd Preferences ind familycircled cdpd cloudd bird cloudphotod photolibraryd dataaccessd calaccessd com.apple.sbd ProtectedCloudKeySyncing ckdiscretionaryd fileproviderd identityservicesd apsd Passwords appstored itunesstored amsaccountsd amsengagementd storekitd jetpackassetd itunescloudd amsondevicestoraged adprivacyd promotedcontentd absd passd" >> "$T/etc/inject.conf"
+	# iauth where somebody signs in, buys and downloads; unixnu's guards in the daemons that iauth leaves alone
+	echo "/hakios/lib/libhakios-iauth.dylib mobileactivationd akd accountsd appleaccountd Preferences ind familycircled cdpd identityservicesd AppStore appstored itunesstored amsaccountsd amsengagementd storekitd jetpackassetd" >> "$T/etc/inject.conf"
+	echo "/hakios/lib/libhakios-appleauth.dylib cloudd apsd bird cloudphotod photolibraryd dataaccessd calaccessd com.apple.sbd ProtectedCloudKeySyncing ckdiscretionaryd fileproviderd Passwords itunescloudd amsondevicestoraged adprivacyd promotedcontentd absd passd" >> "$T/etc/inject.conf"
+elif [ "$APPLE_ID" = unixnu ]; then
+	echo "/hakios/lib/libhakios-appleauth.dylib mobileactivationd akd accountsd appleaccountd Preferences ind familycircled cdpd cloudd bird cloudphotod photolibraryd dataaccessd calaccessd com.apple.sbd ProtectedCloudKeySyncing ckdiscretionaryd fileproviderd identityservicesd apsd Passwords AppStore appstored itunesstored amsaccountsd amsengagementd storekitd jetpackassetd itunescloudd amsondevicestoraged adprivacyd promotedcontentd absd passd" >> "$T/etc/inject.conf"
 elif [ -n "${STOREFRONT:-}" ]; then
 	if [ -n "${STORE_FROM_VAR:-}" ]; then
 		mkdir -p $T/var/hakios
@@ -476,7 +492,7 @@ elif [ -n "${STOREFRONT:-}" ]; then
 		printf 'f\t644\t0\t0\t/private/var/hakios-store.conf\t/var/hakios-store.conf\n' >> $T/etc/var.skel
 	fi
 fi
-if [ "$APPLE_ID" != 1 ] && [ "${SIGNIN:-1}" = 1 ]; then
+if [ "$APPLE_ID" = 0 ] && [ "${SIGNIN:-1}" = 1 ]; then
 	echo "/hakios/lib/libhakios-kc.dylib akd accountsd" >> $T/etc/inject.conf
 fi
 python3 - "$T/etc/inject.conf" "${DARWIN_FW:-$IOS}/rootfs" <<'PY'

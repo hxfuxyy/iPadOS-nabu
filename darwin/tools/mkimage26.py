@@ -526,9 +526,9 @@ def face_models():
     print(f'mkimage26: face unlock, {added} models added to Vision.framework')
 
 def system_extra():
-    """$OBJ/system-extra (components/apple-id/unixnu/build.sh) over the image's root, files with their modes. APPLE_ID=0: not."""
+    """$OBJ/system-extra (components/apple-id/unixnu/build.sh) over the image's root, files with their modes. Only with APPLE_ID=unixnu."""
     src = os.path.join(OBJ, 'system-extra')
-    if os.environ.get('APPLE_ID', '1') != '1' or not os.path.isdir(src):
+    if os.environ.get('APPLE_ID', '1') != 'unixnu' or not os.path.isdir(src):
         return
     files = 0
     for d, _, names in os.walk(src):

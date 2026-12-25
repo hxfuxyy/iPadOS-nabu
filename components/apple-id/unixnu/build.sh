@@ -55,6 +55,7 @@ ARM64E_CXX=("xnu-clang++" "${ARM64E[@]:1}")
 	-o "$OBJ/libhakios-appleauth.dylib" "$HERE/compat/AppleAuthStoreCompat.mm" "$HERE/shim/libnetwork.tbd"
 pacstrip_file "$OBJ/libhakios-appleauth.dylib"
 "$LDID" -S "$OBJ/libhakios-appleauth.dylib"
+[ "${APPLE_ID_LIBRARY_ONLY:-0}" != 1 ] || exit 0
 
 # --- unixnu-anisetted: apple-auth and Mbed TLS ---
 AA=$CACHE/apple-auth
