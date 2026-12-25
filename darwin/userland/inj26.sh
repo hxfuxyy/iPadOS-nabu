@@ -87,7 +87,7 @@ fi
 $DYN -dynamiclib -install_name /hakios/lib/libhakios.dylib -framework CoreFoundation -framework IOKit -lobjc -o "$O/libhakios.dylib" "$O/src/inject.c"
 "$RN/../tools/boards.py" gen --out "$O/boards" > /dev/null
 $DYN -DHAKIOS_TWEAKS_EXEC_INJECT -DHAKIOS_POSTER_SWITCHER=1 -dynamiclib -install_name /hakios/lib/libhakios-sb.dylib -framework CoreFoundation -framework IOKit -lobjc -o "$O/libhakios-sb.dylib" "$O/src/inject_sb.c" -I"$O/boards" "$RN/../components/statusbar/inject_statusbar.c" \
-	-fblocks "$RN/../components/power/sb_lowpower.c" "$RN/../components/bluetooth/sb_bluetooth.c"
+	-fblocks "$RN/../components/power/sb_lowpower.c" "$RN/../components/bluetooth/sb_bluetooth.c" "$RN/../components/photos/networks_on_cpu.c"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-storage.dylib -o "$O/libhakios-storage.dylib" "$RN/../components/storage/storage_sizes.c"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-photos.dylib -lobjc -o "$O/libhakios-photos.dylib" "$RN/../components/photos/photos_save.c"
 $DYN -fobjc-arc -fblocks -dynamiclib -install_name /hakios/lib/libhakios-passcode.dylib -framework Foundation -lobjc \
