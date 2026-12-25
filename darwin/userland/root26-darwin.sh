@@ -435,6 +435,7 @@ echo "/hakios/lib/libhakios-poster.dylib PosterBoard" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-wallpaper.dylib CollectionsPoster" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-backlight.dylib SpringBoard" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-storage.dylib spaceattributiond" >> $T/etc/inject.conf
+echo "/hakios/lib/libhakios-photos.dylib assetsd" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-passcode.dylib SpringBoard Preferences" >> $T/etc/inject.conf
 [ -z "${FACE_MODELS:-}" ] || echo "/hakios/lib/libhakios-faceunlock.dylib SpringBoard Preferences" >> $T/etc/inject.conf
 echo "/hakios/lib/libhakios-fullscreen.dylib SpringBoard" >> $T/etc/inject.conf
