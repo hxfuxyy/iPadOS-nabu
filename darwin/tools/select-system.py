@@ -60,7 +60,10 @@ SKIP_APP_EXT = ('.mov', '.mp4', '.m4a', '.caf', '.wav', '.heic', '.aiff', '.meta
 MAX_ASSET_CATALOG = 4 << 20
 MAX_FONT = 25 << 20
 TRIMMED_FONTS = ('System/Library/Fonts/CoreAddition/AppleColorEmoji-160px.ttc',
-                 'System/Library/Fonts/LanguageSupport/PingFang.ttc')
+                 'System/Library/Fonts/LanguageSupport/PingFang.ttc',
+                 # 26/27: the Chinese UI font left Fonts/LanguageSupport for FontServices' CorePrivate
+                 # (PingFangUI.ttc, 61 MB, over SMALL), and without it every Han glyph is a tofu box
+                 'System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc')
 MAX_STRING_TABLE = 16 << 20
 STAGED_APPS = 'private/var/staged_system_apps/'
 ALL_PICTURES = ('System/Library/PrivateFrameworks/ProgressUI.framework/',)
@@ -118,6 +121,8 @@ FACE_MODELS = re.compile(r'System/Library/Frameworks/Vision\.framework/(anodv[45
     if os.environ.get('FACE_MODELS') else None
 
 def wanted_file(path, size):
+    if path in TRIMMED_FONTS:
+        return True
     if path.endswith('.hwx'):
         return False
     if FACE_MODELS and FACE_MODELS.match(path):
@@ -132,7 +137,7 @@ def wanted_file(path, size):
     if path.startswith(SKIP_PREFIX):
         return False
     if path.startswith('System/Library/Fonts/'):
-        return size <= MAX_FONT or path in TRIMMED_FONTS
+        return size <= MAX_FONT
     if path.startswith(ALL_PICTURES) and path.lower().endswith('.png'):
         return True
     if path.startswith(('usr/libexec/', 'usr/sbin/')):
