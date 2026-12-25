@@ -4160,6 +4160,31 @@ gpu_dcvs_ceiling(void)
 	return down >= top - 1 ? 1 : top - down;
 }
 
+#ifdef HAKIOS_MMIO_TEST
+extern bool hakios_touch_recent(void) __attribute__((weak));
+#else
+extern bool hakios_touch_recent(void);
+#endif
+
+static bool
+gpu_dcvs_hurried(void)
+{
+#ifdef HAKIOS_MMIO_TEST
+	return hakios_touch_recent == NULL || hakios_touch_recent();
+#else
+	return hakios_touch_recent();
+#endif
+}
+
+/* after a pause: at once at the top for a hand on the screen, else where the last frames were */
+static uint32_t
+gpu_dcvs_restart_level(void)
+{
+	const uint32_t ceiling = gpu_dcvs_ceiling();
+
+	return gpu_dcvs_hurried() || gpu_dcvs_level == 0 ? ceiling : MIN(gpu_dcvs_level, ceiling);
+}
+
 static void
 gpu_dcvs_retune(void)
 {
@@ -4185,7 +4210,8 @@ gpu_dcvs_retune(void)
 		speeds_khz[i] = gpu_profile->speeds[i].khz;
 	}
 	uint32_t level = adreno_dcvs_next_level(gpu_dcvs_level, ceiling, speeds_khz,
-	    elapsed_ns, gpu_dcvs_busy, gpu_dcvs_peak, &gpu_dcvs_down_windows, &reset);
+	    elapsed_ns, gpu_dcvs_busy, gpu_dcvs_peak, gpu_dcvs_hurried() ? ADRENO_DCVS_FRAME_NS : ADRENO_DCVS_CALM_FRAME_NS,
+	    &gpu_dcvs_down_windows, &reset);
 	if (reset) {
 		gpu_dcvs_window_at = now;
 		gpu_dcvs_busy = 0;
@@ -4292,7 +4318,7 @@ hakios_gpu_submit_as(const uint64_t *addresses, const uint32_t *words, uint32_t 
 	bool rearm = gpu_dcvs_boost_needed;
 	if (rearm) {
 		if (gpu_dcvs) {
-			gpu_dcvs_level = gpu_dcvs_ceiling();
+			gpu_dcvs_level = gpu_dcvs_restart_level();
 			gpu_dcvs_vote(gpu_dcvs_level);
 			gpu_dcvs_window_at = 0;
 			gpu_dcvs_down_windows = 0;
