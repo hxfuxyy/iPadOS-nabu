@@ -26,6 +26,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <string>
+#include <netdb.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -1353,6 +1354,85 @@ void on_sig(int) { g_stop.store(true); }
 
 }  // namespace
 
+// HakiOS: the tablet has no RTC, so the clock starts at the image's build-time epoch and is
+// minutes behind real time. Anisette OTP is time-based, so GSA rejects it and the sign-in loops
+// on resync. anisetted runs as root, so it sets the whole system's clock from a network Date
+// header at startup. It MUST use HTTPS to a real Apple host: a captive portal / router can
+// intercept plain HTTP (e.g. captive.apple.com) and hand back a bogus Date. Over TLS the portal
+// has no valid cert, so the fetch either reaches genuine Apple or fails. A clock a few minutes off
+// still passes cert validity (certs last months), so TLS works despite the skew we are fixing.
+static bool clock_date_from_host(const char* host, time_t* out) {
+  @autoreleasepool {
+    NSString* urlStr = [NSString stringWithFormat:@"https://%s/", host];
+    NSURL* url = [NSURL URLWithString:urlStr];
+    if (!url) return false;
+    NSMutableURLRequest* req = [NSMutableURLRequest requestWithURL:url
+                                                      cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                  timeoutInterval:10.0];
+    req.HTTPMethod = @"HEAD";
+    __block NSHTTPURLResponse* httpResp = nil;
+    __block NSError* reqErr = nil;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    NSURLSessionDataTask* task = [shared_https_session()
+        dataTaskWithRequest:req
+          completionHandler:^(NSData*, NSURLResponse* response, NSError* error) {
+            if ([response isKindOfClass:[NSHTTPURLResponse class]]) httpResp = (NSHTTPURLResponse*)response;
+            reqErr = error;
+            dispatch_semaphore_signal(sem);
+          }];
+    [task resume];
+    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12 * NSEC_PER_SEC))) != 0) {
+      [task cancel];
+      return false;
+    }
+    if (reqErr || !httpResp) return false;  // TLS failure (portal) lands here -> rejected
+    NSString* dateStr = httpResp.allHeaderFields[@"Date"];
+    if (![dateStr isKindOfClass:[NSString class]] || dateStr.length == 0) return false;
+    static NSDateFormatter* fmt = nil;
+    if (!fmt) {
+      fmt = [[NSDateFormatter alloc] init];
+      fmt.locale = [[NSLocale alloc] initWithLocaleIdentifier:@"en_US_POSIX"];
+      fmt.timeZone = [NSTimeZone timeZoneWithAbbreviation:@"GMT"];
+      fmt.dateFormat = @"EEE, dd MMM yyyy HH:mm:ss zzz";
+    }
+    NSDate* d = [fmt dateFromString:dateStr];
+    if (!d) return false;
+    time_t t = (time_t)[d timeIntervalSince1970];
+    // Sanity: reject anything implausible (2025-01-01 .. 2035-01-01), belt over the TLS braces.
+    if (t < 1735689600LL || t > 2051222400LL) return false;
+    *out = t;
+    return true;
+  }
+}
+
+static void* clock_sync_thread(void*) {
+  // Genuine Apple HTTPS hosts only (never captive.apple.com, which portals intercept).
+  static const char* const kHosts[] = {"www.apple.com", "gsa.apple.com", "time.apple.com"};
+  for (int attempt = 0; attempt < 40 && !g_stop.load(); ++attempt) {
+    for (const char* host : kHosts) {
+      time_t server = 0;
+      if (clock_date_from_host(host, &server)) {
+        time_t local = time(nullptr);
+        long skew = static_cast<long>(server - local);
+        if (skew > 3 || skew < -3) {
+          struct timeval tv{server, 0};
+          if (settimeofday(&tv, nullptr) == 0) {
+            logf("CLOCK  set from %s over TLS: was %+ld s off, now synced (server=%ld)", host, skew, (long)server);
+          } else {
+            logf("CLOCK  %s gave time (%+ld s off) but settimeofday failed errno=%d", host, skew, errno);
+          }
+        } else {
+          logf("CLOCK  already within %+ld s of %s, no change", skew, host);
+        }
+        return nullptr;
+      }
+    }
+    sleep(3);
+  }
+  logf("CLOCK  could not reach a TLS time host after retries; anisette may fail until the clock is right");
+  return nullptr;
+}
+
 int main(int argc, char** argv) {
   @autoreleasepool {
     signal(SIGPIPE, SIG_IGN);
@@ -1379,6 +1459,11 @@ int main(int argc, char** argv) {
     AuthState state(state_dir);
     state.init();
     g_state = &state;
+
+    if (!test_once) {
+      pthread_t clk;
+      if (pthread_create(&clk, nullptr, clock_sync_thread, nullptr) == 0) pthread_detach(clk);
+    }
 
     if (test_once) {
       std::string err;

@@ -3804,6 +3804,35 @@ static void apply_store_request_flags(id req, NSURL* url) {
   }
 }
 
+// HakiOS: QUIC gets no answer on this port: no HTTP/3 on any session configuration of a store process.
+static void disable_http3_on_config(id cfg) {
+  if (!cfg) return;
+  SEL a = sel_registerName("set_allowsHTTP3:");
+  if ([cfg respondsToSelector:a]) ((void (*)(id, SEL, BOOL))objc_msgSend)(cfg, a, NO);
+  SEL b = sel_registerName("setAllowsHTTP3:");
+  if ([cfg respondsToSelector:b]) ((void (*)(id, SEL, BOOL))objc_msgSend)(cfg, b, NO);
+  SEL c = sel_registerName("setAssumesHTTP3Capable:");
+  if ([cfg respondsToSelector:c]) ((void (*)(id, SEL, BOOL))objc_msgSend)(cfg, c, NO);
+}
+static id (*orig_cfg_default)(id, SEL) = nullptr;
+static id hook_cfg_default(id self, SEL _cmd) {
+  id cfg = orig_cfg_default ? orig_cfg_default(self, _cmd) : nil;
+  disable_http3_on_config(cfg);
+  return cfg;
+}
+static id (*orig_cfg_ephemeral)(id, SEL) = nullptr;
+static id hook_cfg_ephemeral(id self, SEL _cmd) {
+  id cfg = orig_cfg_ephemeral ? orig_cfg_ephemeral(self, _cmd) : nil;
+  disable_http3_on_config(cfg);
+  return cfg;
+}
+static id (*orig_cfg_bg)(id, SEL, id) = nullptr;
+static id hook_cfg_bg(id self, SEL _cmd, id ident) {
+  id cfg = orig_cfg_bg ? orig_cfg_bg(self, _cmd, ident) : nil;
+  disable_http3_on_config(cfg);
+  return cfg;
+}
+
 typedef id (*mreq_init_fn_t)(__attribute__((ns_consumed)) id, SEL, NSURL*, NSURLRequestCachePolicy, NSTimeInterval)
     __attribute__((ns_returns_retained));
 static mreq_init_fn_t orig_mreq_initURL = nullptr;
@@ -4768,6 +4797,9 @@ void install_all_hooks() {
 
   if (g_is_store_proc) {
     added += hook_method("NSPPrivateAccessTokenFetcher", "fetchTokenWithQueue:completionHandler:", false, (IMP)hook_pat_fetch, nullptr);
+    added += hook_method("NSURLSessionConfiguration", "defaultSessionConfiguration", true, (IMP)hook_cfg_default, (IMP*)&orig_cfg_default);
+    added += hook_method("NSURLSessionConfiguration", "ephemeralSessionConfiguration", true, (IMP)hook_cfg_ephemeral, (IMP*)&orig_cfg_ephemeral);
+    added += hook_method("NSURLSessionConfiguration", "backgroundSessionConfigurationWithIdentifier:", true, (IMP)hook_cfg_bg, (IMP*)&orig_cfg_bg);
     // Disable AppSSO & HTTP/3 on amp-api/mzstatic
     added += hook_method("NSMutableURLRequest", "initWithURL:cachePolicy:timeoutInterval:", false, (IMP)hook_mreq_initURL, (IMP*)&orig_mreq_initURL);
     added += hook_method("NSMutableURLRequest", "setURL:", false, (IMP)hook_mreq_setURL, (IMP*)&orig_mreq_setURL);
