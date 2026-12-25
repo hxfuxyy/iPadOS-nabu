@@ -480,7 +480,7 @@ if [[ -f firmware/nabu/modem/image/modem.mdt ]]; then export NABU_MODEM_FW=1; fi
 source_tree() {
 	git ls-tree -r HEAD | grep -vE $'\t(get-hakios\.sh|scripts/hakios-(ui|install|prerequisites|firmware|partition|restore)\.sh|scripts/logs\.sh|darwin/tools/fetch-ipsw\.sh|tools/nabu-gpt\.py|README\.md|NOTICE\.md|guide/|Documentation/|\.github/)'
 }
-key=$( { source_tree; printf '%s\n' "$jb"; find firmware/nabu -type f ! -path '*/uefi/SILICIUM_UEFI.fd' ! -path '*/uefi/BootShim.bin' -print0 | sort -z | xargs -0 -r sha256sum; } | sha256sum)
+key=$( { source_tree; printf '%s\n' "$jb" "clang $prereq_clang"; find firmware/nabu -type f ! -path '*/uefi/SILICIUM_UEFI.fd' ! -path '*/uefi/BootShim.bin' -print0 | sort -z | xargs -0 -r sha256sum; } | sha256sum)
 key=$( { printf '%s\n' "$key"; sha256sum firmware/nabu/uefi/{SILICIUM_UEFI.fd,BootShim.bin}; } | sha256sum)
 
 stage_lines() {
