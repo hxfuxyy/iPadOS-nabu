@@ -78,6 +78,8 @@ hp_original=$hp_backup
 info=$(python3 "$hp_tool" check "$hp_backup/primary.gpt" --backup "$hp_backup/backup.gpt")
 read -r layout hp_sectors <<< "$info"
 [[ $layout == stock ]] || die "expected an original stock GPT backup"
+tail_sectors=$(python3 "$hp_tool" reserved "$hp_backup/primary.gpt" --backup "$hp_backup/backup.gpt")
+[[ $tail_sectors == [35] ]] || die "unexpected size of the backup GPT"
 if ((dry)); then
 	hp_fixture=("$hp_backup/primary.gpt" --backup "$hp_backup/backup.gpt")
 	hp_work=$hp_backup/recovery-readback
@@ -147,7 +149,7 @@ restore_range() {
 			die "writing the GPT backup failed"
 	fi
 }
-restore_range "$hp_backup/backup.gpt" 3 3 "$((hp_sectors - 3))"
+restore_range "$hp_backup/backup.gpt" "$((6 - tail_sectors))" "$tail_sectors" "$((hp_sectors - tail_sectors))"
 restore_range "$hp_backup/primary.gpt" 0 4 0
 verify_gpt() {
 	hp_dump_gpt "$hp_work"
@@ -157,7 +159,7 @@ verify_gpt() {
 	else
 		hp_gpt compare "$hp_original" "$hp_work/primary.gpt" --current-backup "$hp_work/backup.gpt" --exact
 		cmp -n 16384 "$hp_backup/primary.gpt" "$hp_work/primary.gpt"
-		cmp -i 12288 "$hp_backup/backup.gpt" "$hp_work/backup.gpt"
+		cmp -i "$(((6 - tail_sectors) * 4096))" "$hp_backup/backup.gpt" "$hp_work/backup.gpt"
 	fi
 }
 verify_gpt

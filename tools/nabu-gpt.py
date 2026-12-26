@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
 import shlex
@@ -17,6 +17,7 @@ ENTRY = struct.Struct("<16s16sQQQ72s")
 EMPTY = bytes(ENTRY.size)
 COUNT = 64
 TABLE_SIZE = COUNT * ENTRY.size
+GEOMETRIES = ((64, 2), (32, 4))
 SLOT_ENTRIES = (23, 24)
 ALIGN = (1 << 20) // SECTOR
 USER_START = 2654272
@@ -50,6 +51,7 @@ class GPT:
     last_usable: int
     guid: bytes
     entries: bytes
+    slots: int = field(default=COUNT, compare=False)
 
     def partitions(self):
         parts = []
@@ -97,8 +99,8 @@ class GPT:
         raise ValueError("unexpected partitions after entry 30")
 
 
-def switched_slot(region, entries, array_crc, primary):
-    if crc32(region[SECTOR:SECTOR + TABLE_SIZE]) != array_crc:
+def switched_slot(region, entries, size, array_crc, primary):
+    if crc32(region[SECTOR:SECTOR + size]) != array_crc:
         return False
     expected = bytearray(primary.entries)
     for index in SLOT_ENTRIES:
@@ -120,16 +122,20 @@ def read_copy(region, last=None, primary=None):
     struct.pack_into("<I", header, 16, 0)
     require(crc32(header) == checksum, "GPT header CRC mismatch")
     last = last if backup else other
-    require(last > USER_START and first == 4 and usable == last - 3 and any(guid)
-            and count == COUNT and entry_size == ENTRY.size, "unexpected nabu GPT geometry")
-    require((current, other, array_lba) == ((last, 1, last - 2) if backup else (1, last, 2)),
+    # stock tablets come with 64 entries in 2 sectors, some with 32 entries and 4 sectors kept for them
+    reserved, size = first - 2, count * entry_size
+    require(last > USER_START and (count, reserved) in GEOMETRIES and usable == last - 1 - reserved and any(guid)
+            and entry_size == ENTRY.size, "unexpected nabu GPT geometry")
+    array = last - reserved if backup else 2
+    require((current, other) == ((last, 1) if backup else (1, last))
+            and (array_lba == array or (backup and count != COUNT and array_lba == 2)),
             "invalid GPT header or entry array location")
-    offset = (3 if backup else 2) * SECTOR
-    entries = region[offset:offset + TABLE_SIZE]
-    if primary is not None and switched_slot(region, entries, array_crc, primary):
+    offset = (array - last + 5 if backup else 2) * SECTOR
+    entries = region[offset:offset + size]
+    if primary is not None and switched_slot(region, entries.ljust(TABLE_SIZE, b"\0"), size, array_crc, primary):
         return primary
     require(crc32(entries) == array_crc, "GPT entry array CRC mismatch")
-    table = GPT(last, usable, guid, entries)
+    table = GPT(last, usable, guid, entries.ljust(TABLE_SIZE, b"\0"), count)
     table.partitions()
     return table
 
@@ -172,6 +178,8 @@ def plan(table, mode, system_bytes, data_gib):
     system_sectors = ((system_bytes + (1 << 20) - 1) // (1 << 20) + 512) * ALIGN
     end = table.last_usable
     if mode == "dual":
+        require(table.slots > 32, "this tablet's GPT has room for 32 partitions, next to Android 33 are needed: "
+                "install instead of Android or through DSU")
         require(data_gib >= 4, "HakiOS data needs at least 4 GiB")
         data_sectors = data_gib * (1 << 30) // SECTOR
         data_start = (end + 1 - data_sectors) // ALIGN * ALIGN
@@ -234,7 +242,7 @@ def space(table, system_bytes):
 def main():
     parser = argparse.ArgumentParser(description="Inspect and plan a Xiaomi Pad 5 LUN0 GPT")
     sub = parser.add_subparsers(dest="action", required=True)
-    for action in ("print", "check", "compare", "plan", "match", "partition", "recover", "space"):
+    for action in ("print", "check", "compare", "plan", "match", "partition", "recover", "space", "reserved"):
         item = sub.add_parser(action)
         input_args(item)
         if action in ("print", "plan", "check", "space"):
@@ -265,6 +273,8 @@ def main():
             print_rows((p.number, p.name, p.start, p.end) for p in table.partitions())
         elif args.action == "check":
             print(table.layout(), table.last + 1)
+        elif args.action == "reserved":
+            print(table.last - table.last_usable)
         elif args.action == "partition":
             part = next((p for p in table.partitions() if p.name == args.name), None)
             require(part is not None, f"missing partition {args.name}")

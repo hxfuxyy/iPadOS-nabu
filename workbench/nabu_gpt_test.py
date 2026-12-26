@@ -83,6 +83,39 @@ class GPTTest(unittest.TestCase):
             disk.flush()
             self.assertEqual(gpt.load(Path(f"/proc/self/fd/{disk.fileno()}")), table)
 
+    def small_table(self, array=None):
+        entries = bytearray(self.table.entries[:32 * 128])
+        struct.pack_into("<Q", entries, 30 * 128 + 40, self.table.last - 5)
+        last, guid = self.table.last, self.table.guid
+
+        def sealed(own, other, at):
+            data = bytearray(gpt.HEADER.pack(b"EFI PART", 0x10000, gpt.HEADER.size, 0, 0, own, other, 6, last - 5,
+                                             guid, at, 32, 128, crc32(entries)))
+            struct.pack_into("<I", data, 16, crc32(data))
+            return bytes(data).ljust(SECTOR, b"\0")
+
+        self.disk.write_bytes(self.primary[:SECTOR] + sealed(1, last, 2) + entries + bytes(3 * SECTOR))
+        self.backup.write_bytes(b"u" * SECTOR + entries + bytes(3 * SECTOR) + sealed(last, 1, array or last - 4))
+
+    def test_table_of_32_entries(self):
+        for array in (None, 2):
+            self.small_table(array)
+            table = gpt.load(self.disk, self.backup)
+            self.assertEqual((table.layout(), table.slots, table.last - table.last_usable), ("stock", 32, 5))
+        rows = gpt.plan(table, "replace", 8 << 30, 0)
+        self.assertEqual([row[0] for row in rows], [31, 32])
+        self.assertLessEqual(rows[-1][3], table.last_usable)
+        with self.assertRaisesRegex(ValueError, "room for 32 partitions"):
+            gpt.plan(table, "dual", 8 << 30, 24)
+        for path, offset in ((self.disk, 2 * SECTOR), (self.backup, SECTOR)):
+            good = path.read_bytes()
+            broken = bytearray(good)
+            broken[offset] ^= 1
+            path.write_bytes(broken)
+            with self.assertRaisesRegex(ValueError, "CRC"):
+                gpt.load(self.disk, self.backup)
+            path.write_bytes(good)
+
     def test_backup_patched_by_a_slot_switch(self):
         good = self.backup.read_bytes()
 
@@ -194,16 +227,20 @@ class GPTTest(unittest.TestCase):
         (self.directory / "backup.gpt").write_bytes(self.backup.read_bytes())
         (self.directory / "slot").write_text("a\n")
         (self.directory / "flashed-slot").write_text("b\n")
-        result = subprocess.run(
-            ["bash", str(ROOT / "scripts/hakios-restore.sh"), "--dry-run",
-             "--serial", "nabu-test", "--backup", str(self.directory)],
-            capture_output=True, text=True, check=True,
-        )
+        command = ["bash", str(ROOT / "scripts/hakios-restore.sh"), "--dry-run",
+                   "--serial", "nabu-test", "--backup", str(self.directory)]
+        result = subprocess.run(command, capture_output=True, text=True, check=True)
         self.assertIn("bs=4096 skip=3 count=3", result.stderr)
         self.assertIn(f"seek={self.table.last - 2}", result.stderr)
         self.assertIn("bs=4096 skip=0 count=4", result.stderr)
         self.assertIn("boot_b.bin", result.stderr)
         self.assertIn("set_active a", result.stderr)
+        self.small_table()
+        (self.directory / "primary.gpt").write_bytes(self.disk.read_bytes())
+        (self.directory / "backup.gpt").write_bytes(self.backup.read_bytes())
+        result = subprocess.run(command, capture_output=True, text=True, check=True)
+        self.assertIn("bs=4096 skip=1 count=5", result.stderr)
+        self.assertIn(f"seek={self.table.last - 4}", result.stderr)
 
     def test_restore_checks_surviving_copy_and_refuses_foreign_layout(self):
         current = self.directory / "current.gpt"
