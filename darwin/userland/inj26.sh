@@ -110,6 +110,8 @@ $DYN -dynamiclib -install_name /hakios/lib/libhakios-audio-bt.dylib -framework C
 	-o "$O/libhakios-audio-bt.dylib" "$RN/../components/audio/audio_bt_loader.c"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-notifications.dylib -lobjc \
 	-o "$O/libhakios-notifications.dylib" "$RN/userland/notification_bundles.c"
+$DYN -dynamiclib -install_name /hakios/lib/libhakios-vpn.dylib -lobjc \
+	-o "$O/libhakios-vpn.dylib" "$RN/userland/vpn_consent.c"
 $DYN -fblocks -dynamiclib -install_name /hakios/lib/libhakios-files.dylib -framework CoreFoundation -lobjc -lc++abi \
 	-o "$O/libhakios-files.dylib" "$RN/userland/files.c"
 AUDIO_PROFILE=()

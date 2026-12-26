@@ -160,6 +160,7 @@ CONF
 if [ "$BOARD" = nabu ]; then
 	echo "/hakios/lib/libhakios-autojoin.dylib SpringBoard wifid" >> "$T/etc/inject.conf"
 	echo "/hakios/lib/libhakios-notifications.dylib SpringBoard" >> "$T/etc/inject.conf"
+	echo "/hakios/lib/libhakios-vpn.dylib nehelper" >> "$T/etc/inject.conf"
 	echo "/hakios/lib/libhakios-identity.dylib Preferences" >> "$T/etc/inject.conf"
 	echo "/hakios/lib/libhakios-wifi-settings.dylib Preferences" >> "$T/etc/inject.conf"
 	echo "/hakios/lib/libhakios-bt-address.dylib bluetoothd" >> "$T/etc/inject.conf"
