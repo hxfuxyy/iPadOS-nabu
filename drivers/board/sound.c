@@ -38,7 +38,7 @@
  *            see components/audio/audio_plugin.c --; at its volume 0 it writes silence, and the
  *            amplifiers stay off for that too.) On their way the samples go through the speakers'
  *            guard (board/guard.c), in place of the DSP's speaker protection that Android has:
- *            sound_gain eighths of a dB of gain (default and most 96, 12 dB: Darwin's own processing
+ *            sound_gain eighths of a dB of gain (default 0; most 96, 12 dB: Darwin's own processing
  *            keeps its top that far under full scale), a high-pass filter, three averages of the
  *            power at the speakers and a peak limiter. sound_guard_as=N, for a test: the guard
  *            reckons the amplifiers N eighths of a dB under Android's level (louder than they are)
@@ -100,7 +100,7 @@ extern int hakios_orientation_get(void);
 static LCK_GRP_DECLARE(sound_lock_group, "hakios-sound");
 static LCK_MTX_DECLARE(sound_lock, &sound_lock_group);
 
-static uint32_t level, seconds = 3, below = 240, pause_ms = 1000, gain = HAKIOS_GUARD_MAX_GAIN;
+static uint32_t level, seconds = 3, below = 240, pause_ms = 1000, gain;
 static uint32_t guard_as = UINT32_MAX;  /* boot-arg sound_guard_as=N: the guard reckons the amplifiers at most N under (a test) */
 static char last_write[96] = "nothing written";
 
@@ -1812,7 +1812,6 @@ hakios_sound_dsp_up(void)
 	PE_parse_boot_argn("sound_pause", &pause_ms, sizeof(pause_ms));
 	PE_parse_boot_argn("sound_guard_as", &guard_as, sizeof(guard_as));
 	PE_parse_boot_argn("sound_gain", &gain, sizeof(gain));
-	gain = 0;
 	if (gain > HAKIOS_GUARD_MAX_GAIN) {
 		gain = HAKIOS_GUARD_MAX_GAIN;
 	}
