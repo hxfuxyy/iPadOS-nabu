@@ -108,6 +108,8 @@ $DYN -dynamiclib -install_name /hakios/lib/libhakios-bt-hid.dylib -framework Cor
 	-o "$O/libhakios-bt-hid.dylib" "$RN/userland/bt_hid.c" "$RN/userland/bt_hid_parser.c"
 $DYN -dynamiclib -install_name /hakios/lib/libhakios-audio-bt.dylib -framework CoreFoundation \
 	-o "$O/libhakios-audio-bt.dylib" "$RN/../components/audio/audio_bt_loader.c"
+$DYN -dynamiclib -install_name /hakios/lib/libhakios-notifications.dylib -lobjc \
+	-o "$O/libhakios-notifications.dylib" "$RN/userland/notification_bundles.c"
 $DYN -fblocks -dynamiclib -install_name /hakios/lib/libhakios-files.dylib -framework CoreFoundation -lobjc -lc++abi \
 	-o "$O/libhakios-files.dylib" "$RN/userland/files.c"
 AUDIO_PROFILE=()
