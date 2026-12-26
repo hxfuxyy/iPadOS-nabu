@@ -51,7 +51,7 @@ chip_spi(const uint8_t *tx, uint8_t *rx, uint32_t length)
         if (address == 0x3f104) { assert(sequence == 2); sequence = 3; }
         if (address == 0x3f30e) { assert(sequence == 3 && tx[1] == 0x95); sequence = 4; }
         if (address == 0x2fe60) { assert(sequence == 4 && tx[1] == 0); sequence = 5; }
-        if (address == 0x2fe50 && tx[1] != 0x7a) { assert(sequence == 5 && tx[1] == 0xae); sequence = 6; }
+        if (address == 0x2fe50 && tx[1] != 0x7a && tx[1] != 0x7b) { assert(sequence == 5 && tx[1] == 0xae); sequence = 6; }
         if (address == 0x3f10d) { assert(sequence == 6 && tx[1] == 1); boots++; }
         memcpy(memory + address, tx + 1, length - 1);
         if (address == 0x3f10d) { memory[0x2fe60] = boots <= stuck_boots ? 0 : 0xa3; }
@@ -212,6 +212,89 @@ reports(void)
 }
 
 static void
+pen_frame(uint8_t *d, uint8_t format, uint32_t x, uint32_t y, uint32_t pressure, uint32_t distance)
+{
+    uint8_t *p = d + 65, sum = 0;
+    memset(p, 0, 14);
+    p[0] = format; p[1] = x >> 8; p[2] = x; p[3] = y >> 8; p[4] = y;
+    p[5] = pressure >> 8; p[6] = pressure; p[9] = distance >> 8; p[10] = distance;
+    for (unsigned i = 0; i < 13; i++) { sum += p[i]; }
+    p[13] = -sum;
+    checksum(d);
+}
+
+static void
+pen_as_finger(void)
+{
+    setup(false); max_x = 1600; max_y = 2560; flip = 0; posts = 0; pen_enabled = 2;
+    uint8_t d[79] = { 0 };
+    /* a palm lands, then the pen comes near: the palm lifts and stays ignored */
+    d[0] = (2 << 3) | 1; d[1] = 50; d[2] = 80;
+    memset(d + 65, 0xff, 14); checksum(d);
+    assert(nt_frame(d) && posts == 1 && events[0].type == HAKIOS_TOUCH_DOWN && events[0].id == 1);
+    pen_frame(d, 1, 1600, 2560, 0, 1);
+    assert(nt_frame(d) && posts == 2 && events[1].type == HAKIOS_TOUCH_UP && events[1].id == 1);
+    assert(pen.near && !pen.down && nt_poll_interval_us() == 1000);
+    /* the tip: twice the fingers' resolution */
+    pen_frame(d, 1, 1600, 2560, 700, 0);
+    assert(nt_frame(d) && posts == 3 && events[2].type == HAKIOS_TOUCH_DOWN && events[2].id == 9);
+    assert(events[2].x == 32767 && events[2].y == 32767);
+    assert(nt_frame(d) && posts == 3);
+    pen_frame(d, 1, 3200, 5120, 700, 0);
+    assert(nt_frame(d) && posts == 4 && events[3].type == HAKIOS_TOUCH_MOVE && events[3].x == 65535 && events[3].y == 65535);
+    /* out of range, unknown and corrupt frames change nothing */
+    pen_frame(d, 1, 3201, 0, 700, 0); assert(nt_frame(d) && posts == 4 && pen.down);
+    pen_frame(d, 0xf0, 0, 0, 0, 0); assert(nt_frame(d) && posts == 4 && pen.down);
+    pen_frame(d, 0, 0, 0, 0, 0); assert(nt_frame(d) && posts == 4 && pen.down);
+    pen_frame(d, 1, 0, 0, 0, 0); d[64]++; assert(!nt_frame(d) && posts == 4 && pen.down);
+    /* a wrong pen checksum is taken, as in Linux */
+    pen_frame(d, 1, 3200, 5120, 0, 1); d[78]++;
+    assert(nt_frame(d) && posts == 5 && events[4].type == HAKIOS_TOUCH_UP && events[4].id == 9 && pen.near);
+    /* gone: the palm that never lifted is still ignored, a new contact is not */
+    memset(d + 65, 0xff, 14);
+    assert(nt_frame(d) && posts == 5 && !pen.near && muted == 2);
+    d[0] = 0; checksum(d); assert(nt_frame(d) && posts == 5 && muted == 0);
+    d[0] = (2 << 3) | 1; checksum(d);
+    assert(nt_frame(d) && posts == 6 && events[5].type == HAKIOS_TOUCH_DOWN && events[5].id == 1);
+    d[0] = 0; checksum(d); assert(nt_frame(d) && posts == 7);
+    /* leaving straight from the glass, mirrored; a restart in the middle of a stroke */
+    flip = 3; pen_frame(d, 1, 0, 0, 1, 0);
+    assert(nt_frame(d) && posts == 8 && events[7].x == 65535 && events[7].y == 65535);
+    memset(d + 65, 0xff, 14);
+    assert(nt_frame(d) && posts == 9 && events[8].type == HAKIOS_TOUCH_UP);
+    pen_frame(d, 1, 0, 0, 1, 0); assert(nt_frame(d) && posts == 10);
+    nt_release(); assert(posts == 11 && events[10].type == HAKIOS_TOUCH_UP && !pen.near);
+    nt_release(); assert(posts == 11);
+    /* touch_pen=0 */
+    pen_enabled = 0; assert(nt_frame(d) && posts == 11);
+    assert(nt_pen_mode() && memory[0x2fe50] == 0x7b && memory[0x2fe51] == 1);
+    pen_enabled = 2; assert(nt_pen_mode() && memory[0x2fe51] == 0);
+    flip = 0;
+}
+
+static void
+pen_reports(void)
+{
+    setup(false); max_x = 1600; max_y = 2560; flip = 0; posts = 0; pen_enabled = 1;
+    uint8_t d[79] = { 0 };
+    pen_frame(d, 1, 1600, 2560, 700, 0); d[72] = 25; d[73] = (uint8_t)-7;
+    assert(nt_frame(d) && posts == 1 && events[0].type == HAKIOS_PEN_DOWN && events[0].x == 32767);
+    assert(HAKIOS_PEN_PRESSURE(events[0].id) == 700 && HAKIOS_PEN_TILT_X(events[0].id) == 25 && HAKIOS_PEN_TILT_Y(events[0].id) == -7);
+    assert(nt_frame(d) && posts == 1);
+    /* more pressure in the same place is a sample of its own */
+    d[70] = 0x10; d[71] = 0;
+    assert(nt_frame(d) && posts == 2 && events[1].type == HAKIOS_PEN_MOVE && HAKIOS_PEN_PRESSURE(events[1].id) == 4095);
+    memset(d + 65, 0xff, 14);
+    assert(nt_frame(d) && posts == 3 && events[2].type == HAKIOS_PEN_UP && HAKIOS_PEN_PRESSURE(events[2].id) == 0);
+    assert(events[2].x == 32767 && !pen.down && !pen.near);
+    flip = 3; pen_frame(d, 1, 0, 0, 1, 0); d[72] = (uint8_t)-128; d[73] = 127;
+    assert(nt_frame(d) && HAKIOS_PEN_TILT_X(events[3].id) == 127 && HAKIOS_PEN_TILT_Y(events[3].id) == -127);
+    nt_release(); assert(posts == 5 && events[4].type == HAKIOS_PEN_UP);
+    nt_release(); assert(posts == 5);
+    flip = 0;
+}
+
+static void
 polling_and_game(void)
 {
     setup(false);
@@ -253,6 +336,7 @@ main(int argc, char **argv)
         { "boot_model", boot_model }, { "cascade_model", cascade_model }, { "retries", retries },
         { "timeout_model", timeout_model }, { "bad_inputs", bad_inputs }, { "reports", reports },
         { "wiring_and_gates", wiring_and_gates }, { "polling_and_game", polling_and_game },
+        { "pen_reports", pen_reports }, { "pen_as_finger", pen_as_finger },
     };
     for (unsigned i = 0; i < sizeof(cases)/sizeof(cases[0]); i++) {
         if (argc == 1) { puts(cases[i].name); }

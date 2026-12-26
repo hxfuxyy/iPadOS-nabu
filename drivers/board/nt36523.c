@@ -137,6 +137,46 @@ static bool (*spi_transfer)(const uint8_t *, uint8_t *, uint32_t) = geni_transfe
 static uint8_t nt_tx[NT_CHUNK + 2], nt_rx[NT_CHUNK + 2];
 static uint32_t max_x, max_y, flip;
 static struct { bool down; uint32_t x, y; } contact[10];
+
+/*
+ * An active pen of the WGP protocol (Xiaomi's own, Dell's PN7522W): the controller tracks it itself and
+ * gives it 14 bytes of its own after the fingers' 65. It is posted as a pen, with its pressure and tilt;
+ * with touch_pen=2 its tip is a finger, in the last contact's place.
+ */
+#define NT_FINGERS_LEN 65
+#define NT_PEN_LEN     14
+#define NT_REPORT_LEN  (NT_FINGERS_LEN + NT_PEN_LEN)
+#define NT_PEN_CONTACT 9
+static struct { bool near, down; uint32_t x, y, packed, peak; } pen;
+static uint32_t pen_enabled = 1;
+/* contacts that were on the glass with the pen near (the hand that holds it): ignored until they lift */
+static uint16_t muted;
+static unsigned pen_lines, pen_odd_lines, pen_strokes;
+
+static void
+nt_pen_post(uint32_t type, uint32_t x, uint32_t y, uint32_t packed)
+{
+    if (pen_enabled == 2) {
+        hakios_touch_post(type, NT_PEN_CONTACT, x, y);
+    } else {
+        hakios_touch_post(type - HAKIOS_TOUCH_DOWN + HAKIOS_PEN_DOWN, packed, x, y);
+    }
+}
+
+/* The tip leaves the glass, where it was last. */
+static void
+nt_pen_lift(void)
+{
+    if (pen.down) {
+        nt_pen_post(HAKIOS_TOUCH_UP, pen.x, pen.y, pen.packed & ~0xfffu);
+        if (pen_strokes < 24) {
+            pen_strokes++;
+            printf("nt36523: pen up: at most %u of pressure, tilt %d %d at the end\n", pen.peak,
+                HAKIOS_PEN_TILT_X(pen.packed), HAKIOS_PEN_TILT_Y(pen.packed));
+        }
+    }
+    pen.down = false;
+}
 struct nt_part { uint32_t bin, address, size, crc; };
 static struct nt_part parts[NT_PARTS];
 static unsigned part_count;
@@ -368,7 +408,7 @@ nt_active_contacts(void)
     for (unsigned i = 0; i < 10; i++) {
         if (contact[i].down) { return true; }
     }
-    return false;
+    return pen.near;
 }
 
 static void
@@ -378,6 +418,9 @@ nt_release(void)
         if (contact[i].down) { hakios_touch_post(HAKIOS_TOUCH_UP, i, contact[i].x, contact[i].y); }
         contact[i].down = false;
     }
+    nt_pen_lift();
+    pen.near = false;
+    muted = 0;
 }
 
 #ifdef HAKIOS_MMIO_TEST
@@ -400,9 +443,9 @@ static bool
 nt_report(const uint8_t *d)
 {
     uint8_t sum = 0;
-    uint16_t active = 0;
+    uint16_t active = 0, seen = 0;
     bool boosted = false;
-    for (unsigned i = 0; i < 65; i++) { sum += d[i]; }
+    for (unsigned i = 0; i < NT_FINGERS_LEN; i++) { sum += d[i]; }
     if (sum) { return false; }
     for (unsigned i = 0; i < 10; i++) {
         const uint8_t *r = d + i * 6;
@@ -411,7 +454,9 @@ nt_report(const uint8_t *d)
         uint32_t x = (uint32_t)r[1] << 4 | r[3] >> 4, y = (uint32_t)r[2] << 4 | (r[3] & 15);
         if (x > max_x || y > max_y) { continue; }
         id--;
-        if (active & (1u << id)) { continue; }
+        seen |= 1u << id;
+        if (pen.near) { muted |= 1u << id; }
+        if ((active | muted) & (1u << id)) { continue; }
         active |= 1u << id;
         x = x * 65535 / max_x;
         y = y * 65535 / max_y;
@@ -434,7 +479,91 @@ nt_report(const uint8_t *d)
             contact[i].down = false;
         }
     }
+    muted &= seen;
     return true;
+}
+
+/*
+ * The pen's part of a report, laid out as in Linux's nvt_ts_work_func: format, X, Y, pressure (16 bits
+ * each, high byte first), tilt X, tilt Y, distance (16 bits), buttons, battery, checksum. Positions have
+ * twice the fingers' resolution (Xiaomi's novatek,wgp-stylus). Xiaomi's driver does not look at the
+ * checksum, so a wrong one is only told about.
+ */
+static void
+nt_pen_report(const uint8_t *p)
+{
+    if (!pen_enabled) { return; }
+    if (p[0] == 0xff) {         /* no pen */
+        if (pen.down) { nt_touch_activity(); }
+        nt_pen_lift();
+        pen.near = false;
+        return;
+    }
+    if (p[0] != 1) {            /* 0xf0 is the pen's identity; 0 comes from a firmware without a pen */
+        if (p[0] && pen_odd_lines < 4) {
+            pen_odd_lines++;
+            printf("nt36523: pen format %#x: %02x %02x %02x %02x %02x %02x %02x %02x\n",
+                p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]);
+        }
+        return;
+    }
+    uint32_t x = (uint32_t)p[1] << 8 | p[2], y = (uint32_t)p[3] << 8 | p[4];
+    uint32_t pressure = (uint32_t)p[5] << 8 | p[6], distance = (uint32_t)p[9] << 8 | p[10];
+    if (x > max_x * 2 || y > max_y * 2) { return; }
+    x = x * 65535 / (max_x * 2);
+    y = y * 65535 / (max_y * 2);
+    if (flip & 1) { x = 65535 - x; }
+    if (flip & 2) { y = 65535 - y; }
+    int tilt_x = (int8_t)p[7], tilt_y = (int8_t)p[8];
+    if (flip & 1) { tilt_x = tilt_x == -128 ? 127 : -tilt_x; }
+    if (flip & 2) { tilt_y = tilt_y == -128 ? 127 : -tilt_y; }
+    uint32_t packed = HAKIOS_PEN_PACK(pressure > 4095 ? 4095 : pressure, tilt_x, tilt_y);
+    bool near = pressure || distance, down = pressure != 0;
+    if ((near && !pen.near) || (down && !pen.down)) {
+        if (pen_lines < 16) {
+            uint8_t sum = 0;
+            for (unsigned i = 0; i < NT_PEN_LEN; i++) { sum += p[i]; }
+            pen_lines++;
+            printf("nt36523: pen %s: pressure %u, tilt %d %d, distance %u, buttons %#x, battery %u, checksum %s\n",
+                down ? "down" : "near", pressure, (int8_t)p[7], (int8_t)p[8], distance, p[11], p[12],
+                sum ? "differs" : "ok");
+        }
+    }
+    if (near && !pen.near) {
+        /* the hand that holds the pen is no touch: what it has on the glass lifts here */
+        for (unsigned i = 0; i < 10; i++) {
+            if (!contact[i].down) { continue; }
+            hakios_touch_post(HAKIOS_TOUCH_UP, i, contact[i].x, contact[i].y);
+            contact[i].down = false;
+            muted |= 1u << i;
+        }
+    }
+    pen.near = near;
+    if (down && !pen.down) {
+        nt_touch_activity();
+        nt_pen_post(HAKIOS_TOUCH_DOWN, x, y, packed);
+        pen.peak = 0;
+    } else if (down && (x != pen.x || y != pen.y || (packed != pen.packed && pen_enabled != 2))) {
+        nt_touch_activity();
+        nt_pen_post(HAKIOS_TOUCH_MOVE, x, y, packed);
+    } else if (!down && pen.down) {
+        nt_touch_activity();
+        nt_pen_lift();
+    }
+    if (pressure > pen.peak) { pen.peak = pressure; }
+    pen.down = down;
+    pen.x = x; pen.y = y; pen.packed = packed;
+}
+
+/* A whole report: the pen first, for its nearness to hold for the fingers of the same frame. */
+static bool
+nt_frame(const uint8_t *d)
+{
+    uint8_t sum = 0;
+    for (unsigned i = 0; i < NT_FINGERS_LEN; i++) { sum += d[i]; }
+    if (sum) { return false; }
+    nt_pen_report(d + NT_FINGERS_LEN);
+    return nt_report(d);
 }
 
 /* Recovery markers precede the checksum in Linux's IRQ handler. */
@@ -469,11 +598,21 @@ nt_game_mode(void)
     return nt_write(NT_EVENT + 0x50, command, sizeof(command));
 }
 
+/* Host command 0x7b: 0 has the controller look for a pen, 1 not (Linux's disable_pen_input_device). */
+static bool
+nt_pen_mode(void)
+{
+    uint8_t command[2] = { 0x7b, !pen_enabled };
+    nt36523_sleep_ms(35);
+    return nt_write(NT_EVENT + 0x50, command, sizeof(command));
+}
+
 static bool
 nt_ready(void)
 {
     if (!nt_start()) { return false; }
     if (!nt_game_mode()) { printf("nt36523: game mode not accepted\n"); }
+    if (!nt_pen_mode()) { printf("nt36523: pen mode not accepted\n"); }
     return true;
 }
 
@@ -495,7 +634,7 @@ nt_thread(__unused void *parameter, __unused wait_result_t result)
 
     gpio_latch_falling(WIRED->interrupt);
     for (;;) {
-        uint8_t d[65];
+        uint8_t d[NT_REPORT_LEN];
         if (hakios_display_dark()) {
             nt_release();
             if (se != 0) {
@@ -531,7 +670,7 @@ nt_thread(__unused void *parameter, __unused wait_result_t result)
                 recoveries = 0;
                 good_frames = 0;
             }
-            (void)nt_report(d);
+            (void)nt_frame(d);
         }
         nt36523_sleep_us(nt_poll_interval_us());
     }
@@ -562,6 +701,8 @@ hakios_nt36523_init(void)
     }
     /* touch_flip=N: bit 0 mirrors X, bit 1 mirrors Y in the controller coordinate space. */
     PE_parse_boot_argn("touch_flip", &flip, sizeof(flip));
+    /* touch_pen=0: no active pen, the controller does not look for one; touch_pen=2: a pen is posted as a finger. */
+    PE_parse_boot_argn("touch_pen", &pen_enabled, sizeof(pen_enabled));
     if (kernel_thread_start(nt_thread, NULL, &thread) == KERN_SUCCESS) { thread_deallocate(thread); }
     else { printf("nt36523: cannot start touchscreen thread\n"); }
 }

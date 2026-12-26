@@ -23,6 +23,7 @@
 #include <fcntl.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
+#include <math.h>
 #include <notify.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
@@ -772,6 +773,10 @@ extern IOHIDEventRef IOHIDEventCreateDigitizerEvent(CFAllocatorRef allocator, ui
 extern IOHIDEventRef IOHIDEventCreateDigitizerFingerEvent(CFAllocatorRef allocator, uint64_t time, uint32_t index, uint32_t identity,
     uint32_t event_mask, double x, double y, double z, double tip_pressure, double twist, Boolean range, Boolean touch,
     uint32_t options);
+extern IOHIDEventRef IOHIDEventCreateDigitizerStylusEventWithPolarOrientation(CFAllocatorRef allocator, uint64_t time,
+    uint32_t index, uint32_t identity, uint32_t event_mask, uint32_t button_mask, double x, double y, double z,
+    double tip_pressure, double barrel_pressure, double twist, double altitude, double azimuth, Boolean range,
+    Boolean invert, uint32_t options);
 extern IOHIDEventRef IOHIDEventCreateKeyboardEvent(CFAllocatorRef allocator, uint64_t time, uint32_t usage_page, uint32_t usage,
     Boolean down, uint32_t options);
 extern void IOHIDEventAppendEvent(IOHIDEventRef parent, IOHIDEventRef child, uint32_t options);
@@ -784,6 +789,7 @@ extern void IOHIDEventSetIntegerValue(IOHIDEventRef event, uint32_t field, CFInd
 #define HID_USAGE_MOUSE                 0x02
 #define HID_USAGE_KEYBOARD              0x06
 #define HID_USAGE_TOUCH_SCREEN          0x04
+#define HID_USAGE_STYLUS                0x20    /* the digitizer backboardd takes for the Pencil's */
 #define HID_PAGE_CONSUMER               0x0c
 #define HID_USAGE_CONSUMER_CONTROL      0x01
 #define HID_USAGE_POWER                 0x30
@@ -794,7 +800,9 @@ extern void IOHIDEventSetIntegerValue(IOHIDEventRef event, uint32_t field, CFInd
 #define DIGITIZER_RANGE                 0x1
 #define DIGITIZER_TOUCH                 0x2
 #define DIGITIZER_POSITION              0x4
+#define DIGITIZER_ATTRIBUTE             0x40
 #define DIGITIZER_FROM_EDGE_TIP         0x800
+#define TRANSDUCER_TOUCH                0x20000
 #define FIELD_IS_BUILT_IN               0x4
 #define FIELD_DIGITIZER_DISPLAY_INTEGRATED 0xb0019
 
@@ -1148,6 +1156,53 @@ send_touch(IOHIDServiceClientRef screen, const struct hakios_touch *t)
 }
 
 /*
+ * One frame of an active pen: a hand with a stylus under it, as WebKit's HIDEventGenerator.mm makes an
+ * Apple Pencil's. The units are its too: the pressure goes up to 500, the "altitude" is counted from the
+ * upright pen and the azimuth against UIKit's. A pen's normal writing is in the lowest tenth of its range,
+ * hence the curve.
+ */
+#define PEN_INDEX       15
+#define PEN_PRESSURE    500.0
+
+static void
+send_pen(IOHIDServiceClientRef service, const struct hakios_touch *t)
+{
+	static bool touching;
+	static unsigned logged;
+	uint32_t change = t->type == HAKIOS_PEN_MOVE ? DIGITIZER_POSITION | DIGITIZER_ATTRIBUTE : DIGITIZER_RANGE | DIGITIZER_TOUCH;
+	bool down = t->type != HAKIOS_PEN_UP;
+	double x = t->x / 65535.0, y = t->y / 65535.0;
+
+	if (service == NULL || (t->type != HAKIOS_PEN_DOWN && !touching)) {
+		return;
+	}
+	touching = down;
+	double lean_x = tan(fmax(-80, fmin(80, HAKIOS_PEN_TILT_X(t->finger))) * M_PI / 180);
+	double lean_y = tan(fmax(-80, fmin(80, HAKIOS_PEN_TILT_Y(t->finger))) * M_PI / 180);
+	double azimuth = atan2(lean_y, lean_x);
+	double from_upright = atan(hypot(lean_x, lean_y));
+	double pressure = down ? PEN_PRESSURE * pow(HAKIOS_PEN_PRESSURE(t->finger) / 4095.0, 0.7) : 0;
+
+	azimuth = azimuth <= 0 ? -azimuth : 2 * M_PI - azimuth;
+	IOHIDEventRef hand = IOHIDEventCreateDigitizerEvent(NULL, t->time, DIGITIZER_HAND, 0, 0, change & ~DIGITIZER_RANGE, 0, x, y,
+	    0, 0, 0, 0, down, down, 0);
+	IOHIDEventSetIntegerValue(hand, FIELD_DIGITIZER_DISPLAY_INTEGRATED, 1);
+	IOHIDEventSetIntegerValue(hand, FIELD_IS_BUILT_IN, 1);
+	IOHIDEventRef stylus = IOHIDEventCreateDigitizerStylusEventWithPolarOrientation(NULL, t->time, PEN_INDEX, PEN_INDEX, change, 0,
+	    x, y, 0, pressure, pressure, 0, from_upright, azimuth, down, false, down ? TRANSDUCER_TOUCH : 0);
+	IOHIDEventSetIntegerValue(stylus, FIELD_DIGITIZER_DISPLAY_INTEGRATED, 1);
+	IOHIDEventAppendEvent(hand, stylus, 0);
+	CFRelease(stylus);
+	Boolean sent = IOHIDVirtualServiceClientDispatchEvent(service, hand);
+	CFRelease(hand);
+	if (t->type != HAKIOS_PEN_MOVE && logged < 12) {
+		logged++;
+		say("hakios: input: pen %s, pressure %d, %d degrees from upright, azimuth %d: sent %d\n", down ? "down" : "up",
+		    (int)pressure, (int)(from_upright * 180 / M_PI), (int)(azimuth * 180 / M_PI), (int)sent);
+	}
+}
+
+/*
  * Whether the side button is held right now, for our code in SpringBoard (inject_sb.c,
  * lock_long_press()): kept as the state of a Darwin notification, 2 = held, 1 = released
  * (0, what a name nobody has set says, = not known), and set before the event is sent.
@@ -1351,6 +1406,20 @@ sync_hid_mouse(IOHIDEventSystemClientRef client, dispatch_queue_t queue,
 	}
 }
 
+static IOHIDServiceClientRef pen_service;
+
+/* Apart from the touch screen: a pen the event server does not take must not hold the fingers up. */
+static void *
+pen_start(void *client)
+{
+	IOHIDServiceClientRef pen = make_service((IOHIDEventSystemClientRef)client, "HakiOS pen", HID_PAGE_DIGITIZER,
+	    HID_USAGE_STYLUS, true);
+
+	say("hakios: input: pen service %p\n", (void *)pen);
+	__atomic_store_n(&pen_service, pen, __ATOMIC_RELEASE);
+	return NULL;
+}
+
 static void *
 input_thread(__unused void *arg)
 {
@@ -1417,6 +1486,10 @@ input_thread(__unused void *arg)
 		sync_hid_keyboard(client, hid_queue, &keyboard, &keyboard_svc, false);
 		sync_hid_mouse(client, hid_queue, &mouse, &mouse_svc, false);
 		sensors_hid_start(client);
+		pthread_t pen_starter;
+		if (pthread_create(&pen_starter, NULL, pen_start, (void *)client) == 0) {
+			pthread_detach(pen_starter);
+		}
 	}
 	say("hakios: input: touch screen service %p, buttons %p\n", (void *)screen, (void *)buttons);
 	dispatch_semaphore_signal(input_services_made);
@@ -1453,6 +1526,8 @@ input_thread(__unused void *arg)
 				sync_hid_mouse(client, hid_queue, &mouse, &mouse_svc, true);
 			}
 			send_mouse(mouse, &t);
+		} else if (t.type >= HAKIOS_PEN_DOWN && t.type <= HAKIOS_PEN_UP) {
+			send_pen(__atomic_load_n(&pen_service, __ATOMIC_ACQUIRE), &t);
 		} else if (t.type > HAKIOS_TOUCH_UP) {
 			if (buttons != NULL) {
 				if (t.finger == HAKIOS_BUTTON_LOCK) {
