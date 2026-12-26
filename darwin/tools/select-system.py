@@ -45,6 +45,13 @@ SKIP_SYSTEM_LIBRARY = ('LinguisticData', 'PreinstalledAssetsV2', 'NanoTimeKit', 
                        'VideoProcessors', 'ScreenReader', 'Photos', 'Carrier Bundles', 'NanoPreferenceBundles',
                        'ImagingNetworks', 'ProductDocuments', 'AppPlaceholders', 'UserNotifications',
                        'Caches')
+# mecabra opens its Chinese dictionaries by absolute path (the dyld cache holds
+# "/System/Library/LinguisticData/RequiredAssets_zh-Hant.bundle/AssetData/commercial.dic" and friends, and the
+# path prefix "LINGUISTIC_DATA /System/Library/LinguisticData/"): LinguisticData is skipped below as 636 MB of
+# every language, and without these four bundles -- 203 MB, the Chinese ones -- the keyboard types pinyin but
+# the candidate line stays empty. /usr/share/mecabra, the place 16.5 kept them, is gone in 26/27.
+KEEP_LINGUISTIC = tuple(f'System/Library/LinguisticData/RequiredAssets_{name}.bundle/'
+                        for name in ('zh-Hans', 'zh', 'zh-Hant', 'yue-Hant'))
 FRAMEWORKS = ('System/Library/Frameworks/', 'System/Library/PrivateFrameworks/')
 BLACKPEARL_PACKAGES = tuple('System/Library/PrivateFrameworks/MCCKitCategorization.framework/'
                             f'BlackPearlAssets/assets_BLACKPEARL_SPARROW/{name}ModelPackage/{name}.mlpackage/'
@@ -121,7 +128,7 @@ FACE_MODELS = re.compile(r'System/Library/Frameworks/Vision\.framework/(anodv[45
     if os.environ.get('FACE_MODELS') else None
 
 def wanted_file(path, size):
-    if path in TRIMMED_FONTS:
+    if path in TRIMMED_FONTS or path.startswith(KEEP_LINGUISTIC):
         return True
     if path.endswith('.hwx'):
         return False
