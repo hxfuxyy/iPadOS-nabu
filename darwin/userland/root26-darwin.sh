@@ -159,6 +159,8 @@ cat >> "$T/etc/inject.conf" <<'CONF'
 CONF
 if [ "$BOARD" = nabu ]; then
 	echo "/hakios/lib/libhakios-autojoin.dylib SpringBoard wifid" >> "$T/etc/inject.conf"
+	echo "/hakios/lib/libhakios-notifications.dylib SpringBoard" >> "$T/etc/inject.conf"
+	echo "/hakios/lib/libhakios-vpn.dylib nehelper" >> "$T/etc/inject.conf"
 	echo "/hakios/lib/libhakios-identity.dylib Preferences" >> "$T/etc/inject.conf"
 	echo "/hakios/lib/libhakios-wifi-settings.dylib Preferences" >> "$T/etc/inject.conf"
 	echo "/hakios/lib/libhakios-bt-address.dylib bluetoothd" >> "$T/etc/inject.conf"
@@ -224,6 +226,16 @@ if [ "$BOARD" = nabu ] && [ -f "$BT_HAL_SRC/BTAudioHALPlugin" ]; then
 		cp "$BT_HAL_SRC/SpatialAudio.loctable" "$T/lib/HAL/BTAudioHALPlugin.driver/SpatialAudio.loctable"
 	fi
 fi
+# the notification settings of Apple's own programs, left out of the system partition (notification_bundles.c)
+UN=System/Library/UserNotifications/Bundles
+for b in "$IOS/rootfs/$UN"/*.bundle; do
+	n=${b##*/}
+	[ -f "$b/Info.plist" ] && [ ! -e "$IOS/image-tree-ipad/$UN/$n" ] || continue
+	mkdir -p "$T/lib/UserNotifications/Bundles/$n"
+	find "$b" -maxdepth 1 -type f \( -name '*.plist' -o -name '*.loctable' -o -name '*.png' -o -name Assets.car \) \
+		-size -400k -exec cp {} "$T/lib/UserNotifications/Bundles/$n/" \;
+done
+echo "  notification bundles: $(find "$T/lib/UserNotifications" -name Info.plist 2>/dev/null | wc -l)"
 if [ -f "$OBJ/HakiosMetal" ]; then
 	mkdir -p "$T/lib/HakiosMetal.bundle"
 	cp "$OBJ/HakiosMetal" "$T/lib/HakiosMetal.bundle/HakiosMetal"
