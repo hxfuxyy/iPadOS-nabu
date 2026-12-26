@@ -844,7 +844,11 @@ void depthClearStream(pm4::Stream& stream, const Texture& depth, double clearDep
 }
 
 void stencilClearStream(pm4::Stream& stream, const Texture& t, uint32_t value, uint64_t table) {
-    const uint32_t W = t.width(), H = t.height();
+    /* One sample's plane is cleared pixel for pixel; with samples the whole layout is covered as fillStream covers a
+     * multisample depth plane's, the row's stencilPitch bytes being one row of FMT6_8_UINT pixels over the samples. */
+    const bool wholeLayout = t.samples() > 1;
+    const uint32_t W = wholeLayout ? uint32_t(t.stencilPitch()) : t.width();
+    const uint32_t H = wholeLayout ? (t.height() + 15) / 16 * 16 : t.height();
     const uint32_t blit = rb2dBlitCntlClear(FMT6_8_UINT, R2D_INT8);
     const uint64_t at = t.gpuAddress() + t.stencilOffset();
     reg(stream, REG_A6XX_RB_2D_UNKNOWN_8C01, 0);

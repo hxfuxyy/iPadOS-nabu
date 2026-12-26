@@ -219,6 +219,21 @@ TextureLevel depthLevel(const FormatInfo& format, uint32_t width, uint32_t heigh
 
 namespace {
 uint64_t s8Bytes(uint32_t width, uint32_t height) { return ((uint64_t(height) + 31) / 32 * 32 * s8Pitch(width) + 4095) / 4096 * 4096; }
+/* A multisample depth plane's row is the pixel row at its samples' bytes a pixel, aligned to 64 pixels as the
+ * single-sample depth row is, and its plane ends on a 4 KiB boundary over 16-row tiles, as depthBytes does it. */
+uint64_t msaaDepthPitch(const FormatInfo& format, uint32_t width, uint32_t samples) {
+    const uint64_t cpp = uint64_t(format.bytesPerPixel) * samples;
+    return (uint64_t(width) * cpp + 64 * cpp - 1) / (64 * cpp) * (64 * cpp);
+}
+uint64_t msaaDepthBytes(const FormatInfo& format, uint32_t width, uint32_t height, uint32_t samples) {
+    const uint64_t rows = (uint64_t(height) + 15) / 16 * 16;
+    return (rows * msaaDepthPitch(format, width, samples) + 4095) / 4096 * 4096;
+}
+/* The S8 plane beside it keeps its own row rule (s8Pitch, 32-row tiles in s8Bytes) at the samples' bytes a pixel. */
+uint64_t msaaS8Pitch(uint32_t width, uint32_t samples) { return s8Pitch(width) * samples; }
+uint64_t msaaS8Bytes(uint32_t width, uint32_t height, uint32_t samples) {
+    return ((uint64_t(height) + 31) / 32 * 32 * msaaS8Pitch(width, samples) + 4095) / 4096 * 4096;
+}
 }
 
 uint64_t textureBytes(const FormatInfo& format, uint32_t width, uint32_t height, uint32_t levels) {
@@ -313,10 +328,9 @@ bool Texture::plan(const TextureDesc& desc, const FormatInfo** infoOut, uint64_t
                         ": a depth texture is tiled (TILE6_3) and is served as a render target (4), sampled too (5), not stored");
         return false;
     }
-    if (multisample && (info->stencil || info->blockW > 1 || desc.mipLevels != 1 || (desc.usage & ~kTextureUsageRead) != kTextureUsageRenderTarget)) {
+    if (multisample && (info->blockW > 1 || desc.mipLevels != 1 || (desc.usage & ~kTextureUsageRead) != kTextureUsageRenderTarget)) {
         refuse(why, std::string("a multisample ") + info->name + " texture of " + n(desc.mipLevels) + " levels with usage " + n(desc.usage) +
-                        ": one level of an uncompressed colour format or Depth32Float, a render target (4) alone, is served (a stencil plane is "
-                        "laid out apart and not for samples here)");
+                        ": one level of an uncompressed colour format or Depth32Float, a render target (4) alone, is served");
         return false;
     }
     const uint32_t sliceUsage = desc.type == TextureType::kCube || desc.type == TextureType::kCubeArray
@@ -337,9 +351,9 @@ bool Texture::plan(const TextureDesc& desc, const FormatInfo** infoOut, uint64_t
                                                 : (uint64_t(blocksDown(*info, desc.height)) * pitch + 4095) / 4096 * 4096;
     uint64_t bytes = slices ? layer * desc.depth : textureBytes(*info, memoryWidth, desc.height, desc.mipLevels);
     if (info->depth && desc.samples > 1) {
-        const uint64_t cpp = uint64_t(info->bytesPerPixel) * desc.samples;
-        pitch = (uint64_t(desc.width) * cpp + 64 * cpp - 1) / (64 * cpp) * (64 * cpp);
-        bytes = ((uint64_t(desc.height) + 15) / 16 * 16 * pitch + 4095) / 4096 * 4096;
+        pitch = msaaDepthPitch(*info, desc.width, desc.samples);
+        bytes = msaaDepthBytes(*info, desc.width, desc.height, desc.samples);
+        if (info->stencil) bytes += msaaS8Bytes(desc.width, desc.height, desc.samples);
     }
     *infoOut = info;
     *pitchOut = pitch;
@@ -477,10 +491,20 @@ bool regionFits(const Texture& t, uint32_t level, uint32_t x, uint32_t y, uint32
 }
 }
 
-uint64_t Texture::depthPlaneBytes() const { return info_->depth ? depthBytes(*info_, desc_.width, desc_.height) : buffer_->length(); }
+uint64_t Texture::depthPlaneBytes() const {
+    if (!info_->depth) return buffer_->length();
+    if (desc_.samples > 1) return msaaDepthBytes(*info_, desc_.width, desc_.height, desc_.samples);
+    return depthBytes(*info_, desc_.width, desc_.height);
+}
 uint64_t Texture::stencilOffset() const { return info_->stencil ? depthPlaneBytes() : 0; }
-uint64_t Texture::stencilPitch() const { return info_->stencil ? s8Pitch(desc_.width) : 0; }
-uint64_t Texture::stencilPlaneBytes() const { return info_->stencil ? s8Bytes(desc_.width, desc_.height) : 0; }
+uint64_t Texture::stencilPitch() const {
+    if (!info_->stencil) return 0;
+    return desc_.samples > 1 ? msaaS8Pitch(desc_.width, desc_.samples) : s8Pitch(desc_.width);
+}
+uint64_t Texture::stencilPlaneBytes() const {
+    if (!info_->stencil) return 0;
+    return desc_.samples > 1 ? msaaS8Bytes(desc_.width, desc_.height, desc_.samples) : s8Bytes(desc_.width, desc_.height);
+}
 
 TextureLevel Texture::level(uint32_t l) const {
     if (surface_ != 0 || desc_.mipLevels <= 1) return TextureLevel{0, pitch_, desc_.width, desc_.height};
