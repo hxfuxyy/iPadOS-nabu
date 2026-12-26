@@ -1784,6 +1784,25 @@ venus_vt_can_accept_format(void *decoder, CMVideoFormatDescriptionRef newFormat)
 	return ok;
 }
 
+static void
+venus_vt_wait_pending(struct HakiosVenusDecoder *dec)
+{
+	unsigned timeouts = 0;
+
+	for (unsigned i = 0; i < 64 && dec->pending_count > 0 && dec->fd >= 0 && !dec->invalidated; i++) {
+		bool eos = false, timed_out = false;
+
+		if (venus_vt_dequeue_one(dec, 200, &eos, &timed_out) != noErr || eos) {
+			return;
+		}
+		if (!timed_out) {
+			timeouts = 0;
+		} else if (++timeouts >= 2) {
+			return;
+		}
+	}
+}
+
 static OSStatus
 venus_vt_finish_delayed_frames(void *decoder)
 {
@@ -1811,36 +1830,26 @@ venus_vt_finish_delayed_frames(void *decoder)
 			pthread_cond_wait(&dec->dq_idle_cond, &dec->lock);
 		}
 	}
-	if (dec->fd >= 0) {
+	/*
+	 * Frames come out in decoding order, so nothing is held back and waiting is enough. The next frame need not be
+	 * a key frame (Photos asks for this after the first one): draining and flushing would forget what it refers to.
+	 */
+	venus_vt_wait_pending(dec);
+	if (dec->pending_count > 0 && dec->fd >= 0 && !dec->invalidated) {
 		if (venus_ioctl(dec->fd, VENUS_IOC_DRAIN, NULL) < 0) {
 			venus_vt_close_fd(dec);
 		} else {
-			unsigned timeouts = 0;
-			for (unsigned i = 0; i < 64 && dec->pending_count > 0 && dec->fd >= 0 && !dec->invalidated; i++) {
-				bool eos = false;
-				bool timed_out = false;
-				OSStatus status = venus_vt_dequeue_one(dec, 200, &eos, &timed_out);
-				if (status != noErr || eos) {
-					break;
-				}
-				if (timed_out) {
-					if (++timeouts >= 2) {
-						break;
-					}
-				} else {
-					timeouts = 0;
-				}
+			venus_vt_wait_pending(dec);
+		}
+		if (dec->fd >= 0 && !dec->invalidated) {
+			if (venus_ioctl(dec->fd, VENUS_IOC_FLUSH, NULL) < 0) {
+				venus_vt_close_fd(dec);
+			} else {
+				dec->sent_config = false;
 			}
 		}
 	}
 	venus_vt_pending_drain(dec, noErr, kVTDecodeInfo_FrameDropped);
-	if (dec->fd >= 0 && !dec->invalidated) {
-		if (venus_ioctl(dec->fd, VENUS_IOC_FLUSH, NULL) < 0) {
-			venus_vt_close_fd(dec);
-		} else {
-			dec->sent_config = false;
-		}
-	}
 	if (dec->dq_started) {
 		dec->dq_pause = false;
 		pthread_cond_broadcast(&dec->dq_cond);
