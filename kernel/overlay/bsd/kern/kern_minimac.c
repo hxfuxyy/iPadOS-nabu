@@ -312,6 +312,63 @@ minisandbox_container_path(user_addr_t arg)
 	return error;
 }
 
+/*
+ * Request 5, issue an extension (sandbox_extension_issue_file() and its kin). Argument: { class, type, target,
+ * flags, buffer, pid, pid version }. The library hands its caller the buffer as malloc() gave it, so without a
+ * token in it the caller got whatever lay there: widgets, Photos and the Settings' intents died of encoding it.
+ * Nothing is enforced here, so any text will do; the same class and target get the same one, as on a device.
+ */
+#define SANDBOX_SYSCALL_EXTENSION_ISSUE 5
+
+static uint64_t
+minisandbox_hash(uint64_t hash, user_addr_t string, char *text, size_t size)
+{
+	size_t length = 0;
+
+	if (string != 0 && copyinstr(string, text, size, &length) == 0) {
+		for (size_t i = 0; i < length; i++) {
+			hash = (hash ^ (uint8_t)text[i]) * 0x100000001b3ULL;
+		}
+	}
+	return hash;
+}
+
+static int
+minisandbox_extension_issue(user_addr_t arg)
+{
+	struct {
+		user_addr_t class;
+		uint64_t    type;
+		user_addr_t target;
+		uint64_t    flags;
+		user_addr_t buffer;
+		int64_t     pid;
+		uint64_t    pidversion;
+	} args;
+	char token[40], *text;
+	uint64_t hash;
+	int error = copyin(arg, &args, sizeof(args));
+
+	if (error) {
+		return error;
+	}
+	if (args.buffer == 0) {
+		return EINVAL;
+	}
+	text = kalloc_data(MAXPATHLEN, Z_WAITOK);
+	if (text == NULL) {
+		return ENOMEM;
+	}
+	hash = minisandbox_hash(0xcbf29ce484222325ULL ^ args.type, args.class, text, MAXPATHLEN);
+	/* only a file's or a named service's target is text */
+	if (args.type <= 3) {
+		hash = minisandbox_hash(hash, args.target, text, MAXPATHLEN);
+	}
+	kfree_data(text, MAXPATHLEN);
+	snprintf(token, sizeof(token), "hakios-%016llx", hash);
+	return copyout(token, args.buffer, strlen(token) + 1);
+}
+
 /* Which request numbers have been seen: one log line each, to learn what user space asks for. */
 static uint64_t minisandbox_seen;
 
@@ -321,10 +378,13 @@ minisandbox_policy_syscall(struct proc *p, int call, user_addr_t arg)
 	if (call >= 0 && call < 64 && (minisandbox_seen & (1ULL << call)) == 0) {
 		minisandbox_seen |= 1ULL << call;
 		printf("minisandbox: request %d (first seen from %s[%d]): %s\n", call, p->p_comm, proc_getpid(p),
-		    call == SANDBOX_SYSCALL_CONTAINER_PATH ? "answered" : "allowed");
+		    call == SANDBOX_SYSCALL_CONTAINER_PATH || call == SANDBOX_SYSCALL_EXTENSION_ISSUE ? "answered" : "allowed");
 	}
 	if (call == SANDBOX_SYSCALL_CONTAINER_PATH) {
 		return minisandbox_container_path(arg);
+	}
+	if (call == SANDBOX_SYSCALL_EXTENSION_ISSUE) {
+		return minisandbox_extension_issue(arg);
 	}
 	return 0;
 }
