@@ -14801,11 +14801,13 @@ hook_ne_should_prompt_local_auth(id self, SEL _cmd)
 	BOOL base = orig != NULL ? orig(self, _cmd) : YES;
 	if (!base) {
 		t_in_ne_hook--;
+		rw_log("unixnu_auth[nehelper]: shouldPrompt base=NO -> NO\n");
 		return NO;
 	}
 	if (!unixnu_ne_read_flag_file(UNIXNU_NE_FLAG_PRIMARY) &&
 	    !unixnu_ne_read_flag_file(UNIXNU_NE_FLAG_FALLBACK)) {
 		t_in_ne_hook--;
+		rw_log("unixnu_auth[nehelper]: shouldPrompt flag=off -> YES\n");
 		return YES;
 	}
 	typedef int (*mkb_fn_t)(CFDictionaryRef);
@@ -14819,6 +14821,7 @@ hook_ne_should_prompt_local_auth(id self, SEL _cmd)
 	int lock_state = s_mkb != NULL ? s_mkb(NULL) : -1;
 	if (lock_state != 3) {
 		t_in_ne_hook--;
+		rw_log("unixnu_auth[nehelper]: shouldPrompt lock=%d -> YES\n", lock_state);
 		return YES;
 	}
 	BOOL skip = NO;
@@ -14847,13 +14850,69 @@ hook_ne_should_prompt_local_auth(id self, SEL _cmd)
 		}
 	}
 	t_in_ne_hook--;
+	rw_log("unixnu_auth[nehelper]: shouldPrompt skip=%d -> %s\n", skip, skip ? "NO" : "YES");
 	return skip ? NO : YES;
+}
+
+/*
+ * PART 7b: the prompt above only decides whether to ask; the VPN save itself is granted or
+ * refused by LAContext's evaluation, and on this tablet that can never succeed -- there is no
+ * SEP, ACMContextCreate fails whatever the passcode state is (measured: same permission
+ * denied with and without a passcode). With the same opt-in flag the answer is given
+ * locally: canEvaluate says yes, evaluate replies yes -- what LAVPNFix does on devices
+ * whose SEP cannot answer.
+ */
+static BOOL (*orig_la_can_eval)(id, SEL, long, NSError *__autoreleasing *);
+static void (*orig_la_eval)(id, SEL, long, NSString *, void (^)(BOOL, NSError *));
+static int g_la_hook_installed = 0;
+
+static BOOL
+hook_la_can_eval(id self, SEL _cmd, long policy, NSError *__autoreleasing *error)
+{
+	if (!unixnu_ne_read_flag_file(UNIXNU_NE_FLAG_PRIMARY) &&
+	    !unixnu_ne_read_flag_file(UNIXNU_NE_FLAG_FALLBACK)) {
+		BOOL (*orig)(id, SEL, long, NSError *__autoreleasing *) =
+		    __atomic_load_n(&orig_la_can_eval, __ATOMIC_ACQUIRE);
+		BOOL r = orig != NULL ? orig(self, _cmd, policy, error) : NO;
+		rw_log("unixnu_auth[nehelper]: canEvaluate flag=off -> %d\n", r);
+		return r;
+	}
+	if (error != NULL) {
+		*error = nil;
+	}
+	rw_log("unixnu_auth[nehelper]: canEvaluate flag=on -> YES\n");
+	return YES;
+}
+
+static void
+hook_la_eval(id self, SEL _cmd, long policy, NSString *reason, void (^reply)(BOOL, NSError *))
+{
+	if (!unixnu_ne_read_flag_file(UNIXNU_NE_FLAG_PRIMARY) &&
+	    !unixnu_ne_read_flag_file(UNIXNU_NE_FLAG_FALLBACK)) {
+		void (*orig)(id, SEL, long, NSString *, void (^)(BOOL, NSError *)) =
+		    __atomic_load_n(&orig_la_eval, __ATOMIC_ACQUIRE);
+		rw_log("unixnu_auth[nehelper]: evaluate flag=off -> orig\n");
+		if (orig != NULL) {
+			orig(self, _cmd, policy, reason, reply);
+		} else if (reply != nil) {
+			reply(NO, nil);
+		}
+		return;
+	}
+	rw_log("unixnu_auth[nehelper]: evaluate flag=on -> YES\n");
+	if (reply != nil) {
+		reply(YES, nil);
+	}
 }
 
 static void
 install_nehelper_hooks(void)
 {
-	if (!g_is_nehelper) return;
+	/* Reentry guard: the dlopen below fires dyld add-image callbacks, which come back
+	 * here; the outer invocation holds g_ne_hook_lock (not recursive). */
+	static __thread int t_in_ne_install = 0;
+	if (!g_is_nehelper || t_in_ne_install) return;
+	t_in_ne_install = 1;
 	pthread_mutex_lock(&g_ne_hook_lock);
 	if (__atomic_load_n(&g_ne_hook_installed, __ATOMIC_RELAXED) == 0 &&
 	    objc_getClass("NEUserNotification") != Nil) {
@@ -14862,7 +14921,25 @@ install_nehelper_hooks(void)
 			__atomic_store_n(&g_ne_hook_installed, 1, __ATOMIC_RELEASE);
 		}
 	}
+	if (__atomic_load_n(&g_la_hook_installed, __ATOMIC_RELAXED) == 0) {
+		/* nehelper links NetworkExtension, not LocalAuthentication: the class is only
+		 * there once the framework loads. Load it here so the hooks do not depend on
+		 * the save path reaching a dlopen first (measured: la=0 at boot otherwise). */
+		if (objc_getClass("LAContext") == Nil) {
+			(void)dlopen("/System/Library/Frameworks/LocalAuthentication.framework/LocalAuthentication",
+			    RTLD_LAZY | RTLD_GLOBAL);
+		}
+		if (objc_getClass("LAContext") != Nil &&
+		    rw_hook_method("LAContext", "canEvaluatePolicy:error:", false,
+		    (IMP)hook_la_can_eval, (IMP *)&orig_la_can_eval) &&
+		    rw_hook_method("LAContext", "evaluatePolicy:localizedReason:reply:", false,
+		    (IMP)hook_la_eval, (IMP *)&orig_la_eval)) {
+			__atomic_store_n(&g_la_hook_installed, 1, __ATOMIC_RELEASE);
+			rw_log("unixnu_auth[nehelper]: LAContext VPN guard installed\n");
+		}
+	}
 	pthread_mutex_unlock(&g_ne_hook_lock);
+	t_in_ne_install = 0;
 }
 
 static void
@@ -14870,8 +14947,12 @@ unixnu_ne_image_added(const struct mach_header *mh, intptr_t slide)
 {
 	(void)mh;
 	(void)slide;
-	if (__atomic_load_n(&g_ne_hook_installed, __ATOMIC_ACQUIRE) == 0) {
+	if (__atomic_load_n(&g_ne_hook_installed, __ATOMIC_ACQUIRE) == 0 ||
+	    __atomic_load_n(&g_la_hook_installed, __ATOMIC_ACQUIRE) == 0) {
 		install_nehelper_hooks();
+		if (__atomic_load_n(&g_la_hook_installed, __ATOMIC_ACQUIRE) != 0) {
+			rw_log("unixnu_auth[nehelper]: LAContext VPN guard installed (late)\n");
+		}
 	}
 }
 
@@ -15240,7 +15321,11 @@ unixnu_apple_auth_store_init(void)
 	}
 	if (g_is_nehelper) {
 		install_nehelper_hooks();
-		if (__atomic_load_n(&g_ne_hook_installed, __ATOMIC_ACQUIRE) == 0) {
+		rw_log("unixnu_auth[nehelper]: loaded (prompt=%d la=%d)\n",
+		    __atomic_load_n(&g_ne_hook_installed, __ATOMIC_ACQUIRE),
+		    __atomic_load_n(&g_la_hook_installed, __ATOMIC_ACQUIRE));
+		if (__atomic_load_n(&g_ne_hook_installed, __ATOMIC_ACQUIRE) == 0 ||
+		    __atomic_load_n(&g_la_hook_installed, __ATOMIC_ACQUIRE) == 0) {
 			_dyld_register_func_for_add_image(unixnu_ne_image_added);
 		}
 		return;
