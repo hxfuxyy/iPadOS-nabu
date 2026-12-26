@@ -3596,18 +3596,25 @@ HakiosVTRegisterVenusEncoder(void)
 		id_key && *id_key ? *id_key : CFSTR("EncoderID"),
 		name_key && *name_key ? *name_key : CFSTR("EncoderName"),
 		hardware_key && *hardware_key ? *hardware_key : CFSTR("IsHardwareAccelerated"),
+		CFSTR("VTRating"),
 	};
+	/* above Apple's own on the processor: 27 takes the highest */
+	const int32_t rating = 10000;
+	CFNumberRef rating_number = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &rating);
 	const void *values[] = {
 		CFSTR("com.hakios.videotoolbox.videoencoder.venus"),
 		CFSTR("Qualcomm Venus HW Video Encoder"),
 		kCFBooleanTrue,
+		rating_number,
 	};
-	CFDictionaryRef info = CFDictionaryCreate(kCFAllocatorDefault, keys, values, 3,
+	CFDictionaryRef info = CFDictionaryCreate(kCFAllocatorDefault, keys, values, 4,
 	    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 	if (!info) {
+		CFRelease(rating_number);
 		return;
 	}
 	OSStatus result = register_encoder('avc1', info, (void *)(uintptr_t)HakiosVenusEncoder_CreateInstance);
 	venus_vt_say("encoder registered for avc1 (%d)\n", (int)result);
 	CFRelease(info);
+	CFRelease(rating_number);
 }
