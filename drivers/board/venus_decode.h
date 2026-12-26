@@ -10,6 +10,8 @@ enum {
 	VENUS_PAYLOAD_IOVA = VENUS_IOVA + VENUS_PAYLOAD_OFFSET,
 	VENUS_PAYLOAD_LIMIT = 192 * 1024 * 1024,
 	VENUS_PAYLOAD_LEAVES = VENUS_PAYLOAD_LIMIT / VENUS_SMMU_BLOCK,
+	/* the first session may take the others' share too while they have nothing: 1600x2560 is about 300 MB */
+	VENUS_PAYLOAD_POOL = VENUS_MAX_SESSIONS * VENUS_PAYLOAD_LIMIT,
 	VENUS_DECODE_TABLE_BYTES = VENUS_SMMU_TABLE_BYTES +
 	    VENUS_MAX_SESSIONS * VENUS_PAYLOAD_LEAVES * VENUS_SMMU_PAGE,
 	VENUS_MAX_DECODE_BUFFERS = 80,
@@ -30,6 +32,13 @@ static inline uint32_t
 venus_slot_iova(unsigned slot)
 {
 	return VENUS_PAYLOAD_IOVA + slot * VENUS_PAYLOAD_LIMIT;
+}
+
+static inline bool
+venus_payload_fits(unsigned slot, uint64_t bytes, uint64_t other_bytes)
+{
+	return slot == 0 ? bytes <= VENUS_PAYLOAD_LIMIT || (bytes <= VENUS_PAYLOAD_POOL && other_bytes == 0) :
+	    bytes <= VENUS_PAYLOAD_LIMIT && other_bytes <= VENUS_PAYLOAD_LIMIT;
 }
 
 struct venus_decode_buffer {
@@ -60,7 +69,7 @@ static inline uint32_t
 venus_reserve_buffer(struct venus_decode_plan *plan, uint32_t size, uint32_t alignment, uint32_t page)
 {
 	if (alignment > VENUS_SMMU_BLOCK || (alignment & (alignment - 1)) ||
-	    size > VENUS_PAYLOAD_LIMIT) {
+	    size > VENUS_PAYLOAD_POOL) {
 		return 0;
 	}
 	if (alignment < page) {
@@ -68,7 +77,7 @@ venus_reserve_buffer(struct venus_decode_plan *plan, uint32_t size, uint32_t ali
 	}
 	uint32_t start = (plan->bytes + alignment - 1) & ~(alignment - 1);
 	uint32_t end = (start + size + page - 1) & ~(page - 1);
-	if (end > VENUS_PAYLOAD_LIMIT - page) {
+	if (end > VENUS_PAYLOAD_POOL - page) {
 		return 0;
 	}
 	plan->bytes = end + page;

@@ -165,7 +165,7 @@ test_frame_probe(void)
 	reply[36] = 65535;
 	assert(!venus_plan_decode(&changed, reply, words, 42, 16384, sizeof(venus_probe_idr)));
 	reply[36] = 65536;
-	reply[30] = VENUS_PAYLOAD_LIMIT;
+	reply[30] = VENUS_PAYLOAD_POOL;
 	assert(!venus_plan_decode(&changed, reply, words, 42, 16384, sizeof(venus_probe_idr)));
 	reply[30] = 36864;
 	reply[26] = UINT32_MAX;
@@ -672,6 +672,9 @@ test_multi_session_slots(void)
 	assert((venus_slot_iova(1) & (VENUS_SMMU_BLOCK - 1)) == 0);
 	assert(venus_slot_iova(0) + VENUS_PAYLOAD_LIMIT == venus_slot_iova(1));
 	assert(venus_slot_iova(1) + VENUS_PAYLOAD_LIMIT <= 0x40000000u);
+	assert(venus_payload_fits(0, 300u << 20, 0) && !venus_payload_fits(0, 300u << 20, 4096));
+	assert(!venus_payload_fits(0, VENUS_PAYLOAD_POOL + 1ull, 0) && !venus_payload_fits(1, 300u << 20, 0));
+	assert(venus_payload_fits(1, VENUS_PAYLOAD_LIMIT, VENUS_PAYLOAD_LIMIT) && !venus_payload_fits(1, 4096, 300u << 20));
 
 	uint32_t reply_s0[] = {
 		180, 0x221009, 10, 1, 0x202001,

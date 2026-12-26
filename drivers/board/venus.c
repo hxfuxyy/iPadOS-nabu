@@ -640,7 +640,7 @@ venus_map_buffer_at(vm_offset_t payload, vm_size_t payload_bytes, uint32_t iova_
 		return false;
 	}
 	uint64_t end = (uint64_t)start + size;
-	uint64_t max_entries = (uint64_t)VENUS_PAYLOAD_LEAVES * VENUS_SMMU_ENTRIES;
+	uint64_t max_entries = (uint64_t)VENUS_PAYLOAD_POOL / VENUS_SMMU_PAGE;
 	for (uint64_t offset = start; offset < end; offset += VENUS_SMMU_PAGE) {
 		uint64_t idx = offset / VENUS_SMMU_PAGE;
 		if (idx >= max_entries || offset >= payload_bytes) {
@@ -666,8 +666,8 @@ venus_unmap_payload_at(struct venus *v, unsigned slot_index, uint32_t iova_base,
 	}
 	unsigned leaves = (unsigned)((*bytes_io + VENUS_SMMU_BLOCK - 1) / VENUS_SMMU_BLOCK);
 	unsigned first = (iova_base >> 21) & (VENUS_SMMU_ENTRIES - 1);
-	if (leaves > VENUS_PAYLOAD_LEAVES) {
-		leaves = VENUS_PAYLOAD_LEAVES;
+	if (leaves > (VENUS_MAX_SESSIONS - slot_index) * VENUS_PAYLOAD_LEAVES) {
+		leaves = (VENUS_MAX_SESSIONS - slot_index) * VENUS_PAYLOAD_LEAVES;
 	}
 	if (first + leaves > VENUS_SMMU_ENTRIES) {
 		leaves = VENUS_SMMU_ENTRIES - first;
@@ -697,14 +697,14 @@ venus_map_payload_at(struct venus *v, unsigned slot_index, uint32_t iova_base,
 {
 	if (!v->tables || *payload_out || slot_index >= VENUS_MAX_SESSIONS ||
 	    v->table_bytes < VENUS_DECODE_TABLE_BYTES ||
-	    !plan->bytes || plan->bytes > VENUS_PAYLOAD_LIMIT || (plan->bytes & PAGE_MASK)) {
+	    !plan->bytes || plan->bytes > VENUS_PAYLOAD_POOL || (plan->bytes & PAGE_MASK)) {
 		hakios_say("venus: invalid payload DMA plan (%u bytes, table_bytes %zu)\n",
 		    plan->bytes, (size_t)v->table_bytes);
 		return false;
 	}
 	unsigned leaves = (plan->bytes + VENUS_SMMU_BLOCK - 1) / VENUS_SMMU_BLOCK;
 	unsigned first = (iova_base >> 21) & (VENUS_SMMU_ENTRIES - 1);
-	if (leaves == 0 || leaves > VENUS_PAYLOAD_LEAVES || first + leaves > VENUS_SMMU_ENTRIES) {
+	if (leaves == 0 || leaves > (VENUS_MAX_SESSIONS - slot_index) * VENUS_PAYLOAD_LEAVES || first + leaves > VENUS_SMMU_ENTRIES) {
 		hakios_say("venus: payload DMA leaves out of range (%u)\n", leaves);
 		return false;
 	}
@@ -1699,6 +1699,16 @@ venus_unmap_slot_payload(struct venus_slot *slot)
 static bool
 venus_map_slot_payload(struct venus_slot *slot, const struct venus_decode_plan *plan)
 {
+	uint64_t others = 0;
+	for (unsigned i = 0; i < VENUS_MAX_SESSIONS; i++) {
+		if (i != slot->slot_index) {
+			others += venus_slots[i].payload_bytes;
+		}
+	}
+	if (!venus_payload_fits(slot->slot_index, plan->bytes, others)) {
+		hakios_say("venus: no room for %u bytes in session %u beside %llu\n", plan->bytes, slot->slot_index, others);
+		return false;
+	}
 	return venus_map_payload_at(&venus_hw, slot->slot_index, slot->payload_iova,
 	    &slot->payload, &slot->payload_bytes, plan);
 }
