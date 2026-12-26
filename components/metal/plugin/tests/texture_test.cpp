@@ -698,10 +698,21 @@ TEST(a_multisample_depth_is_tiled_at_its_samples_cpp) {
     CHECK_EQ(a->bytesPerRow(), 512u);
     CHECK_EQ(m->bytesPerRow(), 2048u);
     CHECK_EQ(m->buffer()->length(), 32u * 2048);
+    TextureDesc ds = four;
+    ds.format = PixelFormat::kDepth32FloatStencil8;
+    auto dst = Texture::make(r.gpu, ds, &why);
+    CHECK(dst != nullptr);
+    if (dst == nullptr) {
+        std::printf("       %s\n", why.c_str());
+    } else {
+        CHECK_EQ(dst->bytesPerRow(), 2048u);
+        CHECK_EQ(dst->depthPlaneBytes(), 65536u);
+        CHECK_EQ(dst->stencilOffset(), 65536u);
+        CHECK_EQ(dst->stencilPitch(), 512u);
+        CHECK_EQ(dst->stencilPlaneBytes(), 16384u);
+        CHECK(dst->buffer()->length() >= 65536u + 16384u);
+    }
     TextureDesc bad = four;
-    bad.format = PixelFormat::kDepth32FloatStencil8;
-    CHECK(has(refusedMake(r, bad), "a multisample Depth32Float_Stencil8 texture"));
-    bad = four;
     bad.usage = kTextureUsageRenderTarget | kTextureUsageWrite;
     CHECK(has(refusedMake(r, bad), "sampled too (5), not stored"));
     TextureDesc readToo = four;

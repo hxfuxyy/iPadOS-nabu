@@ -4775,6 +4775,62 @@ TEST(a_stencil_attachment_is_the_s8_plane_and_its_test_the_draws_state) {
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
+TEST(a_multisample_stencil_pass_binds_and_clears_whole_planes) {
+    using namespace a6xx;
+    Rig r;
+    std::string why;
+    TextureDesc md;
+    md.type = TextureType::k2DMultisample;
+    md.samples = 4;
+    md.width = md.height = 64;
+    md.usage = kTextureUsageRenderTarget;
+    auto ms = Texture::make(*r.gpu, md, &why);
+    CHECK(ms != nullptr);
+    if (ms == nullptr) return;
+    TextureDesc dd;
+    dd.format = PixelFormat::kDepth32FloatStencil8;
+    dd.width = dd.height = 64;
+    dd.type = TextureType::k2DMultisample;
+    dd.samples = 4;
+    dd.usage = kTextureUsageRenderTarget;
+    auto ds = Texture::make(*r.gpu, dd, &why);
+    CHECK(ds != nullptr);
+    if (ds == nullptr) {
+        std::printf("       %s\n", why.c_str());
+        return;
+    }
+    CHECK_EQ(ds->depthPlaneBytes(), 65536u);
+    CHECK_EQ(ds->stencilOffset(), 65536u);
+    CHECK_EQ(ds->stencilPitch(), 512u);
+    CHECK_EQ(ds->stencilPlaneBytes(), 32768u);
+    RenderPass pass;
+    pass.color0 = ms.get();
+    pass.depth = ds.get();
+    pass.stencil = ds.get();
+    pass.stencilLoad = LoadAction::kClear;
+    pass.clearStencil = 0x5a;
+    Program p = flatProgram();
+    p.samples = 4;
+    Draw d = wholeDraw(6);
+    d.stencil.enabled = true;
+    d.stencil.front = StencilFace{3, 0, 0, 2, 0xff, 0x0f};
+    d.stencil.back = d.stencil.front;
+    d.stencil.frontReference = 7;
+    d.stencil.backReference = 7;
+    Encoded e(r, p, pass, d);
+    CHECK(e.ok);
+    if (!e.ok) std::printf("       %s\n", e.error.c_str());
+    const uint64_t plane = ds->gpuAddress() + 65536;
+    CHECK_EQ(e.reg(REG_A6XX_RB_STENCIL_INFO), A6XX_RB_STENCIL_INFO_SEPARATE_STENCIL);
+    CHECK_EQ(e.reg(REG_A6XX_RB_STENCIL_INFO + 1), 512u >> 6);
+    CHECK_EQ(e.reg(REG_A6XX_RB_STENCIL_INFO + 2), 32768u >> 6);
+    CHECK_EQ(uint64_t(e.reg(REG_A6XX_RB_STENCIL_INFO + 3)) | uint64_t(e.reg(REG_A6XX_RB_STENCIL_INFO + 4)) << 32, plane);
+    auto cb = drawOnce(r, p, pass, d);
+    CHECK(cb->status() == CommandBuffer::kCompleted);
+    if (cb->status() != CommandBuffer::kCompleted) std::printf("       %s | %s\n", cb->error().c_str(), r.fake->stats().lastFault.c_str());
+    CHECK_EQ(r.fake->stats().faults, 0u);
+}
+
 TEST(a_program_longer_than_the_instruction_cache_is_preloaded_in_part) {
     Rig r;
     auto t = target(r);
