@@ -136,10 +136,11 @@ stalled_event(uint32_t *event, uint64_t *size, usb_device_event_data *data)
 	return 0;
 }
 
+static int usb_hw_stopped;
 static efi_status
 stop_gadget(void)
 {
-	
+	assert(usb_hw_stopped);
 	usb_stops++;
 	return stop_fails ? EFI_ERROR_BIT | 7 : 0;
 }
@@ -220,6 +221,7 @@ static void usbnet_poll_session(void) {}
 static int usb_hw_check(void) { return 0; }
 static int usb_hw_read(uint32_t *a, uint32_t *b, uint32_t *c)
 {
+	assert(!usb_hw_stopped);
 	*a = gadget_configured ? 7u << 3 : 0;
 	*b = 0;
 	*c = gadget_configured ? 0xf : 3;
@@ -402,7 +404,7 @@ main(void)
 	assert(usb_starts == starts && usb_stops == stops);
 	usbhost_handoff->data_attach.value++;
 	assert(!usbhost_handoff_poll());
-	assert(usb_starts == ++starts && usb_stops == ++stops);
+	assert(usb_starts == ++starts && usb_stops == ++stops && !usb_hw_stopped);
 	assert(!usbhost_handoff_poll());
 	assert(usb_starts == starts && usb_stops == stops);
 	gadget_configured = 1;
@@ -413,13 +415,13 @@ main(void)
 	usbhost_handoff->data_attach.value++;
 	start_fails = 1;
 	assert(usbhost_handoff_poll());
-	assert(usb_starts == ++starts && usb_stops == ++stops);
+	assert(usb_starts == ++starts && usb_stops == ++stops && usb_hw_stopped);
 	assert(usbhost_handoff_poll());
 	assert(usb_starts == starts && usb_stops == stops);
 	start_fails = 0;
 	ticks++;
 	assert(!usbhost_handoff_poll());
-	assert(usb_starts == ++starts && usb_stops == stops);
+	assert(usb_starts == ++starts && usb_stops == stops && !usb_hw_stopped);
 	assert(usbhost_handoff->loader_ack.value == HK_USB0_OWNER_LOADER);
 	puts("loader USB isolation: live fastboot log, blocked gadget, UFS reads and ownership passed");
 	return 0;

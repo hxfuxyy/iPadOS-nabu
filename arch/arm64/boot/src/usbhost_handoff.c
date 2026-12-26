@@ -82,7 +82,11 @@ usbhost_stop_gadget(void)
 		USB->abort_xfer(USB_EP_IN);
 		usb_tx_busy = 0;
 	}
-	return USB->stop != NULL && !EFI_ERROR(USB->stop());
+	if (USB->stop == NULL) return 0;
+	usb_hw_stopped = 1;
+	if (!EFI_ERROR(USB->stop())) return 1;
+	usb_hw_stopped = 0;
+	return 0;
 }
 
 static int
@@ -98,6 +102,7 @@ usbhost_start_gadget(void)
 		usbhost_retry_pending = 1;
 		return 0;
 	}
+	usb_hw_stopped = 0;
 	usbhost_retry_pending = 0;
 	usbhost_reset_gadget_state();
 	return 1;

@@ -35,6 +35,8 @@ static uint32_t usb_hw_last_addr, usb_hw_last_link, usb_hw_last_dalepena;
 static int usb_hw_reset_seen;
 static uint64_t usb_hw_cfg_since, usb_hw_ep1_missing_since;
 static int usbhost_kernel_owns;
+/* from the firmware's stop until its start the controller has no clock: a read of it then resets the tablet */
+static int usb_hw_stopped;
 static uint8_t *mtp_rx_buf, *mtp_tx_buf;
 static void mtp_link_changed(void);
 static int mtp_event(uint32_t msg, const usb_device_event_data *data);
@@ -43,7 +45,7 @@ static int usb_worker_yield_requested(void);
 static int
 usb_hw_read(uint32_t *dcfg, uint32_t *dsts, uint32_t *dalepena)
 {
-	if (PLAT == NULL || PLAT->usb == 0 || usbhost_kernel_owns) {
+	if (PLAT == NULL || PLAT->usb == 0 || usbhost_kernel_owns || usb_hw_stopped) {
 		return 0;
 	}
 	*dcfg = *(volatile uint32_t *)(uintptr_t)(PLAT->usb + DWC3_DCFG);
