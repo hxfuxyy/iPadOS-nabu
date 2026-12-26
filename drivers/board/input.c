@@ -252,7 +252,12 @@ touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y, bool from_dri
 			return;
 		}
 	}
-	if (from_driver && type >= HAKIOS_TOUCH_DOWN && type <= HAKIOS_TOUCH_UP) {
+	if ((type == HAKIOS_PEN_DOWN || type == HAKIOS_PEN_MOVE) && hakios_display_dark()) {
+		lck_mtx_unlock(&touch_lock);
+		return;
+	}
+	if (from_driver && ((type >= HAKIOS_TOUCH_DOWN && type <= HAKIOS_TOUCH_UP) ||
+	    (type >= HAKIOS_PEN_DOWN && type <= HAKIOS_PEN_UP))) {
 		x = hakios_display_fit_touch(&touch_fit, x, 0);
 		y = hakios_display_fit_touch(&touch_fit, y, 1);
 	}
@@ -329,6 +334,9 @@ again:
 		if (t.type == HAKIOS_TOUCH_UP) sleep_contacts &= ~(1u << (t.finger & 31));
 		if (hakios_display_dark() && (t.type == HAKIOS_TOUCH_DOWN || t.type == HAKIOS_TOUCH_MOVE)) {
 			sleep_contacts |= 1u << (t.finger & 31);
+			continue;
+		}
+		if (hakios_display_dark() && (t.type == HAKIOS_PEN_DOWN || t.type == HAKIOS_PEN_MOVE)) {
 			continue;
 		}
 		lck_mtx_unlock(&touch_lock);
