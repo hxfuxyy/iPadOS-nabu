@@ -327,7 +327,8 @@ if ((container)); then
 		((yes)) && args+=(--yes)
 		[[ -z $serial ]] || args+=(--serial "$serial")
 		prepare_firmware
-		ui_run "Container image" "$logs/container.log" "" "$engine" build --platform linux/amd64 -t hakios-local - < Containerfile
+		# ui_run's background job has no stdin
+		ui_run "Container image" "$logs/container.log" "" bash -c 'exec "$1" build --platform linux/amd64 -t hakios-local - < Containerfile' _ "$engine"
 		volume=${HAKIOS_DOCKER_VOLUME:-hakios-build-work}
 		"$engine" volume create "$volume" >/dev/null
 		probe=$("$engine" run --rm --platform linux/amd64 -v "$volume:/work" hakios-local bash -c '
@@ -419,7 +420,7 @@ if ((container)); then
 	[[ ${engine##*/} != podman ]] || user_namespace+=(--userns=keep-id)
 	prepare_firmware
 	mkdir -p .hakios-home
-	ui_run "Container image" "$logs/container.log" "" "$engine" build -t hakios-local - < Containerfile
+	ui_run "Container image" "$logs/container.log" "" bash -c 'exec "$1" build -t hakios-local - < Containerfile' _ "$engine"
 	tty_flag=()
 	[[ -t 1 ]] && tty_flag=(-t)
 	"$engine" run --rm "${tty_flag[@]}" "${user_namespace[@]}" --user "$(id -u):$(id -g)" -e HOME=/workspace/.hakios-home -e HAKIOS_CONTAINER=1 \
