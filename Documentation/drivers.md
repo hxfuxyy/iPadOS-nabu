@@ -153,6 +153,11 @@ Firmware information supplies the controller's coordinate range; touch coordinat
 for `/dev/hakios-touch`. The polling thread reads every 8 ms, so a short contact between polls may
 be missed. Recovery reloads RAM after ESD or repeated watchdog/error frames, with three retries.
 
+An active pen of the WGP protocol comes in the same report, after the fingers. It is posted
+with its pressure and tilt and reaches iPadOS as a Pencil (`send_pen()` in `userland/userland/src/inject.c`).
+Contacts on the glass are ignored while the pen is near, until they lift. `touch_pen=2` posts the tip as a
+finger, `touch_pen=0` turns the pen off. Tried with a Dell PN7522W.
+
 `workbench/touch_nt36523_test.c` compiles the driver against a paged SPI chip model with synthetic
 firmware. It checks hardware CRC setup, chunked SRAM writes, cascade completion, retries,
 firmware validation, report checksums, contact transitions, recovery markers and tiled pin addresses.

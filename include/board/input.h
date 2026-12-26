@@ -28,7 +28,17 @@
 #define HAKIOS_MOUSE_MOVE      9       /* hardware mouse: finger = button mask, x/y = delta + 32768 */
 #define HAKIOS_MOUSE_SCROLL    10      /* hardware mouse wheel: finger = button mask, x/y = scroll + 32768 */
 #define HAKIOS_DEVICE_STATE    11      /* hardware HID attach/detach: finger = HAKIOS_DEV_*, x = 1 attached / 0 detached */
+#define HAKIOS_PEN_DOWN        12      /* an active pen's tip: x, y as a finger's; finger = HAKIOS_PEN_PACK() */
+#define HAKIOS_PEN_MOVE        13
+#define HAKIOS_PEN_UP          14
 #define HAKIOS_MOUSE_DELTA_BIAS 32768u
+
+/* A pen's pressure (0..4095) and how it leans towards the right and the bottom edge, in degrees (-128..127). */
+#define HAKIOS_PEN_PACK(pressure, tilt_x, tilt_y) (((uint32_t)(pressure) & 0xfffu) | \
+	((uint32_t)((tilt_x) + 128) & 0xffu) << 12 | ((uint32_t)((tilt_y) + 128) & 0xffu) << 20)
+#define HAKIOS_PEN_PRESSURE(v) ((v) & 0xfffu)
+#define HAKIOS_PEN_TILT_X(v)   ((int)((v) >> 12 & 0xffu) - 128)
+#define HAKIOS_PEN_TILT_Y(v)   ((int)((v) >> 20 & 0xffu) - 128)
 
 /* Device IDs for HAKIOS_DEVICE_STATE (kept disjoint from HAKIOS_BUTTON_* 1..4 for older userland compatibility). */
 #define HAKIOS_DEV_KEYBOARD    101
