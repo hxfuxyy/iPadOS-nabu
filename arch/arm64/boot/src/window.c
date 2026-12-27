@@ -113,7 +113,7 @@ consider_window_candidate(uint64_t lo, uint64_t hi, struct window_choice *ch)
 static struct hk_ram_range free_runs[65536 / sizeof(efi_memory_descriptor)];
 
 static int
-read_free_runs(void)
+read_free_descriptors(void)
 {
 	static _Alignas(efi_memory_descriptor) uint8_t map_buf[65536];
 	uint64_t map_size = sizeof(map_buf), map_key, desc_size;
@@ -126,7 +126,7 @@ read_free_runs(void)
 		print("GetMemoryMap failed\n");
 		return -1;
 	}
-	/* Collect EfiConventionalMemory descriptors sorted by address and merge adjacent ones. */
+	/* Collect EfiConventionalMemory descriptors sorted by address, retaining boundaries for AllocateAddress. */
 	for (uint64_t off = 0; off < map_size; off += desc_size) {
 		efi_memory_descriptor *d = (efi_memory_descriptor *)(map_buf + off);
 		if (d->type != EfiConventionalMemory || d->pages == 0 || (d->attribute >> 63) != 0 ||
@@ -145,32 +145,49 @@ read_free_runs(void)
 		free_runs[pos].start = lo;
 		free_runs[pos].end = hi;
 	}
-	unsigned int merged = 0;
-	for (unsigned int i = 0; i < nruns; i++) {
-		if (merged > 0 && free_runs[i].start <= free_runs[merged - 1].end) {
-			if (free_runs[i].end > free_runs[merged - 1].end) {
-				free_runs[merged - 1].end = free_runs[i].end;
-			}
-		} else {
-			free_runs[merged++] = free_runs[i];
+	return (int)nruns;
+}
+
+static struct hk_ram_range
+next_free_run(int *index, int nruns)
+{
+	struct hk_ram_range run = free_runs[(*index)++];
+	while (*index < nruns && free_runs[*index].start <= run.end) {
+		if (free_runs[*index].end > run.end) {
+			run.end = free_runs[*index].end;
 		}
+		(*index)++;
 	}
-	return (int)merged;
+	return run;
 }
 
 static int
-find_window_range(uint64_t *base_out, uint64_t *size_out)
+read_free_runs(void)
+{
+	int nruns = read_free_descriptors();
+	if (nruns < 0) {
+		return -1;
+	}
+	int merged = 0;
+	for (int i = 0; i < nruns;) {
+		free_runs[merged++] = next_free_run(&i, nruns);
+	}
+	return merged;
+}
+
+static int
+select_window_range(int nruns, int merge, uint64_t *base_out, uint64_t *size_out)
 {
 	struct window_choice ch = {0, 0, 0, 0};
 	uint64_t best_base, best_size;
 	uint64_t pay_lo = payload_at, pay_hi = payload_at + PAYLOAD_MAX_SIZE;
-	int nruns = read_free_runs();
 
 	if (nruns < 0) {
 		return -1;
 	}
-	for (int i = 0; i < nruns; i++) {
-		uint64_t lo = free_runs[i].start, hi = free_runs[i].end;
+	for (int i = 0; i < nruns;) {
+		struct hk_ram_range run = merge ? next_free_run(&i, nruns) : free_runs[i++];
+		uint64_t lo = run.start, hi = run.end;
 		if (lo < pay_hi && hi > pay_lo) {
 			if (pay_lo > lo) {
 				consider_window_candidate(lo, pay_lo, &ch);
@@ -199,6 +216,29 @@ find_window_range(uint64_t *base_out, uint64_t *size_out)
 	*base_out = best_base;
 	*size_out = best_size;
 	return best_size != 0 ? 1 : 0;
+}
+
+static int
+find_window_range(uint64_t *base_out, uint64_t *size_out)
+{
+	return select_window_range(read_free_descriptors(), 1, base_out, size_out);
+}
+
+/* Alignment, payload exclusion and MAX_MEM_SIZE can leave a merged choice in one descriptor. */
+static int
+crosses_descriptor_boundary(int nruns, uint64_t base, uint64_t size)
+{
+	int crosses = 0;
+	for (int i = 0; i < nruns; i++) {
+		if (free_runs[i].start <= base && free_runs[i].end >= base + size) {
+			return 0;
+		}
+		if (i && free_runs[i - 1].end == free_runs[i].start &&
+		    base < free_runs[i].start && free_runs[i].start < base + size) {
+			crosses = 1;
+		}
+	}
+	return crosses;
 }
 
 static void
@@ -236,7 +276,8 @@ choose_window(const struct payload_info *pi)
 		return 1;
 	}
 	print_memory_map();
-	int found = find_window_range(&best_base, &best_size);
+	int nruns = read_free_descriptors();
+	int found = select_window_range(nruns, 1, &best_base, &best_size);
 	if (found < 0) {
 		return 0;
 	}
@@ -255,6 +296,17 @@ choose_window(const struct payload_info *pi)
 
 	uint64_t claim = best_base;
 	efi_status s = BS->allocate_pages(AllocateAddress, EfiLoaderData, best_size >> 12, &claim);
+	/* Aloha can reject a contiguous claim across adjacent free descriptors. */
+	if (s == (EFI_ERROR_BIT | 14) /* EFI_NOT_FOUND */ && !pi->forced_base &&
+	    crosses_descriptor_boundary(nruns, best_base, best_size)) {
+		uint64_t base, size;
+		if (select_window_range(nruns, 0, &base, &size) > 0) {
+			best_base = base;
+			best_size = size;
+			claim = best_base;
+			s = BS->allocate_pages(AllocateAddress, EfiLoaderData, best_size >> 12, &claim);
+		}
+	}
 	if (EFI_ERROR(s)) {
 		print("phys window %x size %x, claim status %x\n", best_base, best_size, s);
 		return 0;
