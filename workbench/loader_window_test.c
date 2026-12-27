@@ -57,7 +57,7 @@ static int failures;
 static struct { uint32_t type; uint64_t from, to, attribute; } ranges[256];
 static unsigned range_count, descriptor_size = sizeof(efi_memory_descriptor);
 static unsigned maps_asked;
-static efi_status map_status, claim_status, low_status;
+static efi_status map_status, claim_status, low_status, first_claim_status;
 static uint64_t extra_refused, low_alloc_at = 0x90000000ULL;
 static struct { int how, kind; uint64_t pages, at; } claims[HK_NABU_RAM_MAX + 2];
 static unsigned claim_count;
@@ -108,6 +108,9 @@ allocate_pages(int how, int kind, uint64_t pages, uint64_t *at)
 			*at = low_alloc_at;
 		}
 		return low_status;
+	}
+	if (claim_count == 1 && first_claim_status) {
+		return first_claim_status;
 	}
 	return *at == extra_refused ? EFI_ERROR_BIT | 14 : claim_status;
 }
@@ -282,6 +285,81 @@ forced_base(void)
 }
 
 static void
+aloha_map(void)
+{
+	payload_at = 0xa4000000ULL;
+	range(EfiConventionalMemory, 0xc3800000ULL, 0x180000000ULL);
+	range(EfiConventionalMemory, 0x180000000ULL, 0x200000000ULL);
+}
+
+static void
+aloha_retry(void)
+{
+	aloha_map();
+	first_claim_status = EFI_ERROR_BIT | 14;
+	CHECK(choose() && claim_count == 2, "retry the refused merged claim once");
+	CHECK(claims[0].how == AllocateAddress && claims[0].kind == EfiLoaderData &&
+	    claims[0].at == 0xc4000000ULL && claims[0].pages == (0x13c000000ULL >> 12), "merged claim first");
+	CHECK(claims[1].how == AllocateAddress && claims[1].kind == EfiLoaderData &&
+	    claims[1].at == 0xc4000000ULL && claims[1].pages == (0xbc000000ULL >> 12), "stop at the descriptor boundary");
+	CHECK(low_dma == 0xc4000000ULL && win_base == 0xcc000000ULL && win_size == 0xb4000000ULL,
+	    "carve DMA from the successful claim");
+}
+
+static void
+aloha_merged(void)
+{
+	aloha_map();
+	CHECK(choose() && claim_count == 1 && low_dma == 0xc4000000ULL &&
+	    win_base == 0xcc000000ULL && win_size == 0x134000000ULL, "keep the full window when accepted");
+}
+
+static void
+aloha_refused(void)
+{
+	aloha_map();
+	claim_status = EFI_ERROR_BIT | 14;
+	CHECK(!choose() && claim_count == 2 && !win_size && !low_dma, "stop after one unsuccessful retry");
+}
+
+static void
+aloha_other_error(void)
+{
+	aloha_map();
+	first_claim_status = EFI_ERROR_BIT | 9;
+	CHECK(!choose() && claim_count == 1, "do not retry out of resources");
+}
+
+static void
+aloha_forced(void)
+{
+	aloha_map();
+	payload.forced_base = 0xc4000000ULL;
+	first_claim_status = EFI_ERROR_BIT | 14;
+	CHECK(!choose() && claim_count == 1 && claims[0].pages == (MAX_MEM_SIZE >> 12), "never retry a forced claim");
+}
+
+static void
+capped_single_descriptor(void)
+{
+	range(EfiConventionalMemory, 4 * GB, 4 * GB + MAX_MEM_SIZE);
+	range(EfiConventionalMemory, 4 * GB + MAX_MEM_SIZE, 16 * GB);
+	first_claim_status = EFI_ERROR_BIT | 14;
+	CHECK(!choose() && claim_count == 1, "the capped claim ends before the second descriptor");
+}
+
+static void
+retry_dma_preference(void)
+{
+	payload_at = 0xa4000000ULL;
+	range(EfiConventionalMemory, 4 * GB, 8 * GB);
+	range(EfiConventionalMemory, 2 * GB, 4 * GB);
+	first_claim_status = EFI_ERROR_BIT | 14;
+	CHECK(choose() && claim_count == 2 && claims[1].at == 0xa8000000ULL &&
+	    claims[1].pages == (0x58000000ULL >> 12), "prefer low DMA room after excluding the payload");
+}
+
+static void
 fragmented_map(void)
 {
 	for (unsigned i = 0; i < 130; ++i)
@@ -406,6 +484,9 @@ int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
+		{ "aloha_retry", aloha_retry }, { "aloha_merged", aloha_merged }, { "aloha_refused", aloha_refused },
+		{ "aloha_other_error", aloha_other_error }, { "aloha_forced", aloha_forced },
+		{ "capped_single_descriptor", capped_single_descriptor }, { "retry_dma_preference", retry_dma_preference },
 		{ "nabu_extra_latest", nabu_extra_latest }, { "nabu_extra_split", nabu_extra_split },
 		{ "nabu_extra_payload_overlap", nabu_extra_payload_overlap }, { "nabu_extra_separate_dma", nabu_extra_separate_dma },
 		{ "fragmented_map", fragmented_map }, { "small_window", small_window },
