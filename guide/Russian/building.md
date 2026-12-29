@@ -67,8 +67,8 @@ git clone --recursive https://github.com/theos/theos.git .hakios/theos
 curl -fL https://github.com/L1ghtmann/llvm-project/releases/download/test-210562a/iOSToolchain-x86_64.tar.xz -o .hakios/cctools.tar.xz
 mkdir -p .hakios/theos/toolchain .hakios/theos/sdks
 tar -xJf .hakios/cctools.tar.xz -C .hakios/theos/toolchain
-curl -fL https://github.com/theos/sdks/archive/refs/heads/master.tar.gz -o .hakios/sdks.tar.gz
-tar -xzf .hakios/sdks.tar.gz -C .hakios/theos/sdks --strip-components=1 sdks-master/iPhoneOS16.5.sdk
+curl -fL https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz -o .hakios/sdk.tar.xz
+tar -xJf .hakios/sdk.tar.xz -C .hakios/theos/sdks
 ```
 
 ## 4. Настройте терминал

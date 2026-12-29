@@ -121,8 +121,9 @@ prereq_fetch_tools() {
 	sdk=$THEOS/sdks/iPhoneOS16.5.sdk
 	if [[ ! -d $sdk ]]; then
 		mkdir -p "$THEOS/sdks"
-		curl -fL --retry 3 https://github.com/theos/sdks/archive/refs/heads/master.tar.gz -o .hakios/sdks.tar.gz
-		tar -xzf .hakios/sdks.tar.gz -C "$THEOS/sdks" --strip-components=1 sdks-master/iPhoneOS16.5.sdk
+		curl -fL --retry 3 https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz -o .hakios/sdk.tar.xz
+		printf '%s  %s\n' 5e0fd3f01266cce4ce012d4a99b38eb56578fca40d09edc81cd83dee958202fb .hakios/sdk.tar.xz | sha256sum -c
+		tar -xJf .hakios/sdk.tar.xz -C "$THEOS/sdks"
 	fi
 	command -v ldid >/dev/null || [[ -x $THEOS/toolchain/linux/iphone/bin/ldid ]] || { echo "install ldid" >&2; return 1; }
 }
