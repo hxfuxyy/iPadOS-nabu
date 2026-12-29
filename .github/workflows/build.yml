@@ -1,4 +1,4 @@
-name: HakiOS
+name: Build
 
 on:
   push:
@@ -18,7 +18,7 @@ defaults:
 
 jobs:
   build:
-    name: get-hakios.sh
+    name: Build HakiOS and Android installer
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     env:
@@ -30,12 +30,28 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Free disk space
+
+      - name: Free disk space while keeping the Android SDK and Java
         run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift \
+            /usr/local/lib/android/sdk/{ndk,system-images,emulator,cmake} \
+            /opt/hostedtoolcache/{CodeQL,go,Python,Ruby}
           df -h /
-      - name: Nothing in the tree that must not be published
+
+      - name: Check publishable files
         run: tools/check-publishable.sh
+
+      - name: Prepare Android SDK for the installer
+        run: |
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          if [[ ! -x "$sdk/build-tools/36.0.0/aapt2" || ! -s "$sdk/platforms/android-36/android.jar" ]]; then
+            "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" \
+              "build-tools;36.0.0" "platforms;android-36"
+          fi
+          "$sdk/build-tools/36.0.0/aapt2" version
+          javac -version
+
       - name: Tools for the checks
         run: |
           for attempt in 1 2 3; do
@@ -43,10 +59,11 @@ jobs:
                sudo timeout 240 apt-get install -y -q shellcheck clang clang-20 lld llvm zlib1g-dev libssl-dev; then
               exit 0
             fi
-            echo "attempt $attempt failed; waiting"
+            echo "Attempt $attempt failed"
             sleep $((attempt * 30))
           done
           exit 1
+
       - name: Lint, boards, docs and host tests
         run: make check
       - name: Metal host tests
@@ -57,53 +74,65 @@ jobs:
         run: PATH=/usr/lib/llvm-20/bin:$PATH kernel/syntax-check.sh
       - name: Installer app tests
         run: bash tools/android/hakios-installer/tests/run.sh
-      - name: Build with get-hakios.sh
-        run: bash get-hakios.sh --dir "$GITHUB_WORKSPACE" --no-install --yes
+
+      - name: Build images and installer APK
+        run: bash get-hakios.sh --dir "$GITHUB_WORKSPACE" --no-install --yes --apk
+
+      - name: Verify outputs and write summary
+        working-directory: out
+        run: |
+          files=(hakios.img hakios.xnup system27-ipad.apfs root26-dsu.apfs hakios-installer.apk)
+          for file in "${files[@]}" SHA256SUMS.txt; do
+            if [[ ! -f "$file" || ! -s "$file" || -L "$file" ]]; then
+              echo "::error::Missing or invalid output out/$file"
+              exit 1
+            fi
+          done
+          sha256sum --check --strict SHA256SUMS.txt
+          {
+            echo '| File | Size |'
+            echo '|---|---:|'
+            for file in "${files[@]}"; do
+              printf '| %s | %s |\n' "$file" "$(du -h --apparent-size "$file" | cut -f1)"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Unencrypted. Anyone with access to the artifacts can read the images.
+      - name: Upload HakiOS images, APK and checksums
+        uses: actions/upload-artifact@v7
+        with:
+          name: hakios
+          path: |
+            out/hakios.img
+            out/hakios.xnup
+            out/system27-ipad.apfs
+            out/root26-dsu.apfs
+            out/hakios-installer.apk
+            out/SHA256SUMS.txt
+          compression-level: 1
+          if-no-files-found: error
+
+      - name: Collect kernel and loader
+        run: |
+          mkdir -p "$RUNNER_TEMP/own"
+          cp .hakios/xnu/BUILD/obj/mach.development.bcm2837 arch/arm64/boot/loader.efi "$RUNNER_TEMP/own/"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kernel-and-loader
+          path: ${{ runner.temp }}/own
+          if-no-files-found: error
+
       - name: Disk space and logs
         if: always()
         run: |
           df -h /
           mkdir -p "$RUNNER_TEMP/logs"
           cp -a .hakios/logs/. "$RUNNER_TEMP/logs/" || true
+
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: logs
           path: ${{ runner.temp }}/logs
           if-no-files-found: ignore
-      - name: HakiOS' own files
-        run: |
-          mkdir -p "$RUNNER_TEMP/own"
-          cp .hakios/xnu/BUILD/obj/mach.development.bcm2837 arch/arm64/boot/loader.efi "$RUNNER_TEMP/own/"
-          {
-            echo '| File | Size |'
-            echo '|---|---:|'
-            find out -type f -printf '%f\t%s\n' | sort | awk -F '\t' '{printf "| `%s` | %.1f MB |\n", $1, $2 / 1048576}'
-          } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: kernel-and-loader
-          path: ${{ runner.temp }}/own
-          if-no-files-found: error
-      # The images hold Apple's software and anyone can download the artifacts of a public repository
-      - name: Encrypt out/
-        id: pack
-        env:
-          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
-        run: |
-          if [ -z "$ARTIFACT_PASSWORD" ]; then
-            echo '::warning::No ARTIFACT_PASSWORD secret: the images in out/ were built but not uploaded'
-            exit 0
-          fi
-          rm -rf .hakios/ios .hakios/xnu
-          mkdir -p "$RUNNER_TEMP/packed"
-          (cd out && 7z a -tzip -mem=AES256 -mx=1 -bso0 -bsp0 "-p$ARTIFACT_PASSWORD" "$RUNNER_TEMP/packed/hakios-out.zip" .)
-          ls -lh "$RUNNER_TEMP/packed"
-          echo 'packed=1' >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v7
-        if: steps.pack.outputs.packed == '1'
-        with:
-          name: hakios
-          path: ${{ runner.temp }}/packed
-          compression-level: 0
-          if-no-files-found: error
