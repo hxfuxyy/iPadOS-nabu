@@ -10,59 +10,14 @@ permissions:
 
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_name != '27.2' && github.ref_name != '18.6.2' }}
+  cancel-in-progress: true
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  prepare:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - name: Nothing in the tree that must not be published
-        run: tools/check-publishable.sh
-
-  check:
-    needs: prepare
-    name: check (${{ matrix.name }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: tests
-            run: make check
-          - name: metal
-            run: make -C components/metal/plugin test -j"$(nproc)"
-          - name: kernel tree
-            run: kernel/verify.sh
-          - name: kernel syntax
-            run: PATH=/usr/lib/llvm-20/bin:$PATH kernel/syntax-check.sh
-          - name: installer app
-            run: bash tools/android/hakios-installer/tests/run.sh
-    steps:
-      - uses: actions/checkout@v5
-      - name: Tools
-        run: |
-          for attempt in 1 2 3; do
-            if sudo timeout 240 apt-get update -q &&
-               sudo timeout 240 apt-get install -y -q shellcheck clang clang-20 lld llvm zlib1g-dev libssl-dev; then
-              exit 0
-            fi
-            echo "attempt $attempt failed; waiting"
-            sleep $((attempt * 30))
-          done
-          exit 1
-      - run: ${{ matrix.run }}
-
   build:
-    needs: prepare
     name: get-hakios.sh
     runs-on: ubuntu-24.04
     timeout-minutes: 350
@@ -79,6 +34,29 @@ jobs:
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache
           df -h /
+      - name: Nothing in the tree that must not be published
+        run: tools/check-publishable.sh
+      - name: Tools for the checks
+        run: |
+          for attempt in 1 2 3; do
+            if sudo timeout 240 apt-get update -q &&
+               sudo timeout 240 apt-get install -y -q shellcheck clang clang-20 lld llvm zlib1g-dev libssl-dev; then
+              exit 0
+            fi
+            echo "attempt $attempt failed; waiting"
+            sleep $((attempt * 30))
+          done
+          exit 1
+      - name: Lint, boards, docs and host tests
+        run: make check
+      - name: Metal host tests
+        run: make -C components/metal/plugin test -j"$(nproc)"
+      - name: Kernel tree
+        run: kernel/verify.sh
+      - name: Kernel syntax
+        run: PATH=/usr/lib/llvm-20/bin:$PATH kernel/syntax-check.sh
+      - name: Installer app tests
+        run: bash tools/android/hakios-installer/tests/run.sh
       - name: Build with get-hakios.sh
         run: bash get-hakios.sh --dir "$GITHUB_WORKSPACE" --no-install --yes
       - name: Disk space and logs

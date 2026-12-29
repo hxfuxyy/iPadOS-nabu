@@ -1,12 +1,13 @@
 # Automated checks
 
-`.github/workflows/build.yml` runs on every push and pull request:
+`.github/workflows/build.yml` runs on every push and pull request, as one job. A new push cancels the run before it.
 
-| Job | What it does | Artifact |
-|---|---|---|
-| `prepare` | nothing in the tree that must not be published | |
-| `check` | lint, boards, docs and host tests; Metal host tests; the kernel tree; syntax of the kernel files HakiOS adds; tests of the installer app | |
-| `get-hakios.sh` | `get-hakios.sh --no-install --yes`, the same build as on your PC | `kernel-and-loader`, `hakios`, `logs` |
+1. Nothing in the tree that must not be published.
+2. Lint, boards, docs and host tests; Metal host tests; the kernel tree; syntax of the kernel files HakiOS adds; tests
+   of the installer app.
+3. `get-hakios.sh --no-install --yes`, the same build as on your PC.
+
+It keeps three artifacts: `kernel-and-loader`, `hakios` and `logs`.
 
 `kernel-and-loader` has the kernel and `loader.efi`. `hakios` is everything in `out/`: `hakios.img`, `hakios.xnup`,
 `system27-ipad.apfs`, `root26-dsu.apfs` and `SHA256SUMS.txt`.
