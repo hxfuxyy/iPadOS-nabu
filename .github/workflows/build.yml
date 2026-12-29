@@ -1,0 +1,276 @@
+name: HakiOS
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_name != '27.2' && github.ref_name != '18.6.2' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Nothing in the tree that must not be published
+        run: tools/check-publishable.sh
+
+  check:
+    needs: prepare
+    name: check (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: tests
+            run: make check
+          - name: metal
+            run: make -C components/metal/plugin test -j"$(nproc)"
+          - name: kernel tree
+            run: kernel/verify.sh
+          - name: kernel syntax
+            run: PATH=/usr/lib/llvm-20/bin:$PATH kernel/syntax-check.sh
+    steps:
+      - uses: actions/checkout@v5
+      - name: Tools
+        run: |
+          for attempt in 1 2 3; do
+            if sudo timeout 240 apt-get update -q &&
+               sudo timeout 240 apt-get install -y -q shellcheck clang clang-20 lld llvm zlib1g-dev libssl-dev; then
+              exit 0
+            fi
+            echo "attempt $attempt failed; waiting"
+            sleep $((attempt * 30))
+          done
+          exit 1
+      - run: ${{ matrix.run }}
+
+  uefi:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential clang lld llvm nasm acpica-tools gcc-aarch64-linux-gnu \
+            g++-aarch64-linux-gnu python3-venv uuid-dev
+      - name: Build the UEFI and BootShim
+        run: |
+          mkdir -p "$RUNNER_TEMP/overlay" "$RUNNER_TEMP/out"
+          bash arch/arm64/boot/uefi/apply.sh "$RUNNER_TEMP/overlay"
+          cd arch/arm64/boot/Mu-Silicium
+          find . -name nasm_ext_dep.yaml -delete
+          python3 -m venv .venv
+          source .venv/bin/activate
+          python3 -m pip install -q -r pip-requirements.txt
+          python3 build_uefi.py -d nabu -r RELEASE
+          make -B -C BootShim REQUIRES_KERNEL_HEADER=1 FD_BASE=0x9FC00000 FD_SIZE=0x300000 \
+            CFLAGS='--target=aarch64-linux-gnu -DPAYLOAD_BASE=0xF0000000'
+          cp Build/nabuPkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd BootShim/BootShim.bin "$RUNNER_TEMP/out/"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: uefi
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+
+  loader:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q clang lld
+      - name: The loader compiles
+        run: arch/arm64/boot/build.sh
+      - name: Build hakios.efi for rEFInd
+        run: |
+          bash arch/arm64/boot/refind/build.sh "$RUNNER_TEMP/out/hakios.efi"
+          rm -f "$RUNNER_TEMP/out/hakios.obj"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: refind
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+
+  darwin:
+    needs: prepare
+    name: ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [kernel, metal, libraries]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/darwin-toolchain
+      - name: Assemble XNU
+        run: |
+          mkdir -p "$RUNNER_TEMP/out" "$RUNNER_TEMP/obj"
+          kernel/assemble.sh "$XNU_SRC"
+          python3 tools/mk-nt36523-fw.py firmware/nabu/novatek_nt36523_k82_fw01.bin "$XNU_SRC/bsd/dev/board/nt36523_fw.h"
+      - name: Build the kernel
+        if: matrix.part == 'kernel'
+        run: |
+          kernel/build.sh
+          cp "$XNU_SRC/BUILD/obj/mach.development.bcm2837" "$RUNNER_TEMP/out/"
+      - name: Prepare the SDK
+        if: matrix.part != 'kernel'
+        run: |
+          kernel/build.sh exporthdrs || true
+          test -x "$XNU_SRC-deps/host/bin/xnu-clang++"
+      - name: Build HakiosMetal
+        if: matrix.part == 'metal'
+        run: |
+          OBJ="$RUNNER_TEMP/obj" bash darwin/userland/metal.sh
+          mkdir -p "$RUNNER_TEMP/out/HakiosMetal.bundle"
+          cp "$RUNNER_TEMP/obj/HakiosMetal" "$RUNNER_TEMP/out/HakiosMetal.bundle/"
+          cp components/metal/plugin/plugin/HakiosMetal.plist "$RUNNER_TEMP/out/HakiosMetal.bundle/Info.plist"
+      - name: Build the iPadOS libraries
+        if: matrix.part == 'libraries'
+        env:
+          APPLE_ID: '0'
+          BUILD: 24B119
+          PRODUCT: iPad12,1
+        run: |
+          IOS="$RUNNER_TEMP/ios" OBJ="$RUNNER_TEMP/obj" bash darwin/userland/inj26.sh
+          for file in "$RUNNER_TEMP"/obj/*; do
+            [ -f "$file" ] || continue
+            case $(file -b "$file") in *'dynamically linked shared'* | *bundle*) cp "$file" "$RUNNER_TEMP/out/" ;; esac
+          done
+      - name: What went wrong
+        if: failure()
+        run: |
+          for log in "$XNU_SRC-deps"/{exporthdrs,build}.log "$XNU_SRC-deps"/stage1/*.log "$RUNNER_TEMP"/obj/*.log; do
+            [ -f "$log" ] || continue
+            echo "::group::${log##*/}"
+            tail -100 "$log"
+            echo '::endgroup::'
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.part }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+
+  app:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Android SDK
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export PATH="$SDK/cmdline-tools/latest/bin:$PATH"
+          yes | sdkmanager --sdk_root="$SDK" --licenses > /dev/null || true
+          sdkmanager --sdk_root="$SDK" "platforms;android-35" "build-tools;36.0.0" > /dev/null
+          sudo apt-get update -q
+          sudo apt-get install -y -q clang lld
+      - name: Test and build
+        run: |
+          bash tools/android/hakios-installer/tests/run.sh
+          bash tools/android/hakios-installer/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app
+          path: tools/android/hakios-installer/out/hakios-installer.apk
+          if-no-files-found: error
+
+  system:
+    needs: prepare
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      IOS: ${{ github.workspace }}/../ios
+      APPLE_ID: '0'
+      JB: '0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: ./.github/actions/darwin-toolchain
+      - name: 7-Zip and ipsw
+        run: |
+          mkdir "$RUNNER_TEMP/tools"
+          curl -fsSL --retry 3 https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-x64.tar.xz | tar -xJ -C "$RUNNER_TEMP/tools"
+          curl -fsSL --retry 3 https://github.com/blacktop/ipsw/releases/download/v3.1.752/ipsw_3.1.752_linux_x86_64.tar.gz -o "$RUNNER_TEMP/ipsw.tar.gz"
+          echo "aba04831dec476a08354fb317946e8f002d8d05e50eecbfa3a29a146ff34b3de  $RUNNER_TEMP/ipsw.tar.gz" | sha256sum -c --quiet
+          tar -xzf "$RUNNER_TEMP/ipsw.tar.gz" -C "$RUNNER_TEMP/tools" ipsw
+          sudo install -m 755 "$RUNNER_TEMP/tools/7zz" /usr/local/bin/7z
+          sudo install -m 755 "$RUNNER_TEMP/tools/ipsw" /usr/local/bin/ipsw
+      - name: Prepare the SDK
+        run: |
+          kernel/assemble.sh "$XNU_SRC"
+          kernel/build.sh exporthdrs || true
+          test -x "$XNU_SRC-deps/host/bin/xnu-clang++"
+      - name: Take iPadOS from Apple
+        run: |
+          mkdir -p "$IOS"
+          ipsw=$(darwin/tools/fetch-ipsw.sh "$IOS" | tail -n 1)
+          darwin/tools/unpack.sh --consume "$ipsw" "$IOS"
+          df -h /
+      - name: Build the system image, it stays on this machine
+        run: |
+          scripts/build-all.sh --apfs
+          ls -lh build/*.apfs "$IOS/root26-dsu.apfs"
+
+  package:
+    needs: [check, uefi, loader, darwin, app]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: hakios
+      - name: Sums and summary
+        run: |
+          cd hakios
+          find . -type f -printf '%P\0' | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/sums"
+          mv "$RUNNER_TEMP/sums" SHA256SUMS.txt
+          {
+            echo '| File | Size |'
+            echo '|---|---:|'
+            find . -type f -printf '%P\t%s\n' | sort | awk -F '\t' '{printf "| `%s` | %.1f KB |\n", $1, $2 / 1024}'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hakios
+          path: hakios
+          if-no-files-found: error
