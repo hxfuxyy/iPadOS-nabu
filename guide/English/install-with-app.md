@@ -43,15 +43,19 @@ You can delete `hakios.zip` afterwards.
 
 ## 3. Start iPadOS
 
-Press **Start iPadOS**. The tablet restarts into iPadOS.
+> [!WARNING]
+> Do not start iPadOS from the app with a version built before 29 December 2026: on some tablets it left both boot slots unusable, with only fastboot opening. Build the app again. Starting without a PC is off in it until the fix has been tried on a tablet.
+
+Press **Restart to fastboot** in the app, connect the tablet to the PC and run:
+
+```sh
+fastboot boot ~/hakios/out/hakios.img
+```
 
 > [!IMPORTANT]
 > The first start takes 2 to 3 minutes. The screen can stay black or frozen for about a minute: do not turn the tablet off. [What to do if it does not pass](troubleshooting.md#the-wallpaper-stays-black-and-everything-is-very-slow).
 
-After the next restart the tablet is back in Android. To start iPadOS again, open the app and press the button.
-
-> [!NOTE]
-> The app writes iPadOS's boot image to the boot slot Android does not use at the moment. Android's own slot is not touched. Finish an Android update that waits for a restart before you start iPadOS.
+After the next restart the tablet is back in Android. To start iPadOS again, do the same.
 
 ## Update
 
@@ -60,7 +64,3 @@ Make a new package, copy it to the tablet, and in the app press **Update the sys
 ## Remove
 
 In the app press **Remove iPadOS**. Android gets the space back.
-
-## Installed from a PC before?
-
-The app works with an iPadOS installed by the first method too. The first time you press **Start iPadOS**, it asks for `hakios.img` from the `out` folder on the PC.

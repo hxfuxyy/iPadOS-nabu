@@ -48,6 +48,14 @@ If it says `GPU: NOT WORKING`, restart the tablet and start iPadOS once more. If
 
 Hold **Power** for about 10 seconds. With `fastboot boot`, the next start opens Android again. Then start iPadOS once more. If it happens every time, take a log.
 
+### Only fastboot opens after **Start iPadOS** in the app
+
+Versions of the app built before 29 December 2026 switched the boot slot without the partition types that belong to it. The bootloader then answers `Device Error` to every `fastboot boot`, on both slots, whatever image you give it.
+
+- Your data is still there. Do not format it, do not lock the bootloader and do not flash `partition:4`: that erases the bootloader partitions.
+- Flashing `boot`, `dtbo` or `vbmeta` and `fastboot set_active` do not help.
+- We know no way out through fastboot alone. The partition table of LUN 4 has to be corrected through EDL, after saving a copy of it. Ask in [Telegram](https://t.me/ipadosnabu) or in [the issue](https://github.com/hxfuxyy/iPadOS-nabu/issues/13) before you try it.
+
 ### The tablet opens Android instead of iPadOS
 
 That is normal unless you set up [starting without a PC](install-own-partitions.md#starting-without-a-pc). Start iPadOS with `fastboot boot ~/hakios/out/hakios.img`.
