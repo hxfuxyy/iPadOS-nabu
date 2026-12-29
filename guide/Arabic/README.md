@@ -10,7 +10,7 @@
 
 ## اللغة
 
-**`العربية`** | [`English`](../English/README.md) | [`Українська`](../Ukrainian/README.md) | [`Русский`](../Russian/README.md)
+**`العربية`** | [`English`](../../README.md) | [`Українська`](../Ukrainian/README.md) | [`Русский`](../Russian/README.md)
 
 ## ⚠️ قبل أن تبدأ
 

@@ -48,6 +48,14 @@ bash scripts/logs.sh --check
 
 اضغط مطولاً على **Power** لمدة 10 ثوانٍ تقريباً. مع `fastboot boot`، يفتح التشغيل التالي نظام Android مجدداً. ثم شغّل iPadOS مرة أخرى. إذا حدث هذا في كل مرة، خُذ ملف سجل.
 
+### لا يفتح سوى fastboot بعد الضغط على **Start iPadOS** في التطبيق
+
+نسخ التطبيق التي بُنيت قبل 29 ديسمبر 2026 كانت تبدّل خانة الإقلاع دون أنواع الأقسام التابعة لها. بعدها يرد الـ bootloader بـ `Device Error` على كل أمر `fastboot boot`، في الخانتين ومع أي صورة.
+
+- بياناتك ما زالت موجودة. لا تقم بتهيئتها، ولا تقفل الـ bootloader، ولا تفلّش `partition:4`: فهذا يمسح أقسام الـ bootloader.
+- تفليش `boot` أو `dtbo` أو `vbmeta` والأمر `fastboot set_active` لا تفيد.
+- لا نعرف حلاً عبر fastboot وحده. يجب تصحيح جدول أقسام LUN 4 عبر EDL بعد حفظ نسخة منه. اسأل في [Telegram](https://t.me/ipadosnabu) أو في [الـ issue](https://github.com/hxfuxyy/iPadOS-nabu/issues/13) قبل أن تجرّب ذلك.
+
 ### يفتح الجهاز اللوحي Android بدلاً من iPadOS
 
 هذا طبيعي إلا إذا قمت بإعداد [التشغيل بدون كمبيوتر](install-own-partitions.md#التشغيل-بدون-كمبيوتر). شغّل iPadOS عبر `fastboot boot ~/hakios/out/hakios.img`.

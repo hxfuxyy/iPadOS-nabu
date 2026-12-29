@@ -8,7 +8,7 @@ HakiOS runs iPadOS 27.2 on the Xiaomi Pad 5 (`nabu`): not an emulator or a launc
 
 ## Language
 
-**`English`** | [`Українська`](guide/Ukrainian/README.md) | [`Русский`](guide/Russian/README.md)
+**`English`** | [`Українська`](guide/Ukrainian/README.md) | [`Русский`](guide/Russian/README.md) | [`العربية`](guide/Arabic/README.md)
 
 ## ⚠️ Before you start
 

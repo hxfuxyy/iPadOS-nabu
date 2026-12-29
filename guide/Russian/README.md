@@ -8,7 +8,7 @@ HakiOS запускает iPadOS 27.2 на Xiaomi Pad 5 (`nabu`). Это не э
 
 ## Язык
 
-[`English`](../../README.md) | [`Українська`](../Ukrainian/README.md) | **`Русский`**
+[`English`](../../README.md) | [`Українська`](../Ukrainian/README.md) | **`Русский`** | [`العربية`](../Arabic/README.md)
 
 ## ⚠️ Перед началом
 
