@@ -55,6 +55,7 @@
     <string name="clean_up">Прибрати</string>
     <string name="ready_title">iPadOS встановлено</string>
     <string name="ready_body">Запускайте звідси, ПК не потрібен. Після наступного перезапуску планшет повернеться в Android.</string>
+    <string name="ready_body_pc">Запускайте з ПК: перезапустіть планшет у fastboot звідси, а на ПК виконайте fastboot boot out/hakios.img. Запуск без ПК поки вимкнено: деякі планшети після нього лишалися у fastboot.</string>
     <string name="start">Запустити iPadOS</string>
     <string name="start_title">Перезапустити в iPadOS?</string>
     <string name="start_confirm">Збережіть усе відкрите в Android. Перший запуск триває 2–3 хвилини, з них близько хвилини екран може бути чорним.</string>
@@ -64,6 +65,8 @@
     <string name="start_failed">iPadOS не запущено</string>
     <string name="restart_yourself">Планшет не перезапустився. Перезапустіть його кнопкою живлення, запуститься iPadOS.</string>
     <string name="slot_damaged">Не вдалося правильно записати слот завантаження. Android запускається як завжди.</string>
+    <string name="slot_firmware">В іншому слоті завантаження інша прошивка (%1$s), планшет міг би лишитися у fastboot. Нічого не змінено. Запустіть iPadOS з ПК через fastboot boot.</string>
+    <string name="slot_lun">Слот завантажувача не збігається зі слотом, з якого працює Android. Нічого не змінено. Запустіть iPadOS з ПК через fastboot boot.</string>
     <string name="boot_pick_title">Виберіть hakios.img</string>
     <string name="boot_pick_body">Цей iPadOS встановлено з ПК, тож у програми немає його boot-образу. Скопіюйте hakios.img з папки out на ПК і виберіть його. Це потрібно один раз.</string>
     <string name="pick_file">Вибрати файл</string>

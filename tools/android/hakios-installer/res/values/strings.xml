@@ -58,6 +58,7 @@
     <string name="clean_up">Remove it</string>
     <string name="ready_title">iPadOS is installed</string>
     <string name="ready_body">Start it from here, no PC needed. After the next restart the tablet is back in Android.</string>
+    <string name="ready_body_pc">Start it from a PC: restart to fastboot here, then run fastboot boot out/hakios.img on the PC. Starting without a PC is off for now, on some tablets it left them in fastboot.</string>
     <string name="start">Start iPadOS</string>
     <string name="start_title">Restart into iPadOS?</string>
     <string name="start_confirm">Save what you have open in Android. The first start takes 2 to 3 minutes and the screen can stay black for about one of them.</string>
@@ -67,6 +68,8 @@
     <string name="start_failed">iPadOS was not started</string>
     <string name="restart_yourself">The tablet did not restart. Restart it with the power button, iPadOS will start.</string>
     <string name="slot_damaged">The boot slot could not be written correctly. Android still starts as usual.</string>
+    <string name="slot_firmware">The other boot slot has different firmware (%1$s), the tablet could stay in fastboot. Nothing was changed. Start iPadOS from a PC with fastboot boot.</string>
+    <string name="slot_lun">The bootloader slot does not match the slot Android runs from. Nothing was changed. Start iPadOS from a PC with fastboot boot.</string>
     <string name="boot_pick_title">Choose hakios.img</string>
     <string name="boot_pick_body">This iPadOS was installed from a PC, so the app does not have its boot image. Copy hakios.img from the out folder on the PC and choose it. This is needed once.</string>
     <string name="pick_file">Choose file</string>

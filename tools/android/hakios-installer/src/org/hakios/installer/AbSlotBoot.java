@@ -1,6 +1,9 @@
 package org.hakios.installer;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.zip.CRC32;
 
 final class AbSlotBoot {
@@ -18,6 +21,11 @@ final class AbSlotBoot {
         if ("_a".equals(suffix)) return 1;
         if ("_b".equals(suffix)) return 2;
         throw new IllegalArgumentException("invalid slot suffix: " + suffix);
+    }
+
+    static String readBootLunCommand(String helperPath, String xblDev) {
+        String command = setBootLunCommand(helperPath, xblDev, 1);
+        return command.substring(0, command.lastIndexOf(" 1 ||"));
     }
 
     static String setBootLunCommand(String helperPath, String xblDev, int bootLun) {
@@ -163,15 +171,79 @@ final class AbSlotBoot {
             throw new IllegalStateException("the other slot is already the next one to start: an Android update waits for a restart");
         }
 
+        if (!typesValid(priEntries, entCount, entSize, activeSuffix)) {
+            throw new IllegalStateException("the partition types do not belong to the active slot");
+        }
+
         long newAct = packAttributes(oldAct, 2, 0, 7, 1, 0);
         long newTgt = packAttributes(oldTgt, 3, 1, 1, 0, 0);
         wr64(priEntries, actOff, newAct);
         wr64(priEntries, tgtOff, newTgt);
+        for (int[] pair : pairs(priEntries, entCount, entSize)) {
+            for (int i = 0; i < 16; i++) {
+                byte type = priEntries[pair[0] * entSize + i];
+                priEntries[pair[0] * entSize + i] = priEntries[pair[1] * entSize + i];
+                priEntries[pair[1] * entSize + i] = type;
+            }
+        }
+        if (!typesValid(priEntries, entCount, entSize, targetSuffix)) {
+            throw new IllegalStateException("the partition types of the other slot are not usable");
+        }
         System.arraycopy(priEntries, 0, bakEntries, 0, tableBytes);
 
         int newEntCrc = crc32(priEntries, 0, tableBytes);
         sealHeader(priHdr, priHdrSize, newEntCrc);
         sealHeader(bakHdr, bakHdrSize, newEntCrc);
+    }
+
+    /** The bootloader refuses a slot whose boot and abl partitions have the same type. */
+    static boolean typesValid(byte[] table, int count, int size, String suffix) {
+        int boot = findEntry(table, count, size, "boot" + suffix), abl = findEntry(table, count, size, "abl" + suffix);
+        return boot >= 0 && abl >= 0 && !Arrays.equals(Arrays.copyOfRange(table, boot * size, boot * size + 16),
+                Arrays.copyOfRange(table, abl * size, abl * size + 16));
+    }
+
+    /** Entry numbers of every name_a and its name_b. */
+    static List<int[]> pairs(byte[] table, int count, int size) {
+        List<int[]> found = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            String name = entryName(table, i, size);
+            if (!name.endsWith("_a")) continue;
+            int other = findEntry(table, count, size, name.substring(0, name.length() - 1) + "b");
+            if (other >= 0) found.add(new int[]{i, other});
+        }
+        return found;
+    }
+
+    /** What the other slot needs from its own firmware to reach the boot image. Android's own partitions are left out. */
+    static List<String> firmware(byte[] table, int count, int size) {
+        List<String> skip = Arrays.asList("boot", "dtbo", "vbmeta", "vbmeta_system", "vendor_boot", "recovery", "modem", "dsp", "bluetooth", "logo");
+        List<String> names = new ArrayList<>(Arrays.asList("xbl", "xbl_config"));
+        for (int[] pair : pairs(table, count, size)) {
+            String name = entryName(table, pair[0], size);
+            name = name.substring(0, name.length() - 2);
+            if (!name.matches("[A-Za-z0-9_]+")) throw new IllegalArgumentException("unexpected partition name");
+            if (!skip.contains(name) && !names.contains(name)) names.add(name);
+        }
+        return names;
+    }
+
+    /** Prints the names whose two copies differ. */
+    static String compareFirmwareCommand(String directory, List<String> names) {
+        if (directory == null || !directory.matches("/dev/[A-Za-z0-9/_.-]+")) throw new IllegalArgumentException("invalid partition directory");
+        return "for n in " + String.join(" ", names) + "; do [ -b \"" + directory + "/${n}_a\" ] && cmp -s \"" + directory
+                + "/${n}_a\" \"" + directory + "/${n}_b\" || echo \"$n\"; done";
+    }
+
+    private static String entryName(byte[] table, int index, int size) {
+        StringBuilder name = new StringBuilder();
+        for (int i = 0; i < 36; i++) {
+            int at = index * size + 56 + i * 2;
+            int c = (table[at] & 0xFF) | ((table[at + 1] & 0xFF) << 8);
+            if (c == 0) break;
+            name.append((char) c);
+        }
+        return name.toString();
     }
 
     private static int validateHeader(byte[] blk, int blockSize, long expectedLba) {
