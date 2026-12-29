@@ -34,6 +34,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.util.Arrays;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -239,11 +240,13 @@ public final class MainActivity extends Activity {
             page(R.string.broken_title, R.string.broken_body);
             primary(R.string.clean_up, () -> maintenance(false));
         } else if (installed && selected == null) {
-            page(R.string.ready_title, R.string.ready_body);
-            primary(R.string.start, this::askStart);
+            Runnable toFastboot = () ->
+                    confirm(R.string.fastboot_row, getString(R.string.fastboot_confirm), R.string.restart, false, () -> maintenance(true));
+            page(R.string.ready_title, InstallPolicy.SLOT_START ? R.string.ready_body : R.string.ready_body_pc);
+            if (InstallPolicy.SLOT_START) primary(R.string.start, this::askStart);
+            else primary(R.string.fastboot_row, toFastboot);
             row(R.string.update_row, R.string.update_row_body, this::pickPackage);
-            row(R.string.fastboot_row, R.string.fastboot_row_body, () ->
-                    confirm(R.string.fastboot_row, getString(R.string.fastboot_confirm), R.string.restart, false, () -> maintenance(true)));
+            if (InstallPolicy.SLOT_START) row(R.string.fastboot_row, R.string.fastboot_row_body, toFastboot);
             row(R.string.remove_row, R.string.remove_row_body, () ->
                     confirm(R.string.remove_title, getString(R.string.remove_confirm), R.string.remove, true, () -> maintenance(false)));
         } else if (installed) {
@@ -831,7 +834,7 @@ public final class MainActivity extends Activity {
         confirm(R.string.start_title, text, R.string.start, false, this::startIpados);
     }
     private void startIpados() {
-        if (job != Job.IDLE || !installed) return;
+        if (job != Job.IDLE || !installed || !InstallPolicy.SLOT_START) return;
         begin(Job.START, false);
         worker.execute(() -> {
             Exception failure = null;
@@ -861,15 +864,15 @@ public final class MainActivity extends Activity {
             + "[ -n \"$by\" ] || { echo 'boot_a and boot_b were not found' >&2; exit 1; }; "
             + "active=$(readlink -f \"$by/boot%1$s\"); target=$(readlink -f \"$by/boot%2$s\"); xbl=$(readlink -f \"$by/xbl%2$s\"); "
             + "[ -b \"$active\" ] && [ -b \"$target\" ] && [ -b \"$xbl\" ] || { echo 'a boot partition is missing' >&2; exit 1; }; "
-            + "printf '%%s\\n%%s\\n%%s\\n%%s\\n' \"$active\" \"$target\" \"$(blockdev --getsize64 \"$target\")\" \"$xbl\"";
+            + "printf '%%s\\n%%s\\n%%s\\n%%s\\n%%s\\n' \"$active\" \"$target\" \"$(blockdev --getsize64 \"$target\")\" \"$xbl\" \"$by\"";
 
     /** Writes the image to the slot Android does not use and makes that slot the next one to start, once. */
     private void armSlot(File file, byte[] image) throws IOException, InterruptedException {
         String active = shell.always("getprop ro.boot.slot_suffix", 10000).require().trim();
         String target = AbSlotBoot.inactiveSuffix(active);
         String[] found = shell.always(String.format(Locale.ROOT, SLOTS, active, target), 15000).require().trim().split("\\r?\\n");
-        if (found.length < 4) throw new IOException("could not find the boot partitions");
-        String activeDev = found[0].trim(), targetDev = found[1].trim(), xbl = found[3].trim();
+        if (found.length < 5) throw new IOException("could not find the boot partitions");
+        String activeDev = found[0].trim(), targetDev = found[1].trim(), xbl = found[3].trim(), by = found[4].trim();
         if (image.length > Long.parseLong(found[2].trim())) throw new IOException(getString(R.string.boot_wrong));
         String helper = new File(getApplicationInfo().nativeLibraryDir, "libhakios_bootlun.so").getAbsolutePath();
         shell.always("[ -x \"" + helper + "\" ]", 10000).require();
@@ -895,6 +898,13 @@ public final class MainActivity extends Activity {
         byte[] spareEntries = shell.read(AbSlotBoot.readBlockCommand(disk, block, spareEntriesAt, blocks), blocks * block);
         byte[][] before = {header.clone(), entries.clone(), spare.clone(), spareEntries.clone()};
         AbSlotBoot.prepareOneShotGpt(header, entries, spare, spareEntries, block, last, active);
+        if (shell.always(AbSlotBoot.readBootLunCommand(helper, xbl), 15000).code != 10 + AbSlotBoot.bootLunForSuffix(active))
+            throw new IOException(getString(R.string.slot_lun));
+        String differs = shell.always(AbSlotBoot.compareFirmwareCommand(by, AbSlotBoot.firmware(entries, count, each)), 120000).require().trim();
+        if (!differs.isEmpty()) throw new IOException(getString(R.string.slot_firmware, differs.replaceAll("\\s+", ", ")));
+        byte[] vbmeta = shell.read("head -c 4 \"" + by + "/vbmeta" + target + "\"", 4), dtbo = shell.read("head -c 4 \"" + by + "/dtbo" + target + "\"", 4);
+        if (!Arrays.equals(vbmeta, new byte[]{'A', 'V', 'B', '0'}) || !Arrays.equals(dtbo, new byte[]{(byte) 0xd7, (byte) 0xb7, (byte) 0xab, 0x1e}))
+            throw new IOException(getString(R.string.slot_firmware, "vbmeta, dtbo"));
 
         shell.always(AbSlotBoot.flashCommand(file.getAbsolutePath(), targetDev, activeDev), 120000).require();
         StringBuilder wanted = new StringBuilder();
@@ -904,10 +914,17 @@ public final class MainActivity extends Activity {
 
         long[] at = {1, entriesAt, spareAt, spareEntriesAt};
         try {
-            table(disk, block, at, new byte[][]{header, entries, spare, spareEntries});
+            byte[][] after = {header, entries, spare, spareEntries};
+            table(disk, block, at, after);
+            shell.always("sync; echo 3 > /proc/sys/vm/drop_caches", 30000).require();
+            for (int i = 0; i < at.length; i++) {
+                if (!Arrays.equals(after[i], shell.read(AbSlotBoot.readBlockCommand(disk, block, at[i], after[i].length / block), after[i].length)))
+                    throw new IOException(getString(R.string.slot_damaged));
+            }
             shell.always(AbSlotBoot.setBootLunCommand(helper, xbl, AbSlotBoot.bootLunForSuffix(target)), 15000).require();
-        } catch (IOException e) {
+        } catch (IOException | InterruptedException | RuntimeException e) {
             table(disk, block, at, before);
+            shell.always(AbSlotBoot.setBootLunCommand(helper, xbl, AbSlotBoot.bootLunForSuffix(active)), 15000);
             shell.always("sync", 30000);
             throw e;
         }

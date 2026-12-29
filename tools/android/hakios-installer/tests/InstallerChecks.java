@@ -152,12 +152,40 @@ public final class InstallerChecks {
         long attrB = AbSlotBoot.packAttributes(0x22L, 0, 0, 0, 0, 0);
         writeEntry(priEnt, 13, entSize, "boot_a", attrA);
         writeEntry(priEnt, 36, entSize, "boot_b", attrB);
+        writeEntry(priEnt, 1, entSize, "abl_a", 0);
+        writeEntry(priEnt, 2, entSize, "abl_b", 0);
+        writeEntry(priEnt, 3, entSize, "tz_a", 0);
+        writeEntry(priEnt, 4, entSize, "tz_b", 0);
+        writeEntry(priEnt, 5, entSize, "modem_a", 0);
+        writeEntry(priEnt, 6, entSize, "modem_b", 0);
+        writeEntry(priEnt, 7, entSize, "misc", 0);
+        int[] ofA = {13, 1, 3, 5}, ofB = {36, 2, 4, 6};
+        for (int i = 0; i < 4; i++) {
+            priEnt[ofA[i] * entSize] = (byte) (0x20 + i);
+            priEnt[ofB[i] * entSize] = 0x77;
+        }
+        priEnt[7 * entSize] = 0x55;
         System.arraycopy(priEnt, 0, bakEnt, 0, tableBytes);
         int entCrc = AbSlotBoot.crc32(priEnt, 0, tableBytes);
         writeHdr(priHdr, 1L, 127L, 2L, entCount, entSize, entCrc);
         writeHdr(bakHdr, 127L, 1L, 125L, entCount, entSize, entCrc);
 
+        check(AbSlotBoot.typesValid(priEnt, entCount, entSize, "_a") && !AbSlotBoot.typesValid(priEnt, entCount, entSize, "_b"), "types belong to the active slot");
+        check(AbSlotBoot.firmware(priEnt, entCount, entSize).equals(java.util.Arrays.asList("xbl", "xbl_config", "abl", "tz")), "firmware to compare");
         AbSlotBoot.prepareOneShotGpt(priHdr, priEnt, bakHdr, bakEnt, blockSize, 127L, "_a");
+        for (int i = 0; i < 4; i++)
+            check(priEnt[ofB[i] * entSize] == (byte) (0x20 + i) && priEnt[ofA[i] * entSize] == 0x77, "types follow the slot");
+        check(priEnt[7 * entSize] == 0x55, "a partition without slots keeps its type");
+        check(AbSlotBoot.typesValid(priEnt, entCount, entSize, "_b"), "the bootloader accepts the other slot");
+        check(java.util.Arrays.equals(priEnt, bakEnt), "both tables are the same");
+        byte[] mixed = priEnt.clone(), mixedHdr = priHdr.clone();
+        AbSlotBoot.wr64(mixed, 13 * entSize + 48, attrA);
+        AbSlotBoot.wr64(mixed, 36 * entSize + 48, attrB);
+        writeHdr(mixedHdr, 1L, 127L, 2L, entCount, entSize, AbSlotBoot.crc32(mixed, 0, tableBytes));
+        boolean rejectedTypes = false;
+        try { AbSlotBoot.prepareOneShotGpt(mixedHdr, mixed, bakHdr, bakEnt, blockSize, 127L, "_a"); }
+        catch (IllegalStateException expected) { rejectedTypes = true; }
+        check(rejectedTypes, "types of the wrong slot are refused");
         long newA = AbSlotBoot.rd64(priEnt, 13 * entSize + 48);
         long newB = AbSlotBoot.rd64(priEnt, 36 * entSize + 48);
         check(((newA >>> 48) & 0xFFL) == 0x7AL && (newA & ~AbSlotBoot.ATTR_ALL_MASK) == 0x11L, "boot_a preserved as valid fallback");
@@ -185,6 +213,8 @@ public final class InstallerChecks {
                 .equals("dd if=\"/data/local/tmp/hakios-gpt.bin\" of=\"/dev/block/sde\" bs=4096 seek=127 count=1 conv=notrunc,fsync"), "write GPT block command");
         check(AbSlotBoot.bootLunForSuffix("_a") == 1 && AbSlotBoot.bootLunForSuffix("_b") == 2, "UFS boot LUN mapping");
         String bootLunCmd = AbSlotBoot.setBootLunCommand("/data/app/lib/arm64/libhakios_bootlun.so", "/dev/block/sdc2", 2);
+        check(AbSlotBoot.readBootLunCommand("/data/app/lib/arm64/libhakios_bootlun.so", "/dev/block/sdc2").endsWith("libhakios_bootlun.so\" \"/dev/$sg\""), "UFS boot LUN read command");
+        check(AbSlotBoot.compareFirmwareCommand("/dev/block/by-name", java.util.Arrays.asList("xbl", "abl")).equals("for n in xbl abl; do [ -b \"/dev/block/by-name/${n}_a\" ] && cmp -s \"/dev/block/by-name/${n}_a\" \"/dev/block/by-name/${n}_b\" || echo \"$n\"; done"), "firmware compare command");
         check(bootLunCmd.contains("/sys/block/sdc/device/scsi_generic")
                 && bootLunCmd.contains("\"/data/app/lib/arm64/libhakios_bootlun.so\" \"/dev/$sg\" 2")
                 && bootLunCmd.contains("was not switched"), "UFS boot LUN switch command");

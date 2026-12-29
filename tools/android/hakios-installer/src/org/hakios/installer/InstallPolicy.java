@@ -5,6 +5,8 @@ import java.util.regex.Pattern;
 
 /** Pure policy, shared by direct and file-backed installs and host-side checks. */
 final class InstallPolicy {
+    /** Starting from the other boot slot stays off until it has been tried on a tablet. */
+    static final boolean SLOT_START = false;
     static final long GIB = 1L << 30;
     static final int MIN_GB = 2;
     static final long DEFAULT_USERDATA_GIB = 16;
