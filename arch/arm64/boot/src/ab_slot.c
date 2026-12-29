@@ -176,14 +176,16 @@ ab_same_bytes(const uint8_t *a, const uint8_t *b, unsigned len)
 	return 1;
 }
 
-/* ABL refuses a slot whose boot and abl partitions have the same type. */
+/* XBL starts the abl partition that has the abl type, the one of the other slot has the type of unused partitions. */
 static int
-ab_slot_types_valid(uint8_t *table, const struct ab_gpt_hdr *hdr, int slot)
+ab_slot_has_abl(uint8_t *table, const struct ab_gpt_hdr *hdr, int slot)
 {
-	const uint8_t *boot = ab_find_entry(table, hdr, slot ? "boot_b" : "boot_a");
+	static const uint8_t unused[16] = {
+		0xd4, 0x6c, 0x03, 0x77, 0xd5, 0x03, 0xbb, 0x42, 0x8e, 0xd1, 0x37, 0xe5, 0xa8, 0x8b, 0xaa, 0x34
+	};
 	const uint8_t *abl = ab_find_entry(table, hdr, slot ? "abl_b" : "abl_a");
 
-	return boot != NULL && abl != NULL && !ab_same_bytes(boot, abl, 16u);
+	return abl != NULL && !ab_same_bytes(abl, unused, 16u);
 }
 
 static int
@@ -388,8 +390,7 @@ ab_slot_apply(const struct ab_slot_io *io, int switch_to, struct ab_slot_result 
 
 	ab_wr_le64(ab_entries_buf + (uint64_t)idx_a * pri.entry_size + 48u, new_a);
 	ab_wr_le64(ab_entries_buf + (uint64_t)idx_b * pri.entry_size + 48u, new_b);
-	if (!ab_slot_types_valid(ab_entries_buf, &pri, restored) &&
-	    ab_slot_types_valid(ab_entries_buf, &pri, 1 - restored)) {
+	if (!ab_slot_has_abl(ab_entries_buf, &pri, restored) && ab_slot_has_abl(ab_entries_buf, &pri, 1 - restored)) {
 		ab_swap_types(ab_entries_buf, &pri);
 	}
 	new_entries_crc = ab_slot_crc32(ab_entries_buf, (size_t)table_bytes);
