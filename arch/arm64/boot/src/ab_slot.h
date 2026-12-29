@@ -41,7 +41,8 @@ enum ab_slot_status {
 	AB_SLOT_NOT_FOUND = 2,
 	AB_SLOT_ERR_IO = -1,
 	AB_SLOT_ERR_GPT = -2,
-	AB_SLOT_ERR_BACKUP_GPT = -3
+	AB_SLOT_ERR_BACKUP_GPT = -3,
+	AB_SLOT_ERR_LUN = -4
 };
 
 struct ab_slot_io {
@@ -51,6 +52,8 @@ struct ab_slot_io {
 	int (*read_blocks)(void *ctx, uint64_t lba, uint64_t bytes, void *buf);
 	int (*write_blocks)(void *ctx, uint64_t lba, uint64_t bytes, const void *buf);
 	int (*flush_blocks)(void *ctx);
+	uint32_t (*set_boot_lun)(void *lun_ctx, uint32_t lun);
+	void *lun_ctx;
 };
 
 struct ab_slot_result {

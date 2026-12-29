@@ -144,12 +144,84 @@ ab_same_layout(const uint8_t *a, const uint8_t *b, uint32_t count, uint32_t size
 		for (uint32_t at = 0; at < size; at++) {
 			uint32_t byte = i * size + at;
 
-			if ((at < 48u || at > 55u) && a[byte] != b[byte]) {
+			if (at >= 16u && (at < 48u || at > 55u) && a[byte] != b[byte]) {
 				return 0;
 			}
 		}
 	}
 	return 1;
+}
+
+static uint8_t *
+ab_find_entry(uint8_t *table, const struct ab_gpt_hdr *hdr, const char *name)
+{
+	for (uint32_t i = 0; i < hdr->entry_count; i++) {
+		uint8_t *ent = table + (uint64_t)i * hdr->entry_size;
+
+		if (ab_entry_name_eq(ent, name)) {
+			return ent;
+		}
+	}
+	return NULL;
+}
+
+static int
+ab_same_bytes(const uint8_t *a, const uint8_t *b, unsigned len)
+{
+	for (unsigned i = 0; i < len; i++) {
+		if (a[i] != b[i]) {
+			return 0;
+		}
+	}
+	return 1;
+}
+
+/* ABL refuses a slot whose boot and abl partitions have the same type. */
+static int
+ab_slot_types_valid(uint8_t *table, const struct ab_gpt_hdr *hdr, int slot)
+{
+	const uint8_t *boot = ab_find_entry(table, hdr, slot ? "boot_b" : "boot_a");
+	const uint8_t *abl = ab_find_entry(table, hdr, slot ? "abl_b" : "abl_a");
+
+	return boot != NULL && abl != NULL && !ab_same_bytes(boot, abl, 16u);
+}
+
+static int
+ab_is_pair(const uint8_t *a, const uint8_t *b)
+{
+	unsigned n = 0;
+
+	while (n < 36u && ab_rd_le16(a + 56 + n * 2u) != 0) {
+		n++;
+	}
+	if (n < 3u || ab_rd_le16(a + 56 + (n - 2u) * 2u) != '_' || ab_rd_le16(a + 56 + (n - 1u) * 2u) != 'a' ||
+	    ab_rd_le16(b + 56 + (n - 1u) * 2u) != 'b' || (n < 36u && ab_rd_le16(b + 56 + n * 2u) != 0)) {
+		return 0;
+	}
+	return ab_same_bytes(a + 56, b + 56, (n - 1u) * 2u);
+}
+
+static void
+ab_swap_types(uint8_t *table, const struct ab_gpt_hdr *hdr)
+{
+	for (uint32_t i = 0; i < hdr->entry_count; i++) {
+		uint8_t *a = table + (uint64_t)i * hdr->entry_size;
+
+		for (uint32_t j = 0; j < hdr->entry_count; j++) {
+			uint8_t *b = table + (uint64_t)j * hdr->entry_size;
+
+			if (!ab_is_pair(a, b)) {
+				continue;
+			}
+			for (unsigned k = 0; k < 16u; k++) {
+				uint8_t t = a[k];
+
+				a[k] = b[k];
+				b[k] = t;
+			}
+			break;
+		}
+	}
 }
 
 static int
@@ -316,11 +388,24 @@ ab_slot_apply(const struct ab_slot_io *io, int switch_to, struct ab_slot_result 
 
 	ab_wr_le64(ab_entries_buf + (uint64_t)idx_a * pri.entry_size + 48u, new_a);
 	ab_wr_le64(ab_entries_buf + (uint64_t)idx_b * pri.entry_size + 48u, new_b);
+	if (!ab_slot_types_valid(ab_entries_buf, &pri, restored) &&
+	    ab_slot_types_valid(ab_entries_buf, &pri, 1 - restored)) {
+		ab_swap_types(ab_entries_buf, &pri);
+	}
 	new_entries_crc = ab_slot_crc32(ab_entries_buf, (size_t)table_bytes);
+
+	/* The boot LUN goes first: without it ABL would refuse the slot, and it still falls back by itself. */
+	uint32_t lun = restored == 0 ? AB_BOOT_LUN_A : AB_BOOT_LUN_B;
+	if (io->set_boot_lun != NULL && io->set_boot_lun(io->lun_ctx, lun) != lun) {
+		return AB_SLOT_ERR_LUN;
+	}
 
 	ab_seal_header(ab_bak_hdr_buf, bak.header_size, new_entries_crc);
 	if (io->write_blocks(io->ctx, bak.entries_lba, table_io_bytes, ab_entries_buf) != 0 ||
 	    io->write_blocks(io->ctx, bak.my_lba, io->block_size, ab_bak_hdr_buf) != 0) {
+		if (io->set_boot_lun != NULL && deactivated >= 0) {
+			io->set_boot_lun(io->lun_ctx, restored == 0 ? AB_BOOT_LUN_B : AB_BOOT_LUN_A);
+		}
 		return AB_SLOT_ERR_IO;
 	}
 
@@ -337,7 +422,7 @@ ab_slot_apply(const struct ab_slot_io *io, int switch_to, struct ab_slot_result 
 	if (out != NULL) {
 		out->restored_slot = restored;
 		out->deactivated_slot = deactivated;
-		out->boot_lun = 0;
+		out->boot_lun = io->set_boot_lun != NULL ? lun : 0;
 		out->old_attr_a = attr_a;
 		out->old_attr_b = attr_b;
 		out->new_attr_a = new_a;
@@ -365,8 +450,9 @@ ab_slot_keep_on_io(const struct ab_slot_io *io, int slot, struct ab_slot_result 
 }
 
 static uint32_t
-ab_slot_set_boot_lun(efi_boot_services *bs, uint32_t target_lun)
+ab_slot_set_boot_lun(void *ctx, uint32_t target_lun)
 {
+	efi_boot_services *bs = ctx;
 	static const efi_guid cardinfo_guid = QCOM_MEM_CARDINFO_GUID;
 	efi_handle *handles = NULL;
 	uint64_t count = 0;
@@ -469,17 +555,18 @@ ab_slot_on_storage(efi_boot_services *bs, int mode, struct ab_slot_result *out)
 		io.read_blocks = ab_efi_read;
 		io.write_blocks = ab_efi_write;
 		io.flush_blocks = ab_efi_flush;
+		io.set_boot_lun = ab_slot_set_boot_lun;
+		io.lun_ctx = bs;
 
 		st = ab_slot_apply(&io, mode, &local_res);
 		if (st == AB_SLOT_RESTORED || st == AB_SLOT_NOOP) {
-			if (st == AB_SLOT_RESTORED) {
-				uint32_t target_lun = local_res.restored_slot == 0 ? AB_BOOT_LUN_A : AB_BOOT_LUN_B;
-
-				local_res.boot_lun = ab_slot_set_boot_lun(bs, target_lun);
-			}
 			if (out != NULL) {
 				*out = local_res;
 			}
+			res = st;
+			break;
+		}
+		if (st == AB_SLOT_ERR_LUN) {
 			res = st;
 			break;
 		}

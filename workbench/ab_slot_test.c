@@ -201,7 +201,7 @@ verify_both_gpts(const struct fake_disk *d, uint32_t entry_count,
 static struct ab_slot_io
 disk_io(struct fake_disk *d)
 {
-	struct ab_slot_io io;
+	struct ab_slot_io io = { 0 };
 
 	io.ctx = d;
 	io.block_size = d->block_size;
@@ -615,9 +615,142 @@ test_switch_to_other_slot(void)
 	free(d.data);
 }
 
+static const char *const slot_pairs[] = { "abl", "boot", "vbmeta", "tz" };
+
+/* The stock table: every partition of the active slot has its own type, the other slot shares one. */
+static void
+build_typed_disk(struct fake_disk *d, uint64_t attr_a, uint64_t attr_b, int types_of)
+{
+	uint8_t *pri, *bak;
+	uint32_t crc;
+
+	build_gpt_disk(d, 4096u, 128u, 64u, 1, attr_a, attr_b);
+	pri = d->data + 2u * 4096u;
+	bak = d->data + 125u * 4096u;
+	for (uint32_t i = 0; i < 4u; i++) {
+		for (int slot = 0; slot < 2; slot++) {
+			uint32_t at = i == 1u ? (slot ? 36u : 13u) : 40u + i * 2u + (uint32_t)slot;
+			char name[16];
+
+			snprintf(name, sizeof(name), "%s_%c", slot_pairs[i], slot ? 'b' : 'a');
+			set_entry(pri, at, 128u, name, 50u + at, 50u + at, i == 1u ? (slot ? attr_b : attr_a) : 0);
+			pri[at * 128u] = slot == types_of ? (uint8_t)(0x20u + i) : 0x77u;
+		}
+	}
+	memset(pri, 0, 128u);
+	memcpy(bak, pri, 64u * 128u);
+	crc = ab_slot_crc32(pri, 64u * 128u);
+	for (int copy = 0; copy < 2; copy++) {
+		uint8_t *hdr = d->data + (copy ? 127u : 1u) * 4096u;
+
+		wr32(hdr + 88, crc);
+		wr32(hdr + 16, 0u);
+		wr32(hdr + 16, ab_slot_crc32(hdr, 92u));
+	}
+}
+
+static int
+types_belong_to(const struct fake_disk *d, int types_of)
+{
+	const uint8_t *pri = d->data + 2u * 4096u;
+
+	for (uint32_t i = 0; i < 4u; i++) {
+		for (int slot = 0; slot < 2; slot++) {
+			uint32_t at = i == 1u ? (slot ? 36u : 13u) : 40u + i * 2u + (uint32_t)slot;
+
+			if (pri[at * 128u] != (slot == types_of ? 0x20u + i : 0x77u)) {
+				return 0;
+			}
+		}
+	}
+	return 1;
+}
+
+static uint32_t lun_now, lun_works;
+
+static uint32_t
+fake_set_lun(void *ctx, uint32_t lun)
+{
+	(void)ctx;
+	if (!lun_works) {
+		return 0;
+	}
+	lun_now = lun;
+	return lun;
+}
+
+static int
+failing_write(void *ctx, uint64_t lba, uint64_t bytes, const void *buf)
+{
+	(void)ctx;
+	(void)lba;
+	(void)bytes;
+	(void)buf;
+	return -1;
+}
+
+static void
+test_partition_types(void)
+{
+	struct fake_disk d;
+	struct ab_slot_io io;
+	struct ab_slot_result res;
+	uint64_t attr_a = ab_attr_pack(0, 2u, 0u, 7u, 1u, 0u);
+	uint64_t attr_b = ab_attr_pack(0, 3u, 1u, 0u, 0u, 0u);
+	uint64_t exp_a = ab_attr_pack(0, 3u, 1u, 7u, 1u, 0u);
+	uint64_t exp_b = ab_attr_pack(0, 0u, 0u, 0u, 0u, 0u);
+
+	for (int types_of = 0; types_of < 2; types_of++) {
+		build_typed_disk(&d, attr_a, attr_b, types_of);
+		io = disk_io(&d);
+		assert(types_belong_to(&d, types_of));
+		assert(ab_slot_restore_on_io(&io, &res) == AB_SLOT_RESTORED);
+		assert(types_belong_to(&d, 0));
+		verify_both_gpts(&d, 64u, exp_a, exp_b);
+		free(d.data);
+	}
+
+	attr_a = ab_attr_pack(0, 3u, 1u, 7u, 1u, 0u);
+	attr_b = ab_attr_pack(0, 2u, 0u, 7u, 1u, 0u);
+	build_typed_disk(&d, attr_a, attr_b, 0);
+	io = disk_io(&d);
+	assert(ab_slot_switch_on_io(&io, 1, &res) == AB_SLOT_RESTORED);
+	assert(types_belong_to(&d, 1));
+	assert(ab_slot_switch_on_io(&io, 0, &res) == AB_SLOT_RESTORED);
+	assert(types_belong_to(&d, 0));
+	free(d.data);
+}
+
+static void
+test_boot_lun_first(void)
+{
+	struct fake_disk d;
+	struct ab_slot_io io;
+	uint64_t attr_a = ab_attr_pack(0, 2u, 0u, 7u, 1u, 0u);
+	uint64_t attr_b = ab_attr_pack(0, 3u, 1u, 0u, 0u, 0u);
+
+	build_typed_disk(&d, attr_a, attr_b, 1);
+	io = disk_io(&d);
+	io.set_boot_lun = fake_set_lun;
+	lun_now = AB_BOOT_LUN_B;
+	lun_works = 0;
+	assert(ab_slot_restore_on_io(&io, NULL) == AB_SLOT_ERR_LUN);
+	assert(d.writes == 0 && lun_now == AB_BOOT_LUN_B && types_belong_to(&d, 1));
+	lun_works = 1;
+	io.write_blocks = failing_write;
+	assert(ab_slot_restore_on_io(&io, NULL) == AB_SLOT_ERR_IO);
+	assert(lun_now == AB_BOOT_LUN_B);
+	io.write_blocks = fake_write;
+	assert(ab_slot_restore_on_io(&io, NULL) == AB_SLOT_RESTORED);
+	assert(lun_now == AB_BOOT_LUN_A && types_belong_to(&d, 0));
+	free(d.data);
+}
+
 int
 main(void)
 {
+	test_partition_types();
+	test_boot_lun_first();
 	test_crc_and_attrs();
 	test_normal_android_noop(512u);
 	test_normal_android_noop(4096u);

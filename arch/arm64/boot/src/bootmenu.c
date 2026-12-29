@@ -94,7 +94,7 @@ boot_android_find(void)
 static void
 boot_android_start(void)
 {
-	struct ab_slot_result res;
+	struct ab_slot_result res = { 0 };
 
 	if (boot_android != BOOT_ANDROID_REBOOT) {
 		enum ab_slot_status st = ab_slot_switch(BS, boot_android, &res);
