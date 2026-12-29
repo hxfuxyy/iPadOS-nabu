@@ -58,7 +58,6 @@
     <string name="clean_up">Remove it</string>
     <string name="ready_title">iPadOS is installed</string>
     <string name="ready_body">Start it from here, no PC needed. After the next restart the tablet is back in Android.</string>
-    <string name="ready_body_pc">Start it from a PC: restart to fastboot here, then run fastboot boot out/hakios.img on the PC. Starting without a PC is off for now, on some tablets it left them in fastboot.</string>
     <string name="start">Start iPadOS</string>
     <string name="start_title">Restart into iPadOS?</string>
     <string name="start_confirm">Save what you have open in Android. The first start takes 2 to 3 minutes and the screen can stay black for about one of them.</string>

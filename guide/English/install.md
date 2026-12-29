@@ -28,4 +28,4 @@ The first three were installed and started on a real tablet with the script, whi
 > The commands are for Linux. On Windows, start with [**`🪟 Windows 10 and 11`**](windows.md). On macOS, start with [**`🍎 macOS`**](macos.md).
 
 > [!TIP]
-> Not sure? Start with the first one. It leaves Android as it is and is easy to remove. The fourth gives the same result, but you finish on the tablet.
+> Not sure? Start with the first one. It leaves Android as it is and is easy to remove. The fourth gives the same result, but you finish on the tablet and start iPadOS from there without a PC.

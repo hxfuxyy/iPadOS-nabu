@@ -55,7 +55,6 @@
     <string name="clean_up">Убрать</string>
     <string name="ready_title">iPadOS установлен</string>
     <string name="ready_body">Запускайте отсюда, ПК не нужен. После следующего перезапуска планшет вернётся в Android.</string>
-    <string name="ready_body_pc">Запускайте с ПК: перезапустите планшет в fastboot отсюда, а на ПК выполните fastboot boot out/hakios.img. Запуск без ПК пока отключён: некоторые планшеты после него оставались в fastboot.</string>
     <string name="start">Запустить iPadOS</string>
     <string name="start_title">Перезапустить в iPadOS?</string>
     <string name="start_confirm">Сохраните всё открытое в Android. Первый запуск длится 2–3 минуты, из них около минуты экран может быть чёрным.</string>
