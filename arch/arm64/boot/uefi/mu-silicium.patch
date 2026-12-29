@@ -85,7 +85,7 @@ diff --git a/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c b
 index 9b18ddb..f5bff32 100644
 --- a/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c
 +++ b/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/BootManager.c
-@@ -1,241 +1,245 @@
+@@ -1,241 +1,250 @@
 -/**
 -  Copyright (C) DuoWoA authors. All rights reserved.
 -  Copyright (C) Microsoft Corporation. All rights reserved.
@@ -485,6 +485,11 @@ index 9b18ddb..f5bff32 100644
 +  // Get Boot Manager Flag
 +  BootManagerFlag = EnterBootManager ();
 +  if (BootManagerFlag == FALSE) {
++    // An image with HakiOS starts it, not the system on the ESP
++    if (XnuPayloadPresent ()) {
++      EfiBootManagerConnectAll ();
++      XnuLoaderMain ();
++    }
 +    return;
 +  }
 +
