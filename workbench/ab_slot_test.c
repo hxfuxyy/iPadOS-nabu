@@ -617,7 +617,20 @@ test_switch_to_other_slot(void)
 
 static const char *const slot_pairs[] = { "abl", "boot", "vbmeta", "tz" };
 
-/* The stock table: every partition of the active slot has its own type, the other slot shares one. */
+/* The stock table: every partition of the active slot has its own type, those of the other slot share one. */
+static const uint8_t unused_type[16] = {
+	0xd4, 0x6c, 0x03, 0x77, 0xd5, 0x03, 0xbb, 0x42, 0x8e, 0xd1, 0x37, 0xe5, 0xa8, 0x8b, 0xaa, 0x34
+};
+
+/* MIXED: abl in one slot and the rest in the other, as Xiaomi's own flashing can leave it. */
+#define MIXED 2
+
+static int
+typed_slot(uint32_t pair, int types_of)
+{
+	return (types_of & 1) ^ ((types_of & MIXED) != 0 && pair != 0u);
+}
+
 static void
 build_typed_disk(struct fake_disk *d, uint64_t attr_a, uint64_t attr_b, int types_of)
 {
@@ -634,7 +647,11 @@ build_typed_disk(struct fake_disk *d, uint64_t attr_a, uint64_t attr_b, int type
 
 			snprintf(name, sizeof(name), "%s_%c", slot_pairs[i], slot ? 'b' : 'a');
 			set_entry(pri, at, 128u, name, 50u + at, 50u + at, i == 1u ? (slot ? attr_b : attr_a) : 0);
-			pri[at * 128u] = slot == types_of ? (uint8_t)(0x20u + i) : 0x77u;
+			if (slot == typed_slot(i, types_of)) {
+				memset(pri + at * 128u, (int)(0x20u + i), 16u);
+			} else {
+				memcpy(pri + at * 128u, unused_type, 16u);
+			}
 		}
 	}
 	memset(pri, 0, 128u);
@@ -658,7 +675,7 @@ types_belong_to(const struct fake_disk *d, int types_of)
 		for (int slot = 0; slot < 2; slot++) {
 			uint32_t at = i == 1u ? (slot ? 36u : 13u) : 40u + i * 2u + (uint32_t)slot;
 
-			if (pri[at * 128u] != (slot == types_of ? 0x20u + i : 0x77u)) {
+			if (pri[at * 128u] != (slot == typed_slot(i, types_of) ? 0x20u + i : unused_type[0])) {
 				return 0;
 			}
 		}
@@ -700,12 +717,12 @@ test_partition_types(void)
 	uint64_t exp_a = ab_attr_pack(0, 3u, 1u, 7u, 1u, 0u);
 	uint64_t exp_b = ab_attr_pack(0, 0u, 0u, 0u, 0u, 0u);
 
-	for (int types_of = 0; types_of < 2; types_of++) {
+	for (int types_of = 0; types_of < 4; types_of++) {
 		build_typed_disk(&d, attr_a, attr_b, types_of);
 		io = disk_io(&d);
 		assert(types_belong_to(&d, types_of));
 		assert(ab_slot_restore_on_io(&io, &res) == AB_SLOT_RESTORED);
-		assert(types_belong_to(&d, 0));
+		assert(types_belong_to(&d, types_of & MIXED));
 		verify_both_gpts(&d, 64u, exp_a, exp_b);
 		free(d.data);
 	}
