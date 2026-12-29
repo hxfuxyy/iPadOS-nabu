@@ -1,8 +1,9 @@
-# Build workflows
+# Automated checks
 
-GitHub Actions runs two workflows:
+`.github/workflows/build.yml` runs on every push and pull request, as one job. A new push cancels the run before it.
 
-- `check.yml`: the source checks and host tests, on every push and pull request.
-- `build-apk.yml`: builds the Android installer when its sources change and keeps the APK for three days.
+1. Nothing in the tree that must not be published.
+2. Lint, boards, docs and host tests; Metal host tests; the kernel tree; syntax of the kernel files HakiOS adds; tests of the installer app.
+3. `get-hakios.sh --no-install --yes`, the same build as on your PC.
 
-Neither builds iPadOS. The kernel and the system images are built only on your own computer: see [Building](../guide/English/building.md).
+It keeps two artifacts: `kernel-and-loader` with the kernel and `loader.efi`, and `logs`. The images contain Apple's software and are not uploaded.

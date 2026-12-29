@@ -458,7 +458,7 @@ if ((${#missing[@]})) && [[ ${HAKIOS_CONTAINER:-0} != 1 ]]; then
 		[[ -z $answer ]] && answer=y
 	fi
 	[[ $answer == [yY]* ]] || die "install: ${missing[*]}"
-	sudo -v </dev/tty
+	if ui_can_ask; then sudo -v </dev/tty; fi
 	ui_run "System packages" "$logs/packages.log" "" prereq_install_packages
 	mapfile -t missing < <(prereq_missing_tools)
 	((${#missing[@]} == 0)) || die "still missing: ${missing[*]}"
