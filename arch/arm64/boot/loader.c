@@ -107,6 +107,8 @@ efi_main(efi_handle image, efi_system_table *st)
 			    ab_res.restored_slot == 0 ? "_a" : "_b",
 			    ab_res.deactivated_slot == 0 ? "_a" : "_b",
 			    (uint64_t)ab_res.boot_lun);
+		} else if (ab_st < 0) {
+			print("ab_slot: not restored: %d\n", (uint64_t)(int64_t)ab_st);
 		}
 	}
 
