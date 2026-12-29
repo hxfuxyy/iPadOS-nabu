@@ -240,13 +240,11 @@ public final class MainActivity extends Activity {
             page(R.string.broken_title, R.string.broken_body);
             primary(R.string.clean_up, () -> maintenance(false));
         } else if (installed && selected == null) {
-            Runnable toFastboot = () ->
-                    confirm(R.string.fastboot_row, getString(R.string.fastboot_confirm), R.string.restart, false, () -> maintenance(true));
-            page(R.string.ready_title, InstallPolicy.SLOT_START ? R.string.ready_body : R.string.ready_body_pc);
-            if (InstallPolicy.SLOT_START) primary(R.string.start, this::askStart);
-            else primary(R.string.fastboot_row, toFastboot);
+            page(R.string.ready_title, R.string.ready_body);
+            primary(R.string.start, this::askStart);
             row(R.string.update_row, R.string.update_row_body, this::pickPackage);
-            if (InstallPolicy.SLOT_START) row(R.string.fastboot_row, R.string.fastboot_row_body, toFastboot);
+            row(R.string.fastboot_row, R.string.fastboot_row_body, () ->
+                    confirm(R.string.fastboot_row, getString(R.string.fastboot_confirm), R.string.restart, false, () -> maintenance(true)));
             row(R.string.remove_row, R.string.remove_row_body, () ->
                     confirm(R.string.remove_title, getString(R.string.remove_confirm), R.string.remove, true, () -> maintenance(false)));
         } else if (installed) {
@@ -834,7 +832,7 @@ public final class MainActivity extends Activity {
         confirm(R.string.start_title, text, R.string.start, false, this::startIpados);
     }
     private void startIpados() {
-        if (job != Job.IDLE || !installed || !InstallPolicy.SLOT_START) return;
+        if (job != Job.IDLE || !installed) return;
         begin(Job.START, false);
         worker.execute(() -> {
             Exception failure = null;
