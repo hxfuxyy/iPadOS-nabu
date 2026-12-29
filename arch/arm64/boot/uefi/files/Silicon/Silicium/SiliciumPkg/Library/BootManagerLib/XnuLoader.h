@@ -20,6 +20,9 @@ typedef struct {
 
 #define XNU_MARKER_MAGIC  0x584E5521
 
+BOOLEAN
+XnuPayloadPresent ();
+
 VOID
 XnuLoaderMain ();
 

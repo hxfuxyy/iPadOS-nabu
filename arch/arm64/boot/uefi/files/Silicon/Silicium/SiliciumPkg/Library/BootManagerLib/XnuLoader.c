@@ -1,7 +1,8 @@
 /**
   XNU loader, stage 0: diagnostics only.
 
-  Runs when BDS finds nothing to boot. Collects what the real loader will need
+  Runs before BDS looks for something to boot when a payload is present, and
+  when it finds nothing. Collects what the real loader will need
   (exception level, CPU feature registers, framebuffer, memory map, payload),
   writes it as text to the raw "logdump" partition so it can be read back from
   Android over adb, and cold-resets. Nothing is shown to the user on purpose:
@@ -256,6 +257,14 @@ StartPayloadLoader ()
 
     Cursor += sizeof (XNU_PAYLOAD_ENTRY) + ALIGN_VALUE (Entry->Size, 16);
   }
+}
+
+BOOLEAN
+XnuPayloadPresent ()
+{
+  XNU_PAYLOAD_HEADER *Header = (XNU_PAYLOAD_HEADER *)XNU_PAYLOAD_BASE;
+
+  return Header->Magic == XNU_PAYLOAD_MAGIC && Header->Size <= XNU_PAYLOAD_MAX_SIZE;
 }
 
 VOID
