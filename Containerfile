@@ -1,9 +1,10 @@
 FROM ubuntu:24.04
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     build-essential clang-19 llvm-19 lld-19 python3 python3-venv python3-pip \
-    meson ninja-build p7zip-full adb fastboot libssl-dev git curl unzip zip zstd \
+    meson ninja-build pkg-config p7zip-full adb fastboot libssl-dev git curl unzip zip zstd \
     nasm acpica-tools device-tree-compiler cmake flex bison gawk autoconf automake \
     texinfo uuid-dev zlib1g-dev cpio ca-certificates libncurses-dev file gpg && \
+    pkg-config --version && \
     curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key -o /tmp/llvm.asc && \
     fingerprint=$(gpg --batch --show-keys --with-colons /tmp/llvm.asc | awk -F: '$1 == "fpr" {print $10; exit}') && \
     test "$fingerprint" = 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421 && \
