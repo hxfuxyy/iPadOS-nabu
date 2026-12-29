@@ -159,10 +159,12 @@ public final class InstallerChecks {
         writeEntry(priEnt, 5, entSize, "modem_a", 0);
         writeEntry(priEnt, 6, entSize, "modem_b", 0);
         writeEntry(priEnt, 7, entSize, "misc", 0);
+        byte[] unused = {(byte) 0xd4, 0x6c, 0x03, 0x77, (byte) 0xd5, 0x03, (byte) 0xbb, 0x42,
+                (byte) 0x8e, (byte) 0xd1, 0x37, (byte) 0xe5, (byte) 0xa8, (byte) 0x8b, (byte) 0xaa, 0x34};
         int[] ofA = {13, 1, 3, 5}, ofB = {36, 2, 4, 6};
         for (int i = 0; i < 4; i++) {
             priEnt[ofA[i] * entSize] = (byte) (0x20 + i);
-            priEnt[ofB[i] * entSize] = 0x77;
+            System.arraycopy(unused, 0, priEnt, ofB[i] * entSize, 16);
         }
         priEnt[7 * entSize] = 0x55;
         System.arraycopy(priEnt, 0, bakEnt, 0, tableBytes);
@@ -174,7 +176,7 @@ public final class InstallerChecks {
         check(AbSlotBoot.firmware(priEnt, entCount, entSize).equals(java.util.Arrays.asList("xbl", "xbl_config", "abl", "tz")), "firmware to compare");
         AbSlotBoot.prepareOneShotGpt(priHdr, priEnt, bakHdr, bakEnt, blockSize, 127L, "_a");
         for (int i = 0; i < 4; i++)
-            check(priEnt[ofB[i] * entSize] == (byte) (0x20 + i) && priEnt[ofA[i] * entSize] == 0x77, "types follow the slot");
+            check(priEnt[ofB[i] * entSize] == (byte) (0x20 + i) && priEnt[ofA[i] * entSize] == unused[0], "types follow the slot");
         check(priEnt[7 * entSize] == 0x55, "a partition without slots keeps its type");
         check(AbSlotBoot.typesValid(priEnt, entCount, entSize, "_b"), "the bootloader accepts the other slot");
         check(java.util.Arrays.equals(priEnt, bakEnt), "both tables are the same");
@@ -214,7 +216,7 @@ public final class InstallerChecks {
         check(AbSlotBoot.bootLunForSuffix("_a") == 1 && AbSlotBoot.bootLunForSuffix("_b") == 2, "UFS boot LUN mapping");
         String bootLunCmd = AbSlotBoot.setBootLunCommand("/data/app/lib/arm64/libhakios_bootlun.so", "/dev/block/sdc2", 2);
         check(AbSlotBoot.readBootLunCommand("/data/app/lib/arm64/libhakios_bootlun.so", "/dev/block/sdc2").endsWith("libhakios_bootlun.so\" \"/dev/$sg\""), "UFS boot LUN read command");
-        check(AbSlotBoot.compareFirmwareCommand("/dev/block/by-name", java.util.Arrays.asList("xbl", "abl")).equals("for n in xbl abl; do [ -b \"/dev/block/by-name/${n}_a\" ] && cmp -s \"/dev/block/by-name/${n}_a\" \"/dev/block/by-name/${n}_b\" || echo \"$n\"; done"), "firmware compare command");
+        check(AbSlotBoot.compareFirmwareCommand("/dev/block/by-name", java.util.Arrays.asList("xbl", "abl")).equals("for n in xbl abl; do s=$(blockdev --getsize64 \"/dev/block/by-name/${n}_a\") t=$(blockdev --getsize64 \"/dev/block/by-name/${n}_b\") && cmp -s -n $((s < t ? s : t)) \"/dev/block/by-name/${n}_a\" \"/dev/block/by-name/${n}_b\" || echo \"$n\"; done"), "firmware compare command");
         check(bootLunCmd.contains("/sys/block/sdc/device/scsi_generic")
                 && bootLunCmd.contains("\"/data/app/lib/arm64/libhakios_bootlun.so\" \"/dev/$sg\" 2")
                 && bootLunCmd.contains("was not switched"), "UFS boot LUN switch command");

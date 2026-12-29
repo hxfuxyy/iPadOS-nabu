@@ -196,10 +196,13 @@ final class AbSlotBoot {
         sealHeader(bakHdr, bakHdrSize, newEntCrc);
     }
 
-    /** The bootloader refuses a slot whose boot and abl partitions have the same type. */
+    private static final byte[] UNUSED = {(byte) 0xd4, 0x6c, 0x03, 0x77, (byte) 0xd5, 0x03, (byte) 0xbb, 0x42,
+            (byte) 0x8e, (byte) 0xd1, 0x37, (byte) 0xe5, (byte) 0xa8, (byte) 0x8b, (byte) 0xaa, 0x34};
+
+    /** The chip starts the abl that has the abl type. That one refuses a slot whose boot has the same type as its abl. */
     static boolean typesValid(byte[] table, int count, int size, String suffix) {
         int boot = findEntry(table, count, size, "boot" + suffix), abl = findEntry(table, count, size, "abl" + suffix);
-        return boot >= 0 && abl >= 0 && !Arrays.equals(Arrays.copyOfRange(table, boot * size, boot * size + 16),
+        return boot >= 0 && abl >= 0 && !Arrays.equals(Arrays.copyOfRange(table, abl * size, abl * size + 16), UNUSED) && !Arrays.equals(Arrays.copyOfRange(table, boot * size, boot * size + 16),
                 Arrays.copyOfRange(table, abl * size, abl * size + 16));
     }
 
@@ -231,8 +234,9 @@ final class AbSlotBoot {
     /** Prints the names whose two copies differ. */
     static String compareFirmwareCommand(String directory, List<String> names) {
         if (directory == null || !directory.matches("/dev/[A-Za-z0-9/_.-]+")) throw new IllegalArgumentException("invalid partition directory");
-        return "for n in " + String.join(" ", names) + "; do [ -b \"" + directory + "/${n}_a\" ] && cmp -s \"" + directory
-                + "/${n}_a\" \"" + directory + "/${n}_b\" || echo \"$n\"; done";
+        String a = "\"" + directory + "/${n}_a\"", b = "\"" + directory + "/${n}_b\"";
+        return "for n in " + String.join(" ", names) + "; do s=$(blockdev --getsize64 " + a + ") t=$(blockdev --getsize64 " + b
+                + ") && cmp -s -n $((s < t ? s : t)) " + a + " " + b + " || echo \"$n\"; done";
     }
 
     private static String entryName(byte[] table, int index, int size) {
